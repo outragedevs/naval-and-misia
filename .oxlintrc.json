@@ -26,6 +26,7 @@
     "typescript/switch-exhaustiveness-check": "error",
     "typescript/restrict-template-expressions": "error",
     "import/no-cycle": "error",
+    "unicorn/no-array-sort": "off",
     "import/no-named-as-default-member": "off",
     "vitest/expect-expect": ["error", { "assertFunctionNames": ["expect", "expect*"] }]
   },
