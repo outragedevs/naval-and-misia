@@ -98,17 +98,23 @@ function watchErrors(page: Page): string[] {
   return problems;
 }
 
+/**
+ * Bound for waiting on a first render or a scene start: not a speed
+ * assertion, and under machine load far slower than the default 5 s.
+ */
+const FIRST_RENDER = { timeout: 30_000 };
+
 /** Opens the game and waits until the canvas fills the viewport. */
 async function openGame(page: Page, viewport: { width: number; height: number }): Promise<Locator> {
   await page.setViewportSize(viewport);
   await page.goto('./');
   const canvas = page.locator('#game canvas');
-  await expect(canvas).toHaveCount(1);
+  await expect(canvas).toHaveCount(1, FIRST_RENDER);
   await expect
     .poll(async () => {
       const box = await canvas.boundingBox();
       return box ? Math.min(box.width, box.height) : 0;
-    })
+    }, FIRST_RENDER)
     .toBeGreaterThan(0);
   return canvas;
 }
@@ -189,7 +195,7 @@ async function expectRoomDrawn(page: Page, canvas: Locator, view: View): Promise
     .poll(async () => {
       const [naval] = await colorsAt(page, canvas, view, [Probe.navalTorso]);
       return naval ? colorDistance(naval, Color.navalFur) : 255;
-    })
+    }, FIRST_RENDER)
     .toBeLessThan(NEAR);
 
   const [wall, sky, floor, naval, misia, corner] = await colorsAt(page, canvas, view, [
@@ -303,8 +309,10 @@ async function restartRoom(page: Page): Promise<void> {
     room.scene.restart();
   });
   await expect
-    .poll(() =>
-      page.evaluate(() => window.capturedGame?.scene.getScene('Room')?.scene.isActive() ?? false),
+    .poll(
+      () =>
+        page.evaluate(() => window.capturedGame?.scene.getScene('Room')?.scene.isActive() ?? false),
+      FIRST_RENDER,
     )
     .toBe(true);
 }

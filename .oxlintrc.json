@@ -39,5 +39,5 @@
       }
     }
   ],
-  "ignorePatterns": ["dist/", "coverage/", "playwright-report/", "test-results/"]
+  "ignorePatterns": ["dist/", ".e2e-dist/", "coverage/", "playwright-report/", "test-results/"]
 }

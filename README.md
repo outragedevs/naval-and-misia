@@ -30,6 +30,14 @@ Landscape on small phones (about 19.5:9) and low-end Android tablets (about
 taller screens show more of the scene instead of black bars. Canvas resolution
 is capped to keep weak GPUs smooth.
 
+## Installable app and offline play
+
+The production build is an installable web app: Chrome on Android offers to
+install it, and Safari on iOS can add it to the home screen. After the first
+visit it starts without a network; a new deploy is picked up on the next start
+when online. The dev server has no service worker. Details:
+[`docs/pwa.md`](docs/pwa.md).
+
 ## Requirements
 
 - Node.js 26.13.1 (see [`.node-version`](.node-version))

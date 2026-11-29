@@ -45,6 +45,21 @@ renders.
 Run `./review.sh` in `room/` to rebuild the room and render the previews into
 `room/out/`.
 
+## App icon — `icon/`
+
+| Path       | Contents                                                                 |
+| ---------- | ------------------------------------------------------------------------ |
+| `icon.svg` | Square master: both cats' heads, reused from the cat masters             |
+| `export/`  | The exported icons (read by the game build)                              |
+| `build.sh` | Rebuilds the exports; checks sizes, opacity and the maskable safe circle |
+
+The web app manifest uses `icon-192.png`, `icon-512.png` and
+`icon-maskable-512.png`; `index.html` links `favicon.svg`, `favicon-32.png` and
+`apple-touch-icon.png`. The build uses them as they are (see
+[`docs/pwa.md`](../docs/pwa.md)). `TASK.md` is the brief and `REPORT.md` the
+artist's notes. Run `./build.sh` in `icon/` to rebuild the exports and render
+the review sheet into `icon/out/`.
+
 ## Tools
 
 The scripts need `python3`, `resvg` and ImageMagick (`magick`). Review renders

@@ -1,8 +1,10 @@
 package-lock.json
 dist/
+.e2e-dist/
 coverage/
 playwright-report/
 test-results/
 art/cats/
 art/room/
 art/helenka/
+art/icon/
