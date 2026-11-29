@@ -1,0 +1,846 @@
+{
+  "eat": {
+    "parts": {
+      "body": {
+        "rotate": 2,
+        "translate": [
+          -1.5390070921985815,
+          -10.388297872340425
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "head": {
+        "rotate": -3,
+        "translate": [
+          18.46808510638298,
+          94.64893617021276
+        ],
+        "scale": [
+          0.98,
+          0.96
+        ]
+      },
+      "torso": {
+        "rotate": 32,
+        "translate": [
+          -3.8475177304964534,
+          18.46808510638298
+        ],
+        "scale": [
+          1,
+          0.76
+        ]
+      },
+      "tail": {
+        "rotate": -8,
+        "translate": [
+          3.078014184397163,
+          10.77304964539007
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-bl": {
+        "rotate": 4,
+        "translate": [
+          1.5390070921985815,
+          3.078014184397163
+        ],
+        "scale": [
+          1,
+          0.94
+        ]
+      },
+      "leg-fl": {
+        "rotate": 9,
+        "translate": [
+          -6.925531914893616,
+          21.54609929078014
+        ],
+        "scale": [
+          1,
+          0.71
+        ]
+      },
+      "leg-fr": {
+        "rotate": -8,
+        "translate": [
+          1.5390070921985815,
+          18.46808510638298
+        ],
+        "scale": [
+          1,
+          0.71
+        ]
+      }
+    },
+    "eyes": "eyes-closed"
+  },
+  "happy": {
+    "parts": {
+      "head": {
+        "rotate": -6,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "tail": {
+        "rotate": 24,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      }
+    },
+    "eyes": "eyes-happy"
+  },
+  "headbump": {
+    "parts": {
+      "body": {
+        "rotate": 5,
+        "translate": [
+          0.0,
+          -2.6932624113475176
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "head": {
+        "rotate": 6,
+        "translate": [
+          3.8475177304964534,
+          -2.3085106382978724
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "tail": {
+        "rotate": 6,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      }
+    },
+    "eyes": "eyes-happy"
+  },
+  "push": {
+    "parts": {
+      "body": {
+        "rotate": 9,
+        "translate": [
+          -7.695035460992907,
+          8.464539007092197
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "head": {
+        "rotate": -9,
+        "translate": [
+          10.77304964539007,
+          3.8475177304964534
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-fl": {
+        "rotate": -71,
+        "translate": [
+          0.0,
+          17.698581560283685
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-fl": {
+        "rotate": -14,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-fr": {
+        "rotate": -65,
+        "translate": [
+          0.0,
+          6.925531914893616
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-fr": {
+        "rotate": -21,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-bl": {
+        "rotate": 20,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-bl": {
+        "rotate": -32,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-br": {
+        "rotate": 26,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-br": {
+        "rotate": -29,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "tail": {
+        "rotate": -12,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      }
+    },
+    "eyes": "eyes-open"
+  },
+  "scared": {
+    "parts": {
+      "body": {
+        "rotate": 0,
+        "translate": [
+          0.0,
+          13.851063829787233
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "head": {
+        "rotate": -4,
+        "translate": [
+          -3.8475177304964534,
+          15.390070921985814
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "ear-l": {
+        "rotate": -37,
+        "translate": [
+          3.078014184397163,
+          3.8475177304964534
+        ],
+        "scale": [
+          0.91,
+          0.87
+        ]
+      },
+      "ear-r": {
+        "rotate": -54,
+        "translate": [
+          1.5390070921985815,
+          6.925531914893616
+        ],
+        "scale": [
+          0.92,
+          0.91
+        ]
+      },
+      "tail": {
+        "rotate": 142,
+        "translate": [
+          -1.5390070921985815,
+          23.854609929078013
+        ],
+        "scale": [
+          1,
+          0.62
+        ],
+        "front": true
+      },
+      "tail-2": {
+        "rotate": -66,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-fl": {
+        "rotate": 14,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          0.81
+        ]
+      },
+      "paw-fl": {
+        "rotate": -30,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-fr": {
+        "rotate": 13,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          0.8
+        ]
+      },
+      "paw-fr": {
+        "rotate": -27,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-bl": {
+        "rotate": -17,
+        "translate": [
+          0.0,
+          0.7695035460992907
+        ],
+        "scale": [
+          1,
+          0.69
+        ]
+      },
+      "paw-bl": {
+        "rotate": 39,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-br": {
+        "rotate": -19,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          0.68
+        ]
+      },
+      "paw-br": {
+        "rotate": 36,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      }
+    },
+    "eyes": "eyes-wide"
+  },
+  "sit": {
+    "parts": {
+      "body": {
+        "rotate": -32,
+        "translate": [
+          3.078014184397163,
+          12.696808510638297
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "head": {
+        "rotate": 27,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "tail": {
+        "rotate": -55,
+        "translate": [
+          6.156028368794326,
+          7.695035460992907
+        ],
+        "scale": [
+          0.72,
+          0.76
+        ]
+      },
+      "leg-bl": {
+        "rotate": 31,
+        "translate": [
+          6.156028368794326,
+          4.617021276595745
+        ],
+        "scale": [
+          1.24,
+          0.32
+        ]
+      },
+      "leg-br": {
+        "rotate": 28,
+        "translate": [
+          0.7695035460992907,
+          3.8475177304964534
+        ],
+        "scale": [
+          1,
+          0.25
+        ]
+      },
+      "leg-fl": {
+        "rotate": 32,
+        "translate": [
+          -1.5390070921985815,
+          -1.5390070921985815
+        ],
+        "scale": [
+          1,
+          0.96
+        ]
+      },
+      "leg-fr": {
+        "rotate": 32,
+        "translate": [
+          -2.3085106382978724,
+          -3.8475177304964534
+        ],
+        "scale": [
+          1,
+          0.98
+        ]
+      }
+    },
+    "eyes": "eyes-open"
+  },
+  "sleep": {
+    "parts": {
+      "body": {
+        "rotate": 0,
+        "translate": [
+          -0.7695035460992907,
+          38.85992907801418
+        ],
+        "scale": [
+          1.1,
+          0.86
+        ]
+      },
+      "torso": {
+        "rotate": 6,
+        "translate": [
+          0.0,
+          2.3085106382978724
+        ],
+        "scale": [
+          1,
+          0.81
+        ]
+      },
+      "head": {
+        "rotate": 9,
+        "translate": [
+          -0.7695035460992907,
+          53.86524822695035
+        ],
+        "scale": [
+          -0.87,
+          0.84
+        ]
+      },
+      "tail": {
+        "rotate": 158,
+        "translate": [
+          -3.078014184397163,
+          30.010638297872337
+        ],
+        "scale": [
+          0.86,
+          0.49
+        ],
+        "front": true
+      },
+      "tail-2": {
+        "rotate": -58,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-fl": {
+        "visible": false
+      },
+      "leg-fr": {
+        "visible": false
+      },
+      "leg-bl": {
+        "visible": false
+      },
+      "leg-br": {
+        "visible": false
+      }
+    },
+    "eyes": "eyes-closed"
+  },
+  "stand": {
+    "parts": {},
+    "eyes": "eyes-open"
+  },
+  "walk-a": {
+    "parts": {
+      "body": {
+        "rotate": 2,
+        "translate": [
+          0.0,
+          2.3085106382978724
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "head": {
+        "rotate": -3,
+        "translate": [
+          1.5390070921985815,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "tail": {
+        "rotate": 7,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-fl": {
+        "rotate": -28,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-fl": {
+        "rotate": 18,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-fr": {
+        "rotate": 13,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-fr": {
+        "rotate": 24,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-bl": {
+        "rotate": 24,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-bl": {
+        "rotate": -13,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-br": {
+        "rotate": -33,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-br": {
+        "rotate": 33,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      }
+    },
+    "eyes": "eyes-open"
+  },
+  "walk-b": {
+    "parts": {
+      "body": {
+        "rotate": -2,
+        "translate": [
+          0.0,
+          -0.7695035460992907
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "head": {
+        "rotate": 3,
+        "translate": [
+          1.5390070921985815,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "tail": {
+        "rotate": -7,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-fl": {
+        "rotate": 13,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-fl": {
+        "rotate": 24,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-fr": {
+        "rotate": -28,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-fr": {
+        "rotate": 18,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-bl": {
+        "rotate": -33,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-bl": {
+        "rotate": 33,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-br": {
+        "rotate": 24,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-br": {
+        "rotate": -13,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      }
+    },
+    "eyes": "eyes-open"
+  }
+}

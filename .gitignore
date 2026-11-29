@@ -21,3 +21,19 @@ coverage/
 .claude/
 .playwright-mcp/
 *.log
+
+# Agent role runs
+roles/*/.start/
+roles/*/runs.jsonl
+
+# Art review renders (rebuilt by art/cats/build.sh and art/room/review.sh)
+art/**/out/
+art/cats/posed/
+art/cats/export/*/verify/
+art/room/comp/
+
+# Python bytecode from the art scripts
+__pycache__/
+*.pyc
+art/cats/.build.*/
+art/room/.review.*/
