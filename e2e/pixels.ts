@@ -86,7 +86,11 @@ export async function samplePixels(
     throw new Error('element has no box');
   }
   const { clip, pixels: inClip } = clipAround(box, points);
-  const png = await page.screenshot({ clip, animations: 'disabled' });
+  // One pixel per CSS pixel: on a high-density screen (the touch tests run
+  // at device pixel ratio 3) a device-pixel screenshot has nine times the
+  // pixels to render, encode and decode, which on a software-GL runner made
+  // a single sample take over 15 s. Points are given in CSS pixels anyway.
+  const png = await page.screenshot({ clip, animations: 'disabled', scale: 'css' });
   return page.evaluate(
     async ({ data, pixels: offsets, clipWidth, clipHeight }) => {
       const image = new Image();
@@ -102,7 +106,7 @@ export async function samplePixels(
       context.drawImage(image, 0, 0);
       // One read for all points instead of one per point.
       const pixels = context.getImageData(0, 0, image.width, image.height).data;
-      // The screenshot is in device pixels; the offsets are in CSS pixels.
+      // The offsets are in CSS pixels; scale in case the image is not.
       const scaleX = image.width / clipWidth;
       const scaleY = image.height / clipHeight;
       return offsets.map(({ x, y }) => {
