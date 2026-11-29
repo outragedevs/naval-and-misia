@@ -3,6 +3,18 @@ import { BootScene } from '../scenes/BootScene';
 import { RoomScene } from '../scenes/RoomScene';
 import type { Layout } from './layout';
 
+/**
+ * Touch pointers Phaser tracks at once. With Phaser's default of one, a palm or
+ * thumb resting on the screen holds the only pointer and every later tap is
+ * dropped; with several, each new finger gets a pointer of its own, and the
+ * room scene plays every touch-down as a tap of its own.
+ *
+ * Ten is both Phaser's maximum (InputManager.addPointer caps the total at 10)
+ * and the usual number of touches a device reports, so a whole resting hand
+ * still leaves pointers for the other hand's taps.
+ */
+export const TOUCH_POINTERS = 10;
+
 /** Colour behind the canvas; matches the page background in index.html. */
 export const BACKGROUND_COLOR = '#1b1c1e';
 
@@ -23,6 +35,12 @@ export function createGameConfig(
     backgroundColor: BACKGROUND_COLOR,
     banner: false,
     disableContextMenu: true,
+    input: {
+      activePointers: TOUCH_POINTERS,
+      // preventDefault on touches over the canvas: no emulated mouse events,
+      // no click delay, no scrolling, zooming or callout started from the game.
+      touch: { capture: true },
+    },
     scale: {
       parent,
       mode: Phaser.Scale.FIT,

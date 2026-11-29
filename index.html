@@ -25,7 +25,10 @@
         height: 100%;
         overflow: hidden;
         background: #1b1c1e;
+        /* No pull-to-refresh, scroll chaining or rubber-band bounce. */
         overscroll-behavior: none;
+        /* No pan or double-tap zoom anywhere on the page (no 300 ms wait). */
+        touch-action: none;
         -webkit-tap-highlight-color: transparent;
         -webkit-touch-callout: none;
         user-select: none;
@@ -40,6 +43,8 @@
 
       #game canvas {
         display: block;
+        /* Every touch on the game goes to the game, never to a browser gesture. */
+        touch-action: none;
       }
     </style>
   </head>

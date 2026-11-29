@@ -40,7 +40,15 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium-webgl',
-      use: { ...devices['Desktop Chrome'] },
+      use: {
+        ...devices['Desktop Chrome'],
+        // `E2E_SOFTWARE_GL=1` renders WebGL in software (SwiftShader), as
+        // GitHub's runners do, to reproduce their slow frames and screenshots
+        // locally.
+        ...(process.env.E2E_SOFTWARE_GL
+          ? { launchOptions: { args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] } }
+          : {}),
+      },
       metadata: { renderer: 'webgl' } satisfies RendererMetadata,
     },
     {
