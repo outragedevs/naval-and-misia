@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { RendererMetadata } from '../playwright.config';
 import { computeLayout, SAFE_HEIGHT, SAFE_WIDTH } from '../src/game/layout';
+import { TEST_HOOK_PARAM } from '../src/test-hook';
 import { colorDistance, rgb, samplePixels, type Rgb } from './pixels';
 
 const viewports = [
@@ -138,10 +139,41 @@ function watchErrors(page: Page): string[] {
  */
 const FIRST_RENDER = { timeout: 30_000 };
 
-/** Opens the game and waits until the canvas fills the viewport. */
-async function openGame(page: Page, viewport: { width: number; height: number }): Promise<Locator> {
+/**
+ * Budget of a poll whose only limit is how long sampling takes (the state it
+ * waits for holds, or comes, on its own): several samples of a slow runner.
+ * On GitHub's software-GL runners one sample took up to 11 s (locating the
+ * canvas, a 5 s screenshot, reading the pixels); a 10 s budget then ended
+ * before the first sample came back.
+ */
+const SAMPLE_BUDGET = { timeout: 40_000 };
+
+/**
+ * CPU slowdown factor for reproducing a slow CI runner locally, e.g.
+ * `E2E_CPU_THROTTLE=6 npx playwright test`. Unset: full speed.
+ */
+const CPU_THROTTLE = Number(process.env.E2E_CPU_THROTTLE ?? 1);
+
+/**
+ * Opens the game and waits until the canvas fills the viewport. `stepped`
+ * prepares a test that lets game time pass on the stopped clock: it installs
+ * the page clock (running in real time until a test stops it) and the game's
+ * test hook (src/test-hook.ts), see {@link advance}.
+ */
+async function openGame(
+  page: Page,
+  viewport: { width: number; height: number },
+  { stepped = false }: { stepped?: boolean } = {},
+): Promise<Locator> {
+  if (CPU_THROTTLE > 1) {
+    const session = await page.context().newCDPSession(page);
+    await session.send('Emulation.setCPUThrottlingRate', { rate: CPU_THROTTLE });
+  }
+  if (stepped) {
+    await page.clock.install();
+  }
   await page.setViewportSize(viewport);
-  await page.goto('./');
+  await page.goto(stepped ? `./?${TEST_HOOK_PARAM}` : './');
   const canvas = page.locator('#game canvas');
   await expect(canvas).toHaveCount(1, FIRST_RENDER);
   await expect
@@ -168,6 +200,63 @@ async function pauseClock(page: Page): Promise<void> {
     }
     await pauseClock(page);
   }
+}
+
+declare global {
+  interface Window {
+    /** The game's test hook (src/test-hook.ts), present with `?e2e-step`. */
+    e2eDrawing?: (on: boolean) => void;
+  }
+}
+
+/** Switches drawing the scenes off or on through the game's test hook. */
+async function drawing(page: Page, on: boolean): Promise<void> {
+  await page.evaluate((value) => {
+    if (!window.e2eDrawing) {
+      throw new Error('no test hook: open the game with { stepped: true }');
+    }
+    window.e2eDrawing(value);
+  }, on);
+}
+
+/**
+ * Lets `ms` of game time pass on the stopped clock, then draws one frame to
+ * sample. The clock runs the game frame by frame (exact game time on any
+ * machine; nothing waits on the wall clock), but with drawing switched off
+ * through the game's test hook, so it costs the game logic only: drawing
+ * every frame took about 0.3 s per frame on a software-GL CI runner, 17 s
+ * per second of game time. The one frame drawn adds 20 ms of game time.
+ */
+async function advance(page: Page, ms: number): Promise<void> {
+  await drawing(page, false);
+  await page.clock.runFor(ms);
+  await drawing(page, true);
+  await page.clock.runFor(20);
+}
+
+/**
+ * Game time after which every walk in these tests has ended and its cat
+ * stands (the longest, Naval round Misia to the far right, takes 3.1 s).
+ */
+const WALK_DONE = 6_000;
+
+/**
+ * Polls `check` on the stopped clock until it passes: after each failed
+ * sample, 200 ms of game time pass (see {@link advance}), so a passing idle motion
+ * (a blink lasts 140 ms) cannot hold it up, and the game draws nothing while
+ * a slow sample is taken. With the clock running in real time, a loaded
+ * software-GL machine stopped producing frames during such a poll.
+ */
+async function pollOnStoppedClock(page: Page, check: () => Promise<boolean>): Promise<void> {
+  await expect
+    .poll(async () => {
+      if (await check()) {
+        return true;
+      }
+      await advance(page, 200);
+      return false;
+    }, SAMPLE_BUDGET)
+    .toBe(true);
 }
 
 /** Colours at art points. */
@@ -487,10 +576,7 @@ for (const viewport of [viewports[0], viewports[2]]) {
   }
   test(`reacts to taps on a cat and on the floor (${viewport.name})`, async ({ page }) => {
     const problems = watchErrors(page);
-    // A controllable clock for the happy pose below; it runs in real time
-    // until paused.
-    await page.clock.install();
-    const canvas = await openGame(page, viewport);
+    const canvas = await openGame(page, viewport, { stepped: true });
     const view = artView(viewport);
     const look = framed(page, canvas, view);
 
@@ -515,36 +601,43 @@ for (const viewport of [viewports[0], viewports[2]]) {
       return green === 0 && tail === 0;
     };
 
-    await expect.poll(resting, { timeout: 10_000 }).toBe(true);
+    await pauseClock(page);
+    await pollOnStoppedClock(page, resting);
 
     // Tap Naval: the happy pose. It lasts about 1.2 s (260 ms swing in, then
     // `Timing.happyHold` in src/scenes/CatActor.ts), and one sample can take
     // longer than that when several browsers share a slow machine, so a poll
-    // after a real-time wait could miss it. Instead the page clock stops just
-    // before the tap and runs exactly 700 ms of game time after it: past the
-    // swing and the hop (4 x 130 ms), well inside the held pose. The frame then
-    // stays on screen for as long as sampling takes, whatever the machine.
+    // after a real-time wait could miss it. Instead, with the page clock
+    // stopped since the check above, exactly 700 ms of game time pass after
+    // it: past the swing and the hop (4 x 130 ms), well inside the held pose.
+    // The frame then stays on screen for as long as sampling takes, whatever
+    // the machine.
     // Nothing but a tap shows the happy pose (see `happy`), and with the clock
     // stopped no idle motion can start on its own.
-    await pauseClock(page);
     await tapArt(page, canvas, view, Probe.navalTorso);
-    await page.clock.runFor(700);
+    await advance(page, 700);
     expect(await happy()).toBe(true);
-    await page.clock.resume();
 
+    // The walks run on the stopped clock too (see advance). In real time they
+    // cannot be relied on: for its first 120 frames Phaser counts at most
+    // 16.7 ms of game time per frame (TimeStep's cool-down), and on a
+    // software-GL runner a frame takes about 0.3 s, so a 3 s walk took about
+    // a minute there.
+    //
     // Tap the floor far right, beside Misia: Naval, the active cat, walks
-    // there, not Misia, the nearer one. One screenshot shows him there,
-    // nothing of him left at his start and Misia still at hers. The budget
-    // covers the walk (about 3 s) plus a sample made during it and one after
-    // it on a slow software-GL runner (CI: 2.2–3.1 s per sample).
+    // there, not Misia, the nearer one. Once every walk is over, one
+    // screenshot shows him there, nothing of him left at his start and Misia
+    // still at hers.
     await tapArt(page, canvas, view, Probe.floorRight);
-    await expect.poll(() => navalWentRight(look), { timeout: 12_000 }).toBe(true);
+    await advance(page, WALK_DONE);
+    expect(await navalWentRight(look)).toBe(true);
 
     // Tap Misia: she becomes the active cat, and the next floor tap, on
     // Naval's old side, walks her.
     await tapArt(page, canvas, view, Probe.misiaTorso);
     await tapArt(page, canvas, view, Probe.floorLeft);
-    await expect.poll(() => misiaWentLeft(look), { timeout: 12_000 }).toBe(true);
+    await advance(page, WALK_DONE);
+    expect(await misiaWentLeft(look)).toBe(true);
 
     expect(problems).toEqual([]);
   });
@@ -553,17 +646,19 @@ for (const viewport of [viewports[0], viewports[2]]) {
 test('selects Misia with a tap on her lower torso', async ({ page }) => {
   const viewport = viewports[2] ?? { width: 1280, height: 800 };
   const problems = watchErrors(page);
-  const canvas = await openGame(page, viewport);
+  const canvas = await openGame(page, viewport, { stepped: true });
   const view = artView(viewport);
   const look = framed(page, canvas, view);
   await expectRoomDrawn(page, canvas, view);
+  await pauseClock(page);
 
   // Below the line where the padded touch target ends, only the painted
   // pixels make this a tap on Misia (src/game/play.ts, LEG_SHARE). As a floor
   // tap it would walk Naval, and so would the floor tap after it.
   await tapArt(page, canvas, view, Probe.misiaLowerTorso);
   await tapArt(page, canvas, view, Probe.floorLeft);
-  await expect.poll(() => misiaWentLeft(look), { timeout: 12_000 }).toBe(true);
+  await advance(page, WALK_DONE);
+  expect(await misiaWentLeft(look)).toBe(true);
 
   expect(problems).toEqual([]);
 });
@@ -571,9 +666,7 @@ test('selects Misia with a tap on her lower torso', async ({ page }) => {
 test('walks a cat around the other one, passing in front of it', async ({ page }) => {
   const viewport = viewports[2] ?? { width: 1280, height: 800 };
   const problems = watchErrors(page);
-  // A controllable clock, so the walk can be sampled frame by frame.
-  await page.clock.install();
-  const canvas = await openGame(page, viewport);
+  const canvas = await openGame(page, viewport, { stepped: true });
   const view = artView(viewport);
   const look = framed(page, canvas, view);
   await expectRoomDrawn(page, canvas, view);
@@ -590,23 +683,16 @@ test('walks a cat around the other one, passing in front of it', async ({ page }
   // his first leg: 317 units at 240 units/s, 1.32 s. One sample then.
   await pauseClock(page);
   await tapArt(page, canvas, view, Probe.rightOfMisia);
-  await page.clock.runFor(1_320);
+  await advance(page, 1_320);
   expect(await navalInFront()).toBe(true);
-  await page.clock.resume();
 
   expect(problems).toEqual([]);
 });
 
 test('lets one cat walk at a time: the other takes its turn', async ({ page }) => {
-  // About 6 s of game time run on the stopped clock, and clock.runFor renders
-  // every frame of it: with several browsers sharing a machine that took over
-  // 20 s of real time (measured: 10.7 s for 2.9 s of game time). Triple the
-  // timeout; only two screenshots are taken.
-  test.slow();
   const viewport = viewports[2] ?? { width: 1280, height: 800 };
   const problems = watchErrors(page);
-  await page.clock.install();
-  const canvas = await openGame(page, viewport);
+  const canvas = await openGame(page, viewport, { stepped: true });
   const view = artView(viewport);
   const look = framed(page, canvas, view);
   await expectRoomDrawn(page, canvas, view);
@@ -627,10 +713,11 @@ test('lets one cat walk at a time: the other takes its turn', async ({ page }) =
   // a time").
   await pauseClock(page);
   await tapArt(page, canvas, view, Probe.rightOfMisia);
-  await page.clock.runFor(100);
+  await advance(page, 100);
   await tapArt(page, canvas, view, Probe.misiaTorso);
   await tapArt(page, canvas, view, Probe.misiaGoal);
-  await page.clock.runFor(2_900);
+  // 100 + 2900 ms, plus 20 ms for each frame drawn: 3.04 s.
+  await advance(page, 2_900);
   const [left = 1, start = 0] = await look([
     { area: Probe.misiaThere, matches: isDark },
     { area: Probe.misiaStart, matches: isDark },
@@ -639,9 +726,8 @@ test('lets one cat walk at a time: the other takes its turn', async ({ page }) =
   expect(start).toBeGreaterThan(10);
   // Her walk (about 2 s) starts when Naval arrives; afterwards she stands at
   // her target.
-  await page.clock.runFor(3_000);
+  await advance(page, 3_000);
   expect(await misiaWentLeft(look)).toBe(true);
-  await page.clock.resume();
 
   expect(problems).toEqual([]);
 });
@@ -714,28 +800,32 @@ test.describe('on a touch screen', () => {
 
   test('steers the active cat with finger taps', async ({ page }) => {
     const problems = watchErrors(page);
-    const canvas = await openGame(page, phone);
+    const canvas = await openGame(page, phone, { stepped: true });
     const view = artView(phone);
     const look = framed(page, canvas, view);
     await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
 
     // Before any cat was tapped, the first floor tap walks Naval.
     await touchArt(page, canvas, view, Probe.floorRight);
-    await expect.poll(() => navalWentRight(look), { timeout: 12_000 }).toBe(true);
+    await advance(page, WALK_DONE);
+    expect(await navalWentRight(look)).toBe(true);
 
     await touchArt(page, canvas, view, Probe.misiaTorso);
     await touchArt(page, canvas, view, Probe.floorLeft);
-    await expect.poll(() => misiaWentLeft(look), { timeout: 12_000 }).toBe(true);
+    await advance(page, WALK_DONE);
+    expect(await misiaWentLeft(look)).toBe(true);
 
     expect(problems).toEqual([]);
   });
 
   test('plays a tap while a palm rests on the screen', async ({ page }) => {
     const problems = watchErrors(page);
-    const canvas = await openGame(page, phone);
+    const canvas = await openGame(page, phone, { stepped: true });
     const view = artView(phone);
     const look = framed(page, canvas, view);
     await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
 
     const palm = await screenPoint(canvas, view, Probe.wall);
     const finger = await screenPoint(canvas, view, Probe.floorRight);
@@ -743,7 +833,7 @@ test.describe('on a touch screen', () => {
 
     // A palm lands on the wall and stays there.
     await dispatch('touchStart', [{ ...palm, id: 0 }]);
-    await page.waitForTimeout(400);
+    await advance(page, 400);
     // A finger taps the floor beside Misia while the palm still rests. The
     // cat must answer while both are down: in Chrome, a touchEnd lifts the
     // listed points (the palm too), so any touchEnd before the check would
@@ -752,7 +842,8 @@ test.describe('on a touch screen', () => {
       { ...palm, id: 0 },
       { ...finger, id: 1 },
     ]);
-    await expect.poll(() => navalWentRight(look), { timeout: 12_000 }).toBe(true);
+    await advance(page, WALK_DONE);
+    expect(await navalWentRight(look)).toBe(true);
     await dispatch('touchEnd', []);
 
     expect(problems).toEqual([]);
@@ -760,10 +851,11 @@ test.describe('on a touch screen', () => {
 
   test('plays a tap while a whole hand rests on the screen', async ({ page }) => {
     const problems = watchErrors(page);
-    const canvas = await openGame(page, phone);
+    const canvas = await openGame(page, phone, { stepped: true });
     const view = artView(phone);
     const look = framed(page, canvas, view);
     await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
 
     const dispatch = await fingers(page);
     // Five fingers of one hand land on the wall and rest there.
@@ -774,13 +866,14 @@ test.describe('on a touch screen', () => {
     );
     const hand = spots.map((point, id) => ({ x: point.x, y: point.y, id }));
     await dispatch('touchStart', hand);
-    await page.waitForTimeout(400);
+    await advance(page, 400);
     // A sixth finger, of the other hand, taps the floor beside Misia while
     // the hand still rests. Checked before any finger lifts (see the palm
     // test): with only five touch pointers this tap never reached the scene.
     const finger = await screenPoint(canvas, view, Probe.floorRight);
     await dispatch('touchStart', [...hand, { ...finger, id: hand.length }]);
-    await expect.poll(() => navalWentRight(look), { timeout: 12_000 }).toBe(true);
+    await advance(page, WALK_DONE);
+    expect(await navalWentRight(look)).toBe(true);
     await dispatch('touchEnd', []);
 
     expect(problems).toEqual([]);
@@ -788,10 +881,11 @@ test.describe('on a touch screen', () => {
 
   test('selects Misia and walks her with two taps in one touch event', async ({ page }) => {
     const problems = watchErrors(page);
-    const canvas = await openGame(page, phone);
+    const canvas = await openGame(page, phone, { stepped: true });
     const view = artView(phone);
     const look = framed(page, canvas, view);
     await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
 
     const misia = await screenPoint(canvas, view, Probe.misiaTorso);
     const floor = await screenPoint(canvas, view, Probe.floorLeft);
@@ -803,7 +897,8 @@ test.describe('on a touch screen', () => {
     // dropping the second would walk nobody. Checked before any finger lifts
     // (see the palm test).
     await touchEvent(page, 'touchstart', [misia, floor]);
-    await expect.poll(() => misiaWentLeft(look), { timeout: 12_000 }).toBe(true);
+    await advance(page, WALK_DONE);
+    expect(await misiaWentLeft(look)).toBe(true);
     await touchEvent(page, 'touchend', [misia, floor]);
 
     expect(problems).toEqual([]);
@@ -811,10 +906,9 @@ test.describe('on a touch screen', () => {
 
   test('judges every touch of one event against the frame on screen', async ({ page }) => {
     const problems = watchErrors(page);
-    // A controllable clock: no frame is drawn between the touches and the
-    // samples below unless the test runs it.
-    await page.clock.install();
-    const canvas = await openGame(page, phone);
+    // The stopped clock: no frame is drawn between the touches and the
+    // samples below unless the test lets one draw.
+    const canvas = await openGame(page, phone, { stepped: true });
     const view = artView(phone);
     const look = framed(page, canvas, view);
     await expectRoomDrawn(page, canvas, view);
@@ -822,7 +916,8 @@ test.describe('on a touch screen', () => {
       const [green = 0] = await look([{ area: Probe.navalEyesAround, matches: isNavalEyeGreen }]);
       return green;
     };
-    await expect.poll(eyes, { timeout: 10_000 }).toBeGreaterThan(2);
+    await pauseClock(page);
+    await pollOnStoppedClock(page, async () => (await eyes()) > 2);
 
     const floor = await screenPoint(canvas, view, Probe.floorLeft);
     const paw = await screenPoint(canvas, view, Probe.navalPaw);
@@ -833,14 +928,12 @@ test.describe('on a touch screen', () => {
     // against the mirrored Naval, it would be another floor tap). Both play:
     // Naval walks and, tapped while walking, shows his happy face (closed
     // eyes) for 900 ms. Two samples 300 ms apart: a blink (140 ms) cannot
-    // close his eyes for both.
-    await pauseClock(page);
+    // close his eyes for both. The clock is still stopped from the check above.
     await touchEvent(page, 'touchstart', [floor, paw]);
-    await page.clock.runFor(300);
+    await advance(page, 300);
     expect(await eyes()).toBe(0);
-    await page.clock.runFor(300);
+    await advance(page, 300);
     expect(await eyes()).toBe(0);
-    await page.clock.resume();
     await touchEvent(page, 'touchend', [floor, paw]);
 
     expect(problems).toEqual([]);
@@ -848,10 +941,11 @@ test.describe('on a touch screen', () => {
 
   test('sends the cat to the later of two floor taps in one touch event', async ({ page }) => {
     const problems = watchErrors(page);
-    const canvas = await openGame(page, phone);
+    const canvas = await openGame(page, phone, { stepped: true });
     const view = artView(phone);
     const look = framed(page, canvas, view);
     await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
 
     const first = await screenPoint(canvas, view, Probe.floorBelowMisia);
     const second = await screenPoint(canvas, view, Probe.floorRight);
@@ -861,7 +955,8 @@ test.describe('on a touch screen', () => {
     // dropped, he would stop short at anchor x 1250, which leaves the box
     // `navalWentRight` checks empty.
     await touchEvent(page, 'touchstart', [first, second]);
-    await expect.poll(() => navalWentRight(look), { timeout: 12_000 }).toBe(true);
+    await advance(page, WALK_DONE);
+    expect(await navalWentRight(look)).toBe(true);
     await touchEvent(page, 'touchend', [first, second]);
 
     expect(problems).toEqual([]);
