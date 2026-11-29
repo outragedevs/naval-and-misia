@@ -5,8 +5,9 @@
  */
 import type { CatName, RoomLayout } from './art';
 import type { Rect } from './layout';
+import type { PartMasks } from './mask';
 import type { PoseState, Rig, Vec2 } from './rig';
-import { contactDistance, drawnShapeContains, headEllipse } from './shape';
+import { contactDistance, headEllipse, paintedAt, type DrawnPart } from './shape';
 import { artSafeArea } from './room';
 
 export interface Point {
@@ -161,6 +162,161 @@ export function walkTarget(tap: Point, walker: Point, other: Point, area: Rect):
   return candidates.find((point) => inside(area, point) && !tooClose(point, other));
 }
 
+/**
+ * How near a walking cat may pass the other cat: an ellipse around the other
+ * cat's ground point, as wide as the spacing rule's gap and as deep as its
+ * row ({@link MIN_CAT_GAP}, {@link SAME_ROW}). 1 is on the ellipse, below 1
+ * inside it.
+ */
+export function clearance(point: Point, other: Point): number {
+  return Math.hypot((point.x - other.x) / MIN_CAT_GAP, (point.y - other.y) / SAME_ROW);
+}
+
+/** Art units between the points at which a walk is checked. */
+const ROUTE_STEP = 4;
+
+/**
+ * How far along a straight walk (0–1) the walker keeps outside an obstacle's
+ * clearance; 1 when it never enters it. A walker that starts inside the
+ * clearance (two cats after a head bump) counts as outside while it gets no
+ * nearer than it started.
+ */
+function clearUntil(from: Point, to: Point, obstacle: Point): number {
+  const steps = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / ROUTE_STEP));
+  const limit = Math.min(1, clearance(from, obstacle)) - GAP_TOLERANCE;
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const point = { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t };
+    if (clearance(point, obstacle) < limit) {
+      return (i - 1) / steps;
+    }
+  }
+  return 1;
+}
+
+/** Whether a straight walk keeps the clearance of every obstacle. */
+function clearWalk(from: Point, to: Point, obstacles: readonly Point[]): boolean {
+  return obstacles.every((obstacle) => clearUntil(from, to, obstacle) === 1);
+}
+
+/** How much beyond the clearance a lane runs, in art units. */
+const LANE_MARGIN = 0.5;
+
+/** How far a waypoint lies beside an obstacle, in spacing gaps. */
+const DETOUR_SHIFTS = [0, -0.5, 0.5, -0.75, 0.75, -1, 1];
+
+/** Length of a walk from `from` through `points`. */
+function routeLength(from: Point, points: readonly Point[]): number {
+  let length = 0;
+  let start = from;
+  for (const point of points) {
+    length += Math.hypot(point.x - start.x, point.y - start.y);
+    start = point;
+  }
+  return length;
+}
+
+/** A walk's route, and whether it reaches the tapped target. */
+export interface WalkRoute {
+  /**
+   * The points to walk through, in order: ending with the target when it is
+   * reached, else with where the cat stops short; empty when it stays.
+   */
+  readonly points: readonly Point[];
+  /** False when the walk was cut short (or the cat stays) for the other cat. */
+  readonly reached: boolean;
+}
+
+/**
+ * The points a cat walks through to reach `to`, ending with `to`. `obstacles`
+ * are where the other cat stands (the other cat never walks at the same time,
+ * see {@link planTap}). A straight walk that keeps their {@link clearance}
+ * stays straight. Otherwise the shortest of these detours that stays inside
+ * `area` and keeps the clearance on every leg:
+ *
+ * - one waypoint on a lane line in front of or behind the first obstacle the
+ *   walk would pass, level with it or up to a gap to either side;
+ * - the whole lane: straight forward or back to a lane line, along it, and
+ *   straight to the target.
+ *
+ * The lane lines come from the geometry: on each side, the line nearest to
+ * the obstacle that clears its ellipse, and the walk area's edge on that side.
+ *
+ * So the cats pass one behind the other and the nearer one is drawn in front.
+ * If no detour fits, the walker stops at the last point of the straight walk
+ * that keeps the clearance and is not {@link tooClose} to the other cat, or
+ * stays where it is (no points) when it already stands there, rather than
+ * walking through it; such a route has `reached` false. So every route ends
+ * where a cat may rest, as walkTarget's end points do.
+ */
+export function walkRoute(
+  from: Point,
+  to: Point,
+  obstacles: readonly Point[],
+  area: Rect,
+): WalkRoute {
+  if (clearWalk(from, to, obstacles)) {
+    return { points: [to], reached: true };
+  }
+  // The obstacle the straight walk reaches first.
+  const first = obstacles
+    .map((obstacle) => ({ obstacle, clearUntil: clearUntil(from, to, obstacle) }))
+    .filter((pass) => pass.clearUntil < 1)
+    .sort((a, b) => a.clearUntil - b.clearUntil)[0];
+  if (!first) {
+    return { points: [to], reached: true };
+  }
+  const { x, y } = first.obstacle;
+  const laneLines = [
+    y + SAME_ROW + LANE_MARGIN,
+    area.y + area.height,
+    y - SAME_ROW - LANE_MARGIN,
+    area.y,
+  ];
+  const detours = laneLines.flatMap((laneY) => {
+    const lane = [
+      { x: from.x, y: laneY },
+      { x: to.x, y: laneY },
+    ];
+    const ways = DETOUR_SHIFTS.map((shift) => [{ x: x + shift * MIN_CAT_GAP, y: laneY }]);
+    return [...ways, lane].map((waypoints) => waypoints.concat(to));
+  });
+  const valid = (route: readonly Point[]): boolean =>
+    route.every(
+      (point, i) =>
+        inside(area, point) && clearWalk(i === 0 ? from : (route[i - 1] ?? from), point, obstacles),
+    );
+  const best = detours.filter(valid).sort((a, b) => routeLength(from, a) - routeLength(from, b))[0];
+  if (best) {
+    return { points: best, reached: true };
+  }
+  // Stop short: the last point before the clearance is entered that is also
+  // a lawful resting spot; the start itself if there is none.
+  const steps = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / ROUTE_STEP));
+  for (let i = Math.floor(first.clearUntil * steps); i > 0; i--) {
+    const t = i / steps;
+    const stop = { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t };
+    if (obstacles.every((obstacle) => !tooClose(stop, obstacle))) {
+      return { points: [stop], reached: false };
+    }
+  }
+  return { points: [], reached: false };
+}
+
+/**
+ * What follows a walk: `release` starts the walk the other cat waits for
+ * (see {@link planTap}); `greet` lets the walker go on to a head bump if the
+ * other cat is close and idle; `rest` just stops. A walk cut short for the
+ * other cat still hands over the turn, but never greets: it did not get where
+ * the child asked.
+ */
+export function afterWalk(reached: boolean, otherWaits: boolean): 'release' | 'greet' | 'rest' {
+  if (otherWaits) {
+    return 'release';
+  }
+  return reached ? 'greet' : 'rest';
+}
+
 /** A walk that ends this close to an idle cat on its row ends in a head bump. */
 export const HEADBUMP_REACH = 260;
 
@@ -205,7 +361,7 @@ export function headbumpSpot(
 /** Extra margin around a cat's silhouette for its generous touch target. */
 export const TOUCH_PADDING = 32;
 
-/** A cat's generous touch target: its standing silhouette box plus padding. */
+/** A cat's generous touch box: its standing silhouette box plus padding. */
 export function catHitBox(position: Point, cat: CatName, rig: Rig): Rect {
   const reach = catReach(cat, rig);
   return {
@@ -216,30 +372,52 @@ export function catHitBox(position: Point, cat: CatName, rig: Rig): Rect {
   };
 }
 
+/**
+ * Share of a cat's standing height, measured up from its ground line, that the
+ * padded touch target leaves to the floor: about the height of its legs.
+ *
+ * The silhouette box is as wide as the cat's widest reach at every height, so
+ * at leg height it covers a strip of bare floor on both sides of the legs (and
+ * its padding another 32 units below the paws). A child who wants to send the
+ * active cat next to the other one taps exactly there, and a cat tap would
+ * make the other cat active instead. So the padded target ends above the legs.
+ * It is only the fallback: the painted pixels of every visible part are tested
+ * first (see `paintedAt` in `shape.ts`), so a tap on the legs, the paws or the
+ * lower torso below this line still hits the cat, while a near miss beside
+ * them is a floor tap and the head and body keep their generous margin.
+ */
+export const LEG_SHARE = 0.35;
+
+/** The padded touch target: the hit box without the floor strip at leg height. */
+export function catTouchTarget(position: Point, cat: CatName, rig: Rig): Rect {
+  const box = catHitBox(position, cat, rig);
+  const bottom = position.y - rig.standingHeight * LEG_SHARE;
+  return { ...box, height: bottom - box.y };
+}
+
 export interface CatSpot {
   readonly name: CatName;
   readonly position: Point;
   readonly rig: Rig;
   /** Display depth; the higher cat is drawn in front. */
   readonly depth: number;
-  /** The pose as currently shown (including a blink). */
-  readonly pose: PoseState;
-  readonly facing: 1 | -1;
+  /**
+   * The visible parts exactly as they are drawn now: pose (including a blink),
+   * facing and squash (see `DrawnPart` in `shape.ts`).
+   */
+  readonly parts: readonly DrawnPart[];
+  /** Alpha masks of the cat's part textures, keyed by part id. */
+  readonly masks: PartMasks;
 }
 
 export type TapResult =
   | { readonly kind: 'cat'; readonly cat: CatName }
-  | { readonly kind: 'floor'; readonly cat: CatName; readonly point: Point }
+  | { readonly kind: 'floor'; readonly point: Point }
   | { readonly kind: 'none' };
 
 /** Whether a point lies on a cat's drawn shape as it is shown now. */
 export function onDrawnShape(cat: CatSpot, point: Point): boolean {
-  return drawnShapeContains(
-    cat.rig,
-    cat.pose,
-    { position: cat.position, anchor: rigAnchor(cat.name, cat.rig), facing: cat.facing },
-    [point.x, point.y],
-  );
+  return paintedAt(cat.parts, cat.masks, [point.x, point.y]);
 }
 
 /** Distance from a point to the middle of a cat's standing body. */
@@ -251,36 +429,69 @@ function distanceToBody(cat: CatSpot, point: Point): number {
 }
 
 /**
- * Decides what a tap means. First the cats' drawn shapes, front cat first; then
- * the generous padded touch targets, nearest cat first; then the floor (the
- * nearer cat walks there); anything else (wall, window) means nothing for now.
+ * Decides what a tap means. First the cats' drawn shapes, the cat drawn on
+ * top first (the same order the scene draws them in, see {@link compareDrawn});
+ * then
+ * the generous padded touch targets (see {@link catTouchTarget}), nearest cat
+ * first; then the floor, where the active cat walks (see {@link planTap});
+ * anything else (wall, window) means nothing for now.
  */
 export function resolveTap(point: Point, cats: readonly CatSpot[]): TapResult {
   const drawn = cats
     .slice()
-    .sort((a, b) => b.depth - a.depth)
+    .sort((a, b) => compareDrawn(b, a))
     .find((cat) => onDrawnShape(cat, point));
   if (drawn) {
     return { kind: 'cat', cat: drawn.name };
   }
   const padded = cats
-    .filter((cat) => inside(catHitBox(cat.position, cat.name, cat.rig), point))
+    .filter((cat) => inside(catTouchTarget(cat.position, cat.name, cat.rig), point))
     .slice()
     .sort((a, b) => distanceToBody(a, point) - distanceToBody(b, point))[0];
   if (padded) {
     return { kind: 'cat', cat: padded.name };
   }
-  if (point.y < FLOOR_LINE) {
-    return { kind: 'none' };
-  }
-  const nearest = cats
-    .slice()
-    .sort(
-      (a, b) =>
-        Math.hypot(a.position.x - point.x, a.position.y - point.y) -
-        Math.hypot(b.position.x - point.x, b.position.y - point.y),
-    )[0];
-  return nearest ? { kind: 'floor', cat: nearest.name, point } : { kind: 'none' };
+  return point.y < FLOOR_LINE ? { kind: 'none' } : { kind: 'floor', point };
+}
+
+/**
+ * Which cat is drawn on top when both stand at the same depth (the same
+ * ground line, as in a head bump): later in this list is on top. Explicit, so
+ * hit order and draw order never depend on creation order or sort details.
+ */
+export const STACKING: readonly CatName[] = ['naval', 'misia'];
+
+/**
+ * Depth step between the cats at equal depth: a hundredth of a ground-line
+ * unit in {@link catDepth}, far too small to change the order of cats that
+ * stand visibly apart.
+ */
+const STACKING_STEP = 1e-7;
+
+/**
+ * The depth a cat is drawn at: its {@link catDepth} plus its place in
+ * {@link STACKING}. The scene sets exactly this depth (CatView.place), and the
+ * tap rules order the cats by it, so the cat drawn on top is the one a tap
+ * hits first.
+ */
+export function drawDepth(cat: CatName, depth: number): number {
+  return depth + STACKING.indexOf(cat) * STACKING_STEP;
+}
+
+/**
+ * Orders two cats as they are drawn: negative when `a` is drawn below `b`.
+ * By draw depth; should two draw depths still be equal, by {@link STACKING},
+ * which is also the order the scene creates the cats in, and Phaser's stable
+ * depth sort keeps creation order among equal depths.
+ */
+export function compareDrawn(
+  a: { readonly name: CatName; readonly depth: number },
+  b: { readonly name: CatName; readonly depth: number },
+): number {
+  return (
+    drawDepth(a.name, a.depth) - drawDepth(b.name, b.depth) ||
+    STACKING.indexOf(a.name) - STACKING.indexOf(b.name)
+  );
 }
 
 /** A front prop's depth and the y of its bottom edge. */
@@ -350,35 +561,77 @@ export type TapAction =
   | { readonly kind: 'react'; readonly cat: CatName; readonly whileWalking: boolean }
   /** The cat walks (or re-targets) from where it is now to `target`. */
   | { readonly kind: 'walk'; readonly cat: CatName; readonly target: Point }
+  /**
+   * The other cat is walking: the cat remembers the tapped floor point (a
+   * newer one replaces it) and walks there once the other cat has arrived.
+   */
+  | { readonly kind: 'wait'; readonly cat: CatName; readonly point: Point }
   | { readonly kind: 'none' };
 
 /**
- * Turns a resolved tap into an action. A walk, once started, always reaches
- * its end point unless a floor tap re-targets it, and a re-target goes through
- * the same spacing rule as any walk (against where the other cat will be). So
- * a cat only ever comes to rest at a spot the spacing rule approved.
+ * The cat floor taps steer before the child has tapped a cat: Naval, the big
+ * calm cat on the left, so the very first floor tap already moves someone.
+ */
+export const FIRST_ACTIVE_CAT: CatName = 'naval';
+
+/** The cat that is not `cat`. */
+export function otherCat(cat: CatName): CatName {
+  return cat === 'naval' ? 'misia' : 'naval';
+}
+
+/** What a tap does: which cat is active afterwards, and what happens. */
+export interface TapPlan {
+  readonly active: CatName;
+  readonly action: TapAction;
+}
+
+/**
+ * Turns a resolved tap into the next active cat and an action.
+ *
+ * A tap on a cat makes it the active cat and it reacts (also when it already
+ * was the active one), at once, whoever is walking. A floor tap always steers
+ * the active cat, wherever the other cat stands; a floor tap during its own
+ * walk re-targets it at once. A walk, once started, always reaches its end
+ * point unless a floor tap re-targets it, and every walk goes through the
+ * spacing rule against where the other cat stands. So a cat only ever comes
+ * to rest at a spot the spacing rule approved.
+ *
+ * Only one cat walks at a time, so a walking cat always passes a standing one
+ * (see {@link walkRoute}). A floor tap for the active cat while the other cat
+ * walks makes it wait: the scene keeps the tapped point (one per cat, the
+ * latest wins), the cat turns towards it at once to show the tap was heard,
+ * and its walk starts, with target and route computed then, the moment the
+ * other cat arrives. Tapping a cat, the waiting one included, only selects it
+ * and never cancels a waiting walk; a waiting walk ends only by starting or by
+ * a newer floor tap for that cat.
  */
 export function planTap(
   tap: TapResult,
+  active: CatName,
   cats: Readonly<Record<CatName, CatMotion>>,
   areas: Readonly<Record<CatName, Rect>>,
-): TapAction {
+): TapPlan {
   switch (tap.kind) {
     case 'cat':
-      return { kind: 'react', cat: tap.cat, whileWalking: cats[tap.cat].walking };
+      return {
+        active: tap.cat,
+        action: { kind: 'react', cat: tap.cat, whileWalking: cats[tap.cat].walking },
+      };
     case 'floor': {
-      const other: CatName = tap.cat === 'naval' ? 'misia' : 'naval';
+      if (!cats[active].walking && cats[otherCat(active)].walking) {
+        return { active, action: { kind: 'wait', cat: active, point: tap.point } };
+      }
       const target = walkTarget(
         tap.point,
-        cats[tap.cat].position,
-        cats[other].destination,
-        areas[tap.cat],
+        cats[active].position,
+        cats[otherCat(active)].destination,
+        areas[active],
       );
       // No allowed spot: an idle cat stays, a walking cat keeps its end point.
-      return target ? { kind: 'walk', cat: tap.cat, target } : { kind: 'none' };
+      return { active, action: target ? { kind: 'walk', cat: active, target } : { kind: 'none' } };
     }
     case 'none':
       break;
   }
-  return { kind: 'none' };
+  return { active, action: { kind: 'none' } };
 }

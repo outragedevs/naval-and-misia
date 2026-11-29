@@ -1,30 +1,63 @@
 import { describe, expect, it } from 'vitest';
-import { RIGS, ROOM_LAYOUT, type CatName } from './art';
+import { CAT_NAMES, RIGS, ROOM_LAYOUT, type CatName } from './art';
 import { POSES } from './art';
 import {
+  afterWalk,
   canHeadbump,
+  clearance,
+  compareDrawn,
+  drawDepth,
+  STACKING,
+  rigAnchor,
   catDepth,
   catHitBox,
+  catTouchTarget,
   clampToRect,
   FLOOR_TOP,
+  FIRST_ACTIVE_CAT,
   HEADBUMP_PRESS,
   headbumpSpot,
   headContact,
+  LEG_SHARE,
   MIN_CAT_GAP,
+  onDrawnShape,
   planTap,
   resolveTap,
   SAME_ROW,
   startPosition,
   tooClose,
+  TOUCH_PADDING,
   walkArea,
+  walkRoute,
   walkTarget,
   type CatSpot,
   type Point,
 } from './play';
-import { resolvePose, type PoseState } from './rig';
+import { partAlpha, partMasks } from './part-alpha.testing';
+import {
+  drawOrder,
+  invert,
+  resolvePose,
+  transformPoint,
+  worldMatrices,
+  type PoseState,
+  type Vec2,
+} from './rig';
+import { PAINTED_ALPHA, type PartMasks } from './mask';
+import { drawnParts } from './shape';
+import type { Rect } from './layout';
 import { artSafeArea } from './room';
 
 const safe = artSafeArea(ROOM_LAYOUT);
+
+/** Part alpha masks of both cats, from the exported PNGs. */
+const MASKS: Record<CatName, PartMasks> = {
+  naval: await partMasks('naval'),
+  misia: await partMasks('misia'),
+};
+
+/** Leg and paw parts, whose painted pixels stand on the floor. */
+const isLimb = (id: string): boolean => id.startsWith('leg-') || id.startsWith('paw-');
 
 function pose(name: CatName, poseName = 'stand'): PoseState {
   const source = POSES[name][poseName];
@@ -34,20 +67,139 @@ function pose(name: CatName, poseName = 'stand'): PoseState {
   return resolvePose(RIGS[name], source);
 }
 
+/** A cat for the tap rules, with the pose and facing its parts are drawn in. */
+type TestSpot = CatSpot & { readonly pose: PoseState; readonly facing: 1 | -1 };
+
 function spot(
   name: CatName,
   x: number,
   y: number,
-  options: { depth?: number; facing?: 1 | -1; pose?: string } = {},
-): CatSpot {
+  options: { depth?: number; facing?: 1 | -1; pose?: string; squash?: Vec2 } = {},
+): TestSpot {
+  const shown = pose(name, options.pose);
+  const facing = options.facing ?? 1;
+  const placement = { position: { x, y }, anchor: rigAnchor(name, RIGS[name]), facing };
   return {
     name,
     position: { x, y },
     rig: RIGS[name],
     depth: options.depth ?? catDepth(ROOM_LAYOUT, y, []),
-    pose: pose(name, options.pose),
-    facing: options.facing ?? 1,
+    pose: shown,
+    facing,
+    parts: drawnParts(
+      RIGS[name],
+      shown,
+      options.squash ? { ...placement, squash: options.squash } : placement,
+    ),
+    masks: MASKS[name],
   };
+}
+
+function inside(rect: Rect, { x, y }: Point): boolean {
+  return x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
+}
+
+/** Alpha maps of the cat's leg and paw textures, by part id. */
+async function limbAlpha(cat: TestSpot) {
+  const limbs = cat.rig.parts.filter((part) => isLimb(part.id));
+  return new Map(
+    await Promise.all(
+      limbs.map(async (part) => [part.id, await partAlpha(cat.name, part.id)] as const),
+    ),
+  );
+}
+
+/**
+ * The art point (pixel centre) of every painted pixel (alpha of at least half)
+ * of the cat's shown legs and paws, placed as the game draws them.
+ */
+function paintedLimbPixels(
+  cat: TestSpot,
+  alphas: Map<string, Awaited<ReturnType<typeof partAlpha>>>,
+): { part: string; point: Point }[] {
+  const world = worldMatrices(cat.rig, cat.pose);
+  const [anchorX, anchorY] = rigAnchor(cat.name, cat.rig);
+  const result: { part: string; point: Point }[] = [];
+  for (const id of drawOrder(cat.rig, cat.pose).filter(isLimb)) {
+    const part = cat.rig.parts.find((candidate) => candidate.id === id);
+    const map = alphas.get(id);
+    const matrix = world[id];
+    if (!part || !map || !matrix) {
+      throw new Error(`no data for ${id}`);
+    }
+    for (let py = 0; py < map.height; py++) {
+      for (let px = 0; px < map.width; px++) {
+        if ((map.alpha[py * map.width + px] ?? 0) < 128) {
+          continue;
+        }
+        const [x, y] = transformPoint(matrix, [
+          -part.origin[0] * part.size[0] + (px + 0.5) / cat.rig.pixelRatio,
+          -part.origin[1] * part.size[1] + (py + 0.5) / cat.rig.pixelRatio,
+        ]);
+        result.push({
+          part: id,
+          point: {
+            x: cat.position.x + (x - anchorX) * cat.facing,
+            y: cat.position.y + y - anchorY,
+          },
+        });
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * The alpha of a cat's limb texture at an art point, or undefined when the
+ * point lies outside the texture's rectangle.
+ */
+function limbAlphaAt(
+  cat: TestSpot,
+  id: string,
+  map: Awaited<ReturnType<typeof partAlpha>>,
+  point: Point,
+): number | undefined {
+  const part = cat.rig.parts.find((candidate) => candidate.id === id);
+  const inverse = invert(worldMatrices(cat.rig, cat.pose)[id] ?? [0, 0, 0, 0, 0, 0]);
+  if (!part || !inverse) {
+    throw new Error(`no data for ${id}`);
+  }
+  const [anchorX, anchorY] = rigAnchor(cat.name, cat.rig);
+  const [lx, ly] = transformPoint(inverse, [
+    (point.x - cat.position.x) * cat.facing + anchorX,
+    point.y - cat.position.y + anchorY,
+  ]);
+  const px = Math.floor((lx / part.size[0] + part.origin[0]) * map.width);
+  const py = Math.floor((ly / part.size[1] + part.origin[1]) * map.height);
+  if (px < 0 || py < 0 || px >= map.width || py >= map.height) {
+    return undefined;
+  }
+  return map.alpha[py * map.width + px];
+}
+
+/**
+ * The art point (pixel centre) of every painted pixel of the cat's shown legs
+ * and paws, mapped by the parts' drawn matrices (so including a squash).
+ */
+function drawnLimbPixels(cat: TestSpot): { part: string; point: Point }[] {
+  const result: { part: string; point: Point }[] = [];
+  for (const { id, toArt } of cat.parts) {
+    const mask = MASKS[cat.name][id];
+    if (!isLimb(id) || !mask) {
+      continue;
+    }
+    for (let py = 0; py < mask.height; py++) {
+      for (let px = 0; px < mask.width; px++) {
+        const index = py * mask.width + px;
+        if (((mask.bits[index >> 3] ?? 0) & (1 << (index & 7))) === 0) {
+          continue;
+        }
+        const [x, y] = transformPoint(toArt, [px + 0.5, py + 0.5]);
+        result.push({ part: id, point: { x, y } });
+      }
+    }
+  }
+  return result;
 }
 
 const areaOf = (name: CatName) => walkArea(ROOM_LAYOUT, name, RIGS[name]);
@@ -65,11 +217,12 @@ function contact(walker: CatName, other: CatName) {
 }
 
 /**
- * Plays a floor tap the way RoomScene does: the nearer cat walks, aiming clear
+ * Plays a floor tap the way RoomScene does: the active cat walks, aiming clear
  * of where the other cat will be. Returns the walker and its end point.
  */
 function floorTap(
   point: Point,
+  active: CatName,
   positions: Record<CatName, Point>,
   destinations: Record<CatName, Point>,
 ): { walker: CatName; target: Point | undefined } {
@@ -80,10 +233,20 @@ function floorTap(
   if (tap.kind !== 'floor') {
     throw new Error(`expected a floor tap, got ${tap.kind}`);
   }
-  const other = tap.cat === 'naval' ? 'misia' : 'naval';
+  const motion = (name: CatName) => ({
+    position: positions[name],
+    destination: destinations[name],
+    walking: positions[name] !== destinations[name],
+  });
+  const { action } = planTap(
+    tap,
+    active,
+    { naval: motion('naval'), misia: motion('misia') },
+    { naval: areaOf('naval'), misia: areaOf('misia') },
+  );
   return {
-    walker: tap.cat,
-    target: walkTarget(point, positions[tap.cat], destinations[other], areaOf(tap.cat)),
+    walker: active,
+    target: action.kind === 'walk' ? action.target : undefined,
   };
 }
 
@@ -139,23 +302,38 @@ describe('walk area', () => {
   });
 });
 
+/** A cat's motion for planTap: walking when it has a destination elsewhere. */
+function motionOf(position: Point, destination: Point = position) {
+  return { position, destination, walking: destination !== position };
+}
+
+const areas = { naval: areaOf('naval'), misia: areaOf('misia') };
+
 describe('spacing between walking cats', () => {
   it('keeps two quick floor taps from stacking the cats (review case)', () => {
-    // First tap: Naval is nearer and walks to (875, 872).
-    const first = floorTap({ x: 875, y: 872 }, START, START);
+    // First tap: Naval is active and walks to (875, 872).
+    const first = floorTap({ x: 875, y: 872 }, 'naval', START, START);
     expect(first).toEqual({ walker: 'naval', target: { x: 875, y: 872 } });
     if (!first.target) {
       throw new Error('no target');
     }
-    // Second tap right after: Naval has barely moved, Misia is nearer now.
-    const second = floorTap({ x: 920, y: 872 }, START, { ...START, naval: first.target });
-    expect(second.walker).toBe('misia');
-    if (!second.target) {
+    // The child taps Misia, then the floor right after: Naval is walking, so
+    // Misia waits for her turn.
+    const walking = { naval: motionOf(START.naval, first.target), misia: motionOf(START.misia) };
+    const tap = { kind: 'floor', point: { x: 920, y: 872 } } as const;
+    expect(planTap(tap, 'misia', walking, areas).action).toEqual({
+      kind: 'wait',
+      cat: 'misia',
+      point: tap.point,
+    });
+    // Her turn comes when Naval stands at his end point; her target keeps the
+    // spacing from there.
+    const target = walkTarget(tap.point, START.misia, first.target, areaOf('misia'));
+    if (!target) {
       throw new Error('no target');
     }
-    // Checked against Naval's destination, not his current position.
-    expect(tooClose(second.target, first.target)).toBe(false);
-    expect(Math.abs(second.target.x - first.target.x)).toBeGreaterThanOrEqual(MIN_CAT_GAP);
+    expect(tooClose(target, first.target)).toBe(false);
+    expect(Math.abs(target.x - first.target.x)).toBeGreaterThanOrEqual(MIN_CAT_GAP);
   });
 
   it('never picks an end point too close to where the other cat will be', () => {
@@ -235,6 +413,317 @@ describe('spacing between walking cats', () => {
   });
 });
 
+/** Points every `step` art units along a route walked from `from`. */
+function along(from: Point, route: readonly Point[], step = 2): Point[] {
+  const points: Point[] = [];
+  let start = from;
+  for (const end of route) {
+    const steps = Math.max(1, Math.ceil(Math.hypot(end.x - start.x, end.y - start.y) / step));
+    for (let i = 0; i <= steps; i++) {
+      points.push({
+        x: start.x + ((end.x - start.x) * i) / steps,
+        y: start.y + ((end.y - start.y) * i) / steps,
+      });
+    }
+    start = end;
+  }
+  return points;
+}
+
+/** A floor tap at a point. */
+const floorAt = (x: number, y: number) => ({ kind: 'floor', point: { x, y } }) as const;
+
+describe('draw order', () => {
+  it('orders cats by depth, and Misia above Naval at equal depth', () => {
+    const naval = { name: 'naval', depth: 50 } as const;
+    const misia = { name: 'misia', depth: 50 } as const;
+    expect(compareDrawn(naval, misia)).toBeLessThan(0);
+    expect(compareDrawn(misia, naval)).toBeGreaterThan(0);
+    expect(compareDrawn({ ...naval, depth: 50.001 }, misia)).toBeGreaterThan(0);
+    expect(drawDepth('misia', 50)).toBeGreaterThan(drawDepth('naval', 50));
+    // The scene creates the cats in this order, which Phaser keeps among
+    // equal depths; STACKING must agree with it.
+    expect(STACKING).toEqual([...CAT_NAMES]);
+  });
+
+  it('gives a tap where both heads overlap in a head bump to the cat drawn on top (review case)', () => {
+    // Naval left, Misia right, on one ground line, heads pressed together.
+    const y = START.misia.y;
+    const distance = headContact(bumping('naval'), bumping('misia'), 0);
+    if (distance === undefined) {
+      throw new Error('heads cannot meet');
+    }
+    const misia = spot('misia', START.misia.x, y, { pose: 'headbump', facing: -1 });
+    const naval = spot('naval', START.misia.x - distance + HEADBUMP_PRESS, y, {
+      pose: 'headbump',
+    });
+    expect(naval.depth).toBe(misia.depth);
+    const overlap: Point[] = [];
+    for (let px = naval.position.x; px <= misia.position.x; px += 2) {
+      for (let py = y - 260; py <= y; py += 2) {
+        const point = { x: px, y: py };
+        if (onDrawnShape(naval, point) && onDrawnShape(misia, point)) {
+          overlap.push(point);
+        }
+      }
+    }
+    expect(overlap.length).toBeGreaterThan(0);
+    const top = compareDrawn(misia, naval) > 0 ? 'misia' : 'naval';
+    expect(top).toBe('misia');
+    for (const point of overlap) {
+      expect(resolveTap(point, [naval, misia])).toEqual({ kind: 'cat', cat: top });
+    }
+  });
+});
+
+describe('one cat walks at a time', () => {
+  const navalWalks = {
+    naval: motionOf(START.naval, { x: 1475, y: 750 }),
+    misia: motionOf(START.misia),
+  };
+
+  it('lets the active cat wait while the other one walks', () => {
+    expect(planTap(floorAt(600, 850), 'misia', navalWalks, areas)).toEqual({
+      active: 'misia',
+      action: { kind: 'wait', cat: 'misia', point: { x: 600, y: 850 } },
+    });
+  });
+
+  it('re-targets the walking cat at once', () => {
+    expect(planTap(floorAt(1400, 860), 'naval', navalWalks, areas).action).toMatchObject({
+      kind: 'walk',
+      cat: 'naval',
+    });
+  });
+
+  it('selects a cat at once, also the waiting one, while the other walks', () => {
+    expect(planTap({ kind: 'cat', cat: 'misia' }, 'naval', navalWalks, areas)).toEqual({
+      active: 'misia',
+      action: { kind: 'react', cat: 'misia', whileWalking: false },
+    });
+  });
+
+  it('keeps the cats apart in the reproduced sequence (review case)', () => {
+    // Naval walks to (1475, 750); 100 ms later Misia is selected and the
+    // floor at (600, 850) tapped: she waits, then walks once he has arrived.
+    const navalTarget = walkTarget({ x: 1475, y: 750 }, START.naval, START.misia, areas.naval);
+    if (!navalTarget) {
+      throw new Error('no target');
+    }
+    const navalRoute = walkRoute(START.naval, navalTarget, [START.misia], areas.naval).points;
+    const navalEnd = navalRoute.at(-1) ?? START.naval;
+    const waiting = { naval: motionOf(START.naval, navalEnd), misia: motionOf(START.misia) };
+    expect(planTap(floorAt(600, 850), 'misia', waiting, areas).action.kind).toBe('wait');
+    const misiaTarget = walkTarget({ x: 600, y: 850 }, START.misia, navalEnd, areas.misia);
+    if (!misiaTarget) {
+      throw new Error('no target');
+    }
+    const misiaRoute = walkRoute(START.misia, misiaTarget, [navalEnd], areas.misia).points;
+    expect(misiaRoute.at(-1)).toEqual({ x: 600, y: 850 });
+    // One walks while the other stands, so these are all the moments.
+    const nearest = Math.min(
+      ...along(START.naval, navalRoute).map((p) => clearance(p, START.misia)),
+      ...along(START.misia, misiaRoute).map((p) => clearance(p, navalEnd)),
+    );
+    expect(nearest).toBeGreaterThanOrEqual(1 - 1e-6);
+  });
+});
+
+describe('walk routes', () => {
+  it('leads Naval around Misia to a floor tap right of her (review case)', () => {
+    // Straight, Naval would pass Misia about 25 units apart in depth.
+    const area = areaOf('naval');
+    const target = walkTarget({ x: 1475, y: 750 }, START.naval, START.misia, area);
+    if (!target) {
+      throw new Error('no target');
+    }
+    expect(along(START.naval, [target]).some((p) => clearance(p, START.misia) < 0.5)).toBe(true);
+    const route = walkRoute(START.naval, target, [START.misia], area).points;
+    expect(route).toHaveLength(2);
+    expect(route[1]).toEqual(target);
+    const [via = target] = route;
+    expect(inside(area, via)).toBe(true);
+    // Mid-walk, as the scene walks it (straight legs), the cats keep the
+    // clearance at every point.
+    const nearest = Math.min(...along(START.naval, route).map((p) => clearance(p, START.misia)));
+    expect(nearest).toBeGreaterThanOrEqual(1 - 1e-6);
+    // Passing in front, Naval stands lower on the screen and is drawn in front.
+    expect(via.y).toBeGreaterThan(START.misia.y);
+    expect(catDepth(ROOM_LAYOUT, via.y, [])).toBeGreaterThan(
+      catDepth(ROOM_LAYOUT, START.misia.y, []),
+    );
+  });
+
+  it('leads Misia around Naval to the floor on his far side', () => {
+    // Misia starts nearly on Naval's row; a waypoint straight in front of him
+    // would cut through his clearance on the way there.
+    const area = areaOf('misia');
+    const target = { x: 600, y: 860 };
+    const route = walkRoute(START.misia, target, [START.naval], area).points;
+    expect(route).toHaveLength(2);
+    expect(route[1]).toEqual(target);
+    const nearest = Math.min(...along(START.misia, route).map((p) => clearance(p, START.naval)));
+    expect(nearest).toBeGreaterThanOrEqual(1 - 1e-6);
+  });
+
+  it('reaches a target right of Misia that the old single waypoint missed (review case)', () => {
+    const area = areaOf('naval');
+    const target = walkTarget({ x: 1260, y: 735 }, START.naval, START.misia, area);
+    expect(target).toEqual({ x: 1260, y: 735 });
+    if (!target) {
+      throw new Error('no target');
+    }
+    const route = walkRoute(START.naval, target, [START.misia], area).points;
+    expect(route.length).toBeGreaterThan(1);
+    expect(route.at(-1)).toEqual(target);
+    expect(target.x).toBeGreaterThan(START.misia.x);
+    expect(route.every((point) => inside(area, point))).toBe(true);
+    const nearest = Math.min(...along(START.naval, route).map((p) => clearance(p, START.misia)));
+    expect(nearest).toBeGreaterThanOrEqual(1 - 1e-6);
+  });
+
+  it('passes in front of Misia along the floor edge when that is the only way (review case)', () => {
+    // Misia stands low; in front of her only 83 units are left to the floor
+    // edge, just enough for a lane that clears her.
+    const area = areaOf('naval');
+    const misia = { x: 1049, y: 789 };
+    const target = { x: 1475, y: 750 };
+    expect(walkTarget(target, START.naval, misia, area)).toEqual(target);
+    const route = walkRoute(START.naval, target, [misia], area).points;
+    expect(route.at(-1)).toEqual(target);
+    expect(route.every((point) => inside(area, point))).toBe(true);
+    const nearest = Math.min(...along(START.naval, route).map((p) => clearance(p, misia)));
+    expect(nearest).toBeGreaterThanOrEqual(1 - 1e-6);
+  });
+
+  it('stops short only at a spot where a cat may rest (review case)', () => {
+    // No way around Misia here: Naval stops before her, outside the resting
+    // distance, not just outside the passing clearance.
+    const area = areaOf('naval');
+    const misia = { x: 1049, y: 800 };
+    const route = walkRoute(START.naval, { x: 1475, y: 750 }, [misia], area).points;
+    expect(route).toHaveLength(1);
+    const [stop = START.naval] = route;
+    expect(stop.x).toBeGreaterThan(START.naval.x);
+    expect(stop.x).toBeLessThan(misia.x);
+    expect(tooClose(stop, misia)).toBe(false);
+    expect(clearance(stop, misia)).toBeGreaterThanOrEqual(1);
+  });
+
+  it('says when a route was cut short, and stays put when already at the stop (review case)', () => {
+    const area = areaOf('naval');
+    const misia = { x: 1049, y: 800 };
+    const target = { x: 1475, y: 750 };
+    const blocked = walkRoute(START.naval, target, [misia], area);
+    expect(blocked.reached).toBe(false);
+    expect(blocked.points).toHaveLength(1);
+    const [stop = START.naval] = blocked.points;
+    // Tapped again from where it stopped: no walk at all, not a step on the
+    // spot.
+    expect(walkRoute(stop, target, [misia], area)).toEqual({ points: [], reached: false });
+    // Detours and direct walks do reach their target.
+    expect(walkRoute(START.naval, target, [START.misia], area).reached).toBe(true);
+    expect(walkRoute(START.naval, { x: 600, y: 860 }, [START.misia], area).reached).toBe(true);
+  });
+
+  it('hands over the turn after any walk, but greets only after a walk that got there', () => {
+    expect(afterWalk(true, true)).toBe('release');
+    expect(afterWalk(false, true)).toBe('release');
+    expect(afterWalk(true, false)).toBe('greet');
+    expect(afterWalk(false, false)).toBe('rest');
+  });
+
+  it('ends every route on the floor, clear of the other cat, at a lawful resting spot', () => {
+    const problems: string[] = [];
+    let routes = 0;
+    for (const walker of ['naval', 'misia'] as const) {
+      const area = areaOf(walker);
+      const xs = Array.from({ length: 9 }, (_, i) => area.x + (area.width * i) / 8);
+      const ys = Array.from({ length: 4 }, (_, i) => area.y + (area.height * i) / 3);
+      const starts = [
+        { x: area.x, y: area.y + area.height / 2 },
+        { x: area.x + area.width, y: area.y },
+        { x: area.x + area.width / 2, y: area.y + area.height },
+      ];
+      for (const from of starts) {
+        for (const ox of xs) {
+          for (const oy of ys) {
+            const other = { x: ox, y: oy };
+            if (tooClose(from, other)) {
+              continue;
+            }
+            for (const tx of xs) {
+              for (const ty of ys) {
+                const target = walkTarget({ x: tx, y: ty }, from, other, area);
+                if (!target) {
+                  continue;
+                }
+                routes += 1;
+                const route = walkRoute(from, target, [other], area).points;
+                const end = route.at(-1) ?? from;
+                const nearest = Math.min(...along(from, route).map((p) => clearance(p, other)));
+                const limit = Math.min(1, clearance(from, other)) - 1e-6;
+                if (
+                  !route.every((point) => inside(area, point)) ||
+                  nearest < limit ||
+                  tooClose(end, other)
+                ) {
+                  problems.push(JSON.stringify({ walker, from, other, target, route }));
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    expect(routes).toBeGreaterThan(1000);
+    expect(problems).toEqual([]);
+  });
+
+  it('keeps a walk straight that does not come near the other cat', () => {
+    const to = { x: 600, y: 860 };
+    expect(walkRoute(START.naval, to, [START.misia], areaOf('naval'))).toEqual({
+      points: [to],
+      reached: true,
+    });
+  });
+
+  it('lets cats walk apart after a head bump, although they start close', () => {
+    const from = { x: START.misia.x - 196, y: START.misia.y };
+    const to = { x: 600, y: 800 };
+    expect(clearance(from, START.misia)).toBeLessThan(1);
+    expect(walkRoute(from, to, [START.misia], areaOf('naval'))).toEqual({
+      points: [to],
+      reached: true,
+    });
+  });
+
+  it('also keeps clear of where a walking cat will stop', () => {
+    const area = areaOf('naval');
+    const misiaStops = { x: 1100, y: 760 };
+    const to = { x: 1475, y: 760 };
+    const route = walkRoute(START.naval, to, [{ x: 450, y: 880 }, misiaStops], area).points;
+    expect(route).toHaveLength(2);
+    const points = along(START.naval, route);
+    expect(Math.min(...points.map((p) => clearance(p, misiaStops)))).toBeGreaterThanOrEqual(
+      1 - 1e-6,
+    );
+  });
+
+  it('stops short of the other cat when the floor leaves no way around', () => {
+    // A floor strip too thin to pass in front of or behind the other cat.
+    const area = { x: 300, y: 740, width: 1400, height: 20 };
+    const other = { x: 1049, y: 750 };
+    const route = walkRoute({ x: 740, y: 750 }, { x: 1475, y: 750 }, [other], area).points;
+    expect(route).toHaveLength(1);
+    const [stop = { x: 0, y: 0 }] = route;
+    expect(stop.x).toBeLessThan(other.x);
+    expect(stop.x).toBeGreaterThan(740);
+    expect(clearance(stop, other)).toBeGreaterThanOrEqual(1 - 1e-6);
+    expect(clearance(stop, other)).toBeLessThan(1.05);
+  });
+});
+
 describe('taps', () => {
   const naval = spot('naval', 740, 761);
   const misia = spot('misia', 1049, 731);
@@ -265,7 +754,7 @@ describe('taps', () => {
 
   it("gives the same tap to Misia after this version's head bump has settled", () => {
     // The floor tap of the review case now ends with Naval at the head-bump spot.
-    const { target } = floorTap({ x: 880, y: 805 }, START, START);
+    const { target } = floorTap({ x: 880, y: 805 }, 'naval', START, START);
     if (!target) {
       throw new Error('no target');
     }
@@ -280,14 +769,174 @@ describe('taps', () => {
     expect(resolveTap({ x: 990, y: 585 }, cats)).toEqual({ kind: 'cat', cat: 'misia' });
   });
 
-  it('sends the nearer cat to a floor tap', () => {
-    expect(resolveTap({ x: 1500, y: 860 }, [naval, misia])).toMatchObject({
+  it('leaves floor taps to the floor, whichever cat is nearer', () => {
+    expect(resolveTap({ x: 1500, y: 860 }, [naval, misia])).toEqual({
       kind: 'floor',
+      point: { x: 1500, y: 860 },
+    });
+    expect(resolveTap({ x: 380, y: 880 }, [naval, misia])).toMatchObject({ kind: 'floor' });
+  });
+
+  it('keeps the padded target off the floor beside the legs', () => {
+    // Bare floor right of Misia's front paws, at her ground line: inside her
+    // silhouette box, but not on her drawn shape.
+    const besidePaws = { x: misia.position.x + 140, y: misia.position.y - 10 };
+    expect(inside(catHitBox(misia.position, 'misia', RIGS.misia), besidePaws)).toBe(true);
+    expect(onDrawnShape(misia, besidePaws)).toBe(false);
+    expect(resolveTap(besidePaws, [naval, misia])).toMatchObject({ kind: 'floor' });
+    // Just below her paws, inside the old padding.
+    const belowPaws = { x: misia.position.x, y: misia.position.y + 25 };
+    expect(resolveTap(belowPaws, [naval, misia])).toMatchObject({ kind: 'floor' });
+  });
+
+  it('keeps the generous margin around head and body', () => {
+    for (const cat of [naval, misia]) {
+      const target = catTouchTarget(cat.position, cat.name, cat.rig);
+      // Left of the body at shoulder height, outside the drawn shape.
+      const shoulder = {
+        x: target.x + 4,
+        y: cat.position.y - cat.rig.standingHeight * 0.6,
+      };
+      expect(onDrawnShape(cat, shoulder)).toBe(false);
+      expect(resolveTap(shoulder, [cat])).toEqual({ kind: 'cat', cat: cat.name });
+      // The target still reaches the padding above the ear tips.
+      expect(target.y).toBe(cat.position.y - cat.rig.standingHeight - TOUCH_PADDING);
+      // And ends at leg height, above the ground line.
+      expect(target.y + target.height).toBeCloseTo(
+        cat.position.y - cat.rig.standingHeight * LEG_SHARE,
+        6,
+      );
+    }
+  });
+
+  it('still hits a cat on its drawn legs', () => {
+    // Naval's paws stand on his ground line; a tap on a leg just above it.
+    const legs = [];
+    for (let x = naval.position.x - 120; x <= naval.position.x + 120; x += 4) {
+      const point = { x, y: naval.position.y - 15 };
+      if (onDrawnShape(naval, point)) {
+        legs.push(point);
+      }
+    }
+    expect(legs.length).toBeGreaterThan(0);
+    for (const point of legs) {
+      expect(resolveTap(point, [naval, misia])).toEqual({ kind: 'cat', cat: 'naval' });
+    }
+  });
+
+  it("gives a tap on standing Misia's lower torso to Misia (review case)", () => {
+    // Below the line where the padded target ends (LEG_SHARE), so only the
+    // painted pixels can make this a cat tap; the torso is painted here.
+    const misiaAtStart = spot('misia', START.misia.x, START.misia.y);
+    const point = { x: 986, y: 675 };
+    expect(point.y).toBeGreaterThan(START.misia.y - RIGS.misia.standingHeight * LEG_SHARE);
+    expect(onDrawnShape(misiaAtStart, point)).toBe(true);
+    expect(resolveTap(point, [naval, misiaAtStart])).toEqual({ kind: 'cat', cat: 'misia' });
+  });
+
+  it("gives a tap on Misia's paw to Misia at mid-hop scale (review case)", () => {
+    // A tapped cat hops: CatView widens it by 7 % and flattens it by 7 %
+    // around its feet (CatActor.react). Painted paw pixels that only the
+    // squashed cat covers must hit her, as they are what is on screen.
+    const squash: Vec2 = [1.07, 0.93];
+    const hopping = spot('misia', START.misia.x, START.misia.y, { pose: 'happy', squash });
+    const unsquashed = spot('misia', START.misia.x, START.misia.y, { pose: 'happy' });
+    const onlySquashed = drawnLimbPixels(hopping).filter(
+      ({ part, point }) =>
+        part.startsWith('paw-') &&
+        !onDrawnShape(unsquashed, point) &&
+        resolveTap(point, [naval, unsquashed]).kind === 'floor',
+    );
+    // Without the squash these taps were floor taps; drawn as shown, Misia.
+    expect(onlySquashed.length).toBeGreaterThan(20);
+    for (const { point } of onlySquashed) {
+      expect(resolveTap(point, [naval, hopping])).toEqual({ kind: 'cat', cat: 'misia' });
+    }
+  });
+
+  it("walks the active cat to bare floor inside Misia's back paw texture (review case)", async () => {
+    // At the start, this point lies inside the trimmed rectangle of Misia's
+    // back paw, in its transparent top-right corner: visible floor. A tap
+    // there is a floor tap, which walks the active cat, not a tap on Misia.
+    const misiaAtStart = spot('misia', START.misia.x, START.misia.y);
+    const cats = [spot('naval', START.naval.x, START.naval.y), misiaAtStart];
+    const corner = { x: 1030.25, y: 710.25 };
+    expect(limbAlphaAt(misiaAtStart, 'paw-br', await partAlpha('misia', 'paw-br'), corner)).toBe(0);
+    expect(onDrawnShape(misiaAtStart, corner)).toBe(false);
+    expect(resolveTap(corner, cats)).toEqual({ kind: 'floor', point: corner });
+    expect(floorTap(corner, FIRST_ACTIVE_CAT, START, START).walker).toBe('naval');
+    // The painted edge of the same paw, a few units down and left, is Misia.
+    const painted = { x: 1027.25, y: 713.25 };
+    expect(
+      limbAlphaAt(misiaAtStart, 'paw-br', await partAlpha('misia', 'paw-br'), painted),
+    ).toBeGreaterThanOrEqual(PAINTED_ALPHA);
+    expect(resolveTap(painted, cats)).toEqual({ kind: 'cat', cat: 'misia' });
+  });
+
+  it("gives a tap on Misia's visible front paw to Misia (review case)", async () => {
+    // Misia in her starting place and pose; the tap lands on a painted pixel
+    // in the lower-left corner of her front paw's texture, below the leg
+    // cutoff and outside the texture's inscribed ellipse (which missed it).
+    const start = spot('misia', START.misia.x, START.misia.y);
+    const point = { x: 1054.75, y: 728.25 };
+    expect(point.y).toBeGreaterThan(START.misia.y - RIGS.misia.standingHeight * LEG_SHARE);
+    expect(paintedLimbPixels(start, await limbAlpha(start))).toContainEqual({
+      part: 'paw-fl',
+      point,
+    });
+    expect(resolveTap(point, [spot('naval', START.naval.x, START.naval.y), start])).toEqual({
+      kind: 'cat',
       cat: 'misia',
     });
-    expect(resolveTap({ x: 380, y: 880 }, [naval, misia])).toMatchObject({
-      kind: 'floor',
-      cat: 'naval',
+  });
+
+  it.each([
+    ['stand', 1],
+    ['stand', -1],
+    ['sit', 1],
+    ['sit', -1],
+    ['walk-a', 1],
+    ['walk-a', -1],
+  ] as const)(
+    'gives every painted pixel of the legs and paws to its cat (%s, facing %i)',
+    async (poseName, facing) => {
+      const cats = [
+        spot('naval', START.naval.x, START.naval.y, { facing, pose: poseName }),
+        spot('misia', START.misia.x, START.misia.y, { facing, pose: poseName }),
+      ];
+      const alphas = await Promise.all(cats.map(limbAlpha));
+      cats.forEach((cat, i) => {
+        const pixels = paintedLimbPixels(cat, alphas[i] ?? new Map());
+        expect(pixels.length).toBeGreaterThan(1000);
+        const missed = pixels
+          .filter(({ point }) => {
+            const tap = resolveTap(point, cats);
+            return tap.kind !== 'cat' || tap.cat !== cat.name;
+          })
+          .map(({ part, point }) => ({ cat: cat.name, part, point }));
+        expect(missed).toEqual([]);
+      });
+    },
+  );
+
+  it('adds no floor around the legs and paws: just below the lowest paint is floor', async () => {
+    const cats = [
+      spot('naval', START.naval.x, START.naval.y),
+      spot('misia', START.misia.x, START.misia.y),
+    ];
+    const alphas = await Promise.all(cats.map(limbAlpha));
+    cats.forEach((cat, i) => {
+      const pixels = paintedLimbPixels(cat, alphas[i] ?? new Map());
+      const lowest = Math.max(...pixels.map(({ point }) => point.y));
+      const xs = pixels.map(({ point }) => point.x);
+      const hits = [];
+      for (let x = Math.min(...xs); x <= Math.max(...xs); x += 2) {
+        const point = { x, y: lowest + 2 };
+        if (resolveTap(point, cats).kind !== 'floor') {
+          hits.push({ cat: cat.name, point });
+        }
+      }
+      expect(hits).toEqual([]);
     });
   });
 
@@ -298,7 +947,7 @@ describe('taps', () => {
 
 describe('head bump', () => {
   it('steps to where the heads touch (review case: floor tap at 805, 798)', () => {
-    const { walker, target } = floorTap({ x: 805, y: 798 }, START, START);
+    const { walker, target } = floorTap({ x: 805, y: 798 }, 'naval', START, START);
     expect(walker).toBe('naval');
     if (!target) {
       throw new Error('no target');
@@ -383,7 +1032,6 @@ describe('stacking', () => {
 });
 
 describe('taps on walking cats', () => {
-  const areas = { naval: areaOf('naval'), misia: areaOf('misia') };
   /** Naval halfway along a walk to (1300, 820); Misia resting at her start. */
   const cats = {
     naval: { position: { x: 1000, y: 800 }, destination: { x: 1300, y: 820 }, walking: true },
@@ -391,19 +1039,15 @@ describe('taps on walking cats', () => {
   };
 
   it('lets a walking cat react without changing its end point', () => {
-    const action = planTap({ kind: 'cat', cat: 'naval' }, cats, areas);
+    const { action } = planTap({ kind: 'cat', cat: 'naval' }, 'naval', cats, areas);
     expect(action).toEqual({ kind: 'react', cat: 'naval', whileWalking: true });
     // A reaction carries no new target: the walk still ends where it was checked.
     expect('target' in action).toBe(false);
   });
 
   it('re-targets a walking cat only through the spacing rule', () => {
-    // A floor tap right next to Misia picks the walking Naval.
-    const action = planTap(
-      { kind: 'floor', cat: 'naval', point: { x: 1060, y: 740 } },
-      cats,
-      areas,
-    );
+    // A floor tap right next to Misia walks the active, walking Naval.
+    const { action } = planTap({ kind: 'floor', point: { x: 1060, y: 740 } }, 'naval', cats, areas);
     if (action.kind !== 'walk') {
       throw new Error(`expected a walk, got ${action.kind}`);
     }
@@ -419,8 +1063,9 @@ describe('taps on walking cats', () => {
           naval: { position: { x: 700, y: 800 }, destination: { x: 900, y: 860 }, walking: true },
           misia: { position: { x: 1400, y: 760 }, destination: { x: 950, y: 850 }, walking: true },
         };
-        const action = planTap(
-          { kind: 'floor', cat: 'naval', point: { x: tx, y: ty } },
+        const { action } = planTap(
+          { kind: 'floor', point: { x: tx, y: ty } },
+          'naval',
           both,
           areas,
         );
@@ -437,10 +1082,124 @@ describe('taps on walking cats', () => {
       naval: { position: { x: 1000, y: 800 }, destination: { x: 1300, y: 820 }, walking: true },
       misia: { position: { x: 1000, y: 800 }, destination: { x: 1000, y: 800 }, walking: false },
     };
-    const action = planTap({ kind: 'floor', cat: 'naval', point: { x: 1000, y: 800 } }, cornered, {
+    const plan = planTap({ kind: 'floor', point: { x: 1000, y: 800 } }, 'naval', cornered, {
       ...areas,
       naval: { x: 950, y: 790, width: 100, height: 20 },
     });
-    expect(action).toEqual({ kind: 'none' });
+    expect(plan).toEqual({ active: 'naval', action: { kind: 'none' } });
+  });
+});
+
+/** A cat that stands still at `position`. */
+function resting(position: Point) {
+  return { position, destination: position, walking: false };
+}
+
+describe('the active cat', () => {
+  const atStart = { naval: resting(START.naval), misia: resting(START.misia) };
+  const startSpots = [
+    spot('naval', START.naval.x, START.naval.y),
+    spot('misia', START.misia.x, START.misia.y),
+  ];
+
+  /** Resolves and plans a tap on the cats at their start, as RoomScene does. */
+  function tapAt(point: Point, active: CatName, cats = atStart) {
+    return planTap(resolveTap(point, startSpots), active, cats, areas);
+  }
+
+  it('is Naval before any cat was tapped', () => {
+    expect(FIRST_ACTIVE_CAT).toBe('naval');
+  });
+
+  it("lets the first floor tap move Naval, even on Misia's side of the room", () => {
+    // (1400, 860) is far nearer Misia, who stands at the right.
+    const plan = tapAt({ x: 1400, y: 860 }, FIRST_ACTIVE_CAT);
+    expect(plan).toEqual({
+      active: 'naval',
+      action: { kind: 'walk', cat: 'naval', target: { x: 1400, y: 860 } },
+    });
+  });
+
+  it('switches to a tapped cat, which reacts as before', () => {
+    expect(tapAt({ x: 1040, y: 660 }, 'naval')).toEqual({
+      active: 'misia',
+      action: { kind: 'react', cat: 'misia', whileWalking: false },
+    });
+    expect(tapAt({ x: 710, y: 700 }, 'misia')).toEqual({
+      active: 'naval',
+      action: { kind: 'react', cat: 'naval', whileWalking: false },
+    });
+  });
+
+  it('keeps the reaction for a tap on the cat that already is active', () => {
+    expect(tapAt({ x: 710, y: 700 }, 'naval')).toEqual({
+      active: 'naval',
+      action: { kind: 'react', cat: 'naval', whileWalking: false },
+    });
+  });
+
+  it('walks the active cat for every floor tap, wherever the other cat is', () => {
+    const problems: string[] = [];
+    for (const active of ['naval', 'misia'] as const) {
+      for (let x = 380; x <= 1620; x += 40) {
+        for (let y = 640; y <= 880; y += 40) {
+          const tap = resolveTap({ x, y }, startSpots);
+          if (tap.kind !== 'floor') {
+            continue;
+          }
+          const plan = planTap(tap, active, atStart, areas);
+          if (plan.active !== active || plan.action.kind !== 'walk' || plan.action.cat !== active) {
+            problems.push(JSON.stringify({ active, x, y, plan }));
+          }
+        }
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it('walks the newly active cat on the next floor tap', () => {
+    let active: CatName = FIRST_ACTIVE_CAT;
+    active = tapAt({ x: 1040, y: 660 }, active).active;
+    // Far left, right next to Naval's side of the room.
+    const plan = tapAt({ x: 420, y: 860 }, active);
+    expect(plan.active).toBe('misia');
+    expect(plan.action).toMatchObject({ kind: 'walk', cat: 'misia' });
+  });
+
+  it('re-targets the walking active cat at once for a new floor tap', () => {
+    const walking = {
+      naval: { position: { x: 900, y: 800 }, destination: { x: 1400, y: 860 }, walking: true },
+      misia: resting(START.misia),
+    };
+    const plan = planTap({ kind: 'floor', point: { x: 600, y: 850 } }, 'naval', walking, areas);
+    expect(plan).toEqual({
+      active: 'naval',
+      action: { kind: 'walk', cat: 'naval', target: { x: 600, y: 850 } },
+    });
+  });
+
+  it("sends the active cat beside the other one for a tap at the other cat's paws", () => {
+    // Bare floor just right of Misia's paws: a floor tap, so Naval walks.
+    const plan = tapAt({ x: START.misia.x + 140, y: START.misia.y - 10 }, 'naval');
+    expect(plan.active).toBe('naval');
+    if (plan.action.kind !== 'walk') {
+      throw new Error(`expected a walk, got ${plan.action.kind}`);
+    }
+    expect(tooClose(plan.action.target, START.misia)).toBe(false);
+    expect(canHeadbump(plan.action.target, START.misia)).toBe(true);
+  });
+
+  it('makes Misia active for a tap on her front paw instead of walking Naval (review case)', () => {
+    expect(tapAt({ x: 1054.75, y: 728.25 }, 'naval')).toEqual({
+      active: 'misia',
+      action: { kind: 'react', cat: 'misia', whileWalking: false },
+    });
+  });
+
+  it('keeps the active cat for taps that hit nothing', () => {
+    expect(tapAt({ x: 1000, y: 150 }, 'misia')).toEqual({
+      active: 'misia',
+      action: { kind: 'none' },
+    });
   });
 });

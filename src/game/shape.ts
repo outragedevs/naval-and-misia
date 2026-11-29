@@ -3,15 +3,20 @@
  * covers, and how far apart two cats stand when their heads touch. No Phaser
  * imports.
  *
- * A cat is placed like the game draws it: its rig anchor (feet on the ground
- * line, see `play.ts`) sits on `position`, and `facing` -1 mirrors it around
- * the anchor. Every part's texture is trimmed to its painted pixels, and the
- * cut-out shapes are round, so the ellipse inscribed in a part's texture
- * rectangle is a tight, cheap stand-in for the part's drawn shape.
+ * A tap hits a cat when it lands on a painted pixel of one of its visible
+ * parts, under exactly the transform the part is drawn with. A part as drawn
+ * is a {@link DrawnPart}: the matrix from its texture's pixels to art
+ * coordinates. In the game the scene takes these matrices from the displayed
+ * images themselves (`CatView.drawnParts`), so pose, facing and the squash of
+ * a hop all come from the renderer; {@link drawnParts} computes the same
+ * matrices from rig, pose and placement for the tests and the rules here.
+ * Whether a texture pixel is painted comes from its {@link AlphaMask}, built
+ * once from the loaded images.
  */
 import {
   drawOrder,
   invert,
+  multiply,
   transformPoint,
   worldMatrices,
   type Matrix,
@@ -19,6 +24,7 @@ import {
   type Rig,
   type Vec2,
 } from './rig';
+import { maskPainted, type PartMasks } from './mask';
 
 export interface Placement {
   /** Where the anchor stands, in art coordinates. */
@@ -26,11 +32,76 @@ export interface Placement {
   /** The anchor in the rig's canvas coordinates. */
   readonly anchor: Vec2;
   readonly facing: 1 | -1;
+  /** Squash and stretch around the anchor (x, y); none by default. */
+  readonly squash?: Vec2;
 }
 
-/** Converts an art point into the rig's canvas coordinates. */
-function toRig({ position, anchor, facing }: Placement, point: Vec2): Vec2 {
-  return [(point[0] - position.x) * facing + anchor[0], point[1] - position.y + anchor[1]];
+/** A visible part as drawn: which texture, and where its pixels land. */
+export interface DrawnPart {
+  /** Part id; its mask is `masks[id]`. */
+  readonly id: string;
+  /** Maps texture pixels (0..width, 0..height) to art coordinates. */
+  readonly toArt: Matrix;
+}
+
+/**
+ * Every visible part of a posed, placed cat, as `CatView` draws it: the root
+ * at the anchor position scaled by facing and squash, the rig moved so the
+ * anchor sits at the root, the part's own world matrix, and its texture
+ * placed at `-origin * size` at `1 / pixelRatio` rig units per pixel.
+ */
+export function drawnParts(rig: Rig, pose: PoseState, placement: Placement): DrawnPart[] {
+  const { position, anchor, facing, squash = [1, 1] } = placement;
+  const root = multiply(
+    [facing * squash[0], 0, 0, squash[1], position.x, position.y],
+    [1, 0, 0, 1, -anchor[0], -anchor[1]],
+  );
+  const world = worldMatrices(rig, pose);
+  const result: DrawnPart[] = [];
+  for (const id of drawOrder(rig, pose)) {
+    const part = rig.parts.find((candidate) => candidate.id === id);
+    const matrix = world[id];
+    if (!part || !matrix) {
+      continue;
+    }
+    const texture: Matrix = [
+      1 / rig.pixelRatio,
+      0,
+      0,
+      1 / rig.pixelRatio,
+      -part.origin[0] * part.size[0],
+      -part.origin[1] * part.size[1],
+    ];
+    result.push({ id, toArt: multiply(root, multiply(matrix, texture)) });
+  }
+  return result;
+}
+
+/**
+ * Whether an art point lies on a painted pixel of any of the drawn parts. A
+ * part without a mask counts as not painted.
+ */
+export function paintedAt(parts: readonly DrawnPart[], masks: PartMasks, point: Vec2): boolean {
+  return parts.some(({ id, toArt }) => {
+    const mask = masks[id];
+    const inverse = invert(toArt);
+    if (!mask || !inverse) {
+      return false;
+    }
+    const [x, y] = transformPoint(inverse, point);
+    return maskPainted(mask, x / mask.width, y / mask.height);
+  });
+}
+
+/** Whether an art point lies on the cat's drawn shape in the given pose. */
+export function drawnShapeContains(
+  rig: Rig,
+  pose: PoseState,
+  placement: Placement,
+  point: Vec2,
+  masks: PartMasks,
+): boolean {
+  return paintedAt(drawnParts(rig, pose, placement), masks, point);
 }
 
 /** Parts smaller than this (in rig units) are empty joints, not shapes. */
@@ -49,34 +120,10 @@ function partEllipse(rig: Rig, id: string): { center: Vec2; radii: Vec2 } | unde
   };
 }
 
-function insideEllipse(local: Vec2, { center, radii }: { center: Vec2; radii: Vec2 }): boolean {
-  const dx = (local[0] - center[0]) / radii[0];
-  const dy = (local[1] - center[1]) / radii[1];
-  return dx * dx + dy * dy <= 1;
-}
-
-/** Whether an art point lies on the cat's drawn shape in the given pose. */
-export function drawnShapeContains(
-  rig: Rig,
-  pose: PoseState,
-  placement: Placement,
-  point: Vec2,
-): boolean {
-  const local = toRig(placement, point);
-  const world = worldMatrices(rig, pose);
-  return drawOrder(rig, pose).some((id) => {
-    const ellipse = partEllipse(rig, id);
-    const matrix = world[id];
-    const inverse = matrix && invert(matrix);
-    return (
-      ellipse !== undefined &&
-      inverse !== undefined &&
-      insideEllipse(transformPoint(inverse, local), ellipse)
-    );
-  });
-}
-
-/** The part whose ellipse stands for the head (the round face shape). */
+/**
+ * The part whose inscribed ellipse stands for the head (the round face shape)
+ * when two cats bump heads; taps use the painted pixels instead.
+ */
 export const HEAD_PART = 'cheeks';
 
 /** An ellipse as centre plus a linear map from the unit circle. */

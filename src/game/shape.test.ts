@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import { POSES, RIGS } from './art';
 import { rigAnchor } from './play';
 import { resolvePose, type PoseState } from './rig';
+import { partMasks } from './part-alpha.testing';
 import { contactDistance, drawnShapeContains, headEllipse } from './shape';
+
+const NAVAL_MASKS = await partMasks('naval');
 
 /** A circle of radius r around (cx, cy), as an ellipse. */
 function circle(cx: number, cy: number, r: number) {
@@ -51,18 +54,30 @@ function placement(x: number, y: number, facing: 1 | -1) {
 describe('drawnShapeContains', () => {
   it('covers the torso and misses the empty corner of the canvas', () => {
     const naval = stand('naval');
-    expect(drawnShapeContains(RIGS.naval, naval, placement(740, 761, 1), [710, 700])).toBe(true);
+    expect(
+      drawnShapeContains(RIGS.naval, naval, placement(740, 761, 1), [710, 700], NAVAL_MASKS),
+    ).toBe(true);
     // Top-left corner of the rig canvas: empty paper.
-    expect(drawnShapeContains(RIGS.naval, naval, placement(740, 761, 1), [590, 510])).toBe(false);
+    expect(
+      drawnShapeContains(RIGS.naval, naval, placement(740, 761, 1), [590, 510], NAVAL_MASKS),
+    ).toBe(false);
   });
 
   it('follows the mirror when the cat faces left', () => {
     const naval = stand('naval');
     // The face is ahead of the anchor: right when facing right, left when mirrored.
-    expect(drawnShapeContains(RIGS.naval, naval, placement(740, 761, 1), [790, 640])).toBe(true);
-    expect(drawnShapeContains(RIGS.naval, naval, placement(740, 761, -1), [690, 640])).toBe(true);
+    expect(
+      drawnShapeContains(RIGS.naval, naval, placement(740, 761, 1), [790, 640], NAVAL_MASKS),
+    ).toBe(true);
+    expect(
+      drawnShapeContains(RIGS.naval, naval, placement(740, 761, -1), [690, 640], NAVAL_MASKS),
+    ).toBe(true);
     // Above the back there is empty paper; mirrored, the head is there.
-    expect(drawnShapeContains(RIGS.naval, naval, placement(740, 761, 1), [690, 560])).toBe(false);
-    expect(drawnShapeContains(RIGS.naval, naval, placement(740, 761, -1), [690, 560])).toBe(true);
+    expect(
+      drawnShapeContains(RIGS.naval, naval, placement(740, 761, 1), [690, 560], NAVAL_MASKS),
+    ).toBe(false);
+    expect(
+      drawnShapeContains(RIGS.naval, naval, placement(740, 761, -1), [690, 560], NAVAL_MASKS),
+    ).toBe(true);
   });
 });

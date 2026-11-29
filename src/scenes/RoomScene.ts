@@ -4,15 +4,20 @@ import type { Layout } from '../game/layout';
 import { MAX_RENDER_SCALE } from '../game/layout';
 import {
   canHeadbump,
+  FIRST_ACTIVE_CAT,
   headbumpSpot,
   headContact,
   planTap,
   resolveTap,
   startPosition,
   walkArea,
+  afterWalk,
+  walkRoute,
+  walkTarget,
   type BumpingCat,
   type CatMotion,
   type FrontProp,
+  type Point,
 } from '../game/play';
 import {
   backgroundEdges,
@@ -24,12 +29,16 @@ import {
   type EdgeFill,
 } from '../game/room';
 import type { EdgePaint } from '../game/art';
+import { PerFrame } from '../game/frame';
+import type { PartMasks } from '../game/mask';
+import type { DrawnPart } from '../game/shape';
 import { LAYOUT_KEY, readLayout } from '../game/responsive';
 import { fitTextureScale, textureColumn, textureLimit } from '../game/texture';
 import { catPartUrl, roomUrl } from './assets';
 import { CatActor } from './CatActor';
 import { buildAtlas } from './atlas';
-import { catAtlasKey, partTextureKey } from './CatView';
+import { readPartMasks } from './masks';
+import { catAtlasKey, catViewOf, partTextureKey } from './CatView';
 import { SceneKey } from './keys';
 
 const LAYOUT_EVENT = `changedata-${LAYOUT_KEY}`;
@@ -102,6 +111,24 @@ interface SceneLayer {
 export class RoomScene extends Phaser.Scene {
   private layers: SceneLayer[] = [];
   private cats: CatActor[] = [];
+  /** The cat floor taps walk; set again on every entry (see create()). */
+  private active: CatName = FIRST_ACTIVE_CAT;
+  /**
+   * Floor points cats wait to walk to while the other cat walks (one per cat,
+   * the latest tap wins; see planTap in src/game/play.ts).
+   */
+  private waiting: Partial<Record<CatName, Point>> = {};
+  /** Alpha masks of each cat's part textures for the tap rules; set in create(). */
+  private masks: Record<CatName, PartMasks> = { naval: {}, misia: {} };
+  /**
+   * Both cats' visible parts as drawn in the frame on screen, read once per
+   * rendered frame (src/game/frame.ts): every touch of a frame is judged
+   * against what the player sees, even after an earlier touch changed it.
+   */
+  private readonly drawn = new PerFrame((): Record<CatName, readonly DrawnPart[]> => ({
+    naval: catViewOf(this, 'naval').drawnParts(),
+    misia: catViewOf(this, 'misia').drawnParts(),
+  }));
   /** Longest texture side the renderer accepts (see src/game/texture.ts). */
   private maxTextureSide = 0;
   /** Texture pixels per art unit the room SVGs are rasterised at. */
@@ -161,6 +188,13 @@ export class RoomScene extends Phaser.Scene {
       }),
     ];
 
+    // Read the parts' alpha while the part images still exist: packing them
+    // into the cats' atlases below removes them.
+    this.masks = {
+      naval: readPartMasks(this.textures, 'naval', RIGS.naval),
+      misia: readPartMasks(this.textures, 'misia', RIGS.misia),
+    };
+
     // A handful of atlases instead of dozens of small textures.
     buildAtlas(this.textures, Key.propAtlas, sunnyPropFiles().map(Key.prop), this.maxTextureSide);
     for (const cat of CAT_NAMES) {
@@ -198,6 +232,13 @@ export class RoomScene extends Phaser.Scene {
         ),
     );
 
+    // The scene object outlives a restart, so the play state starts afresh here.
+    this.active = FIRST_ACTIVE_CAT;
+    this.waiting = {};
+    // New views: nothing of a previous entry may be handed out.
+    this.drawn.frameDrawn();
+    this.events.on(Phaser.Scenes.Events.RENDER, this.onRender);
+    // Pointer down, not up: the cat answers the moment the finger lands.
     this.input.on(Phaser.Input.Events.POINTER_DOWN, this.onTap);
 
     const layout = readLayout(this.registry);
@@ -207,6 +248,7 @@ export class RoomScene extends Phaser.Scene {
     this.registry.events.on(LAYOUT_EVENT, this.onLayoutChange);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.registry.events.off(LAYOUT_EVENT, this.onLayoutChange);
+      this.events.off(Phaser.Scenes.Events.RENDER, this.onRender);
       this.input.off(Phaser.Input.Events.POINTER_DOWN, this.onTap);
       for (const cat of this.cats) {
         cat.destroy();
@@ -305,12 +347,22 @@ export class RoomScene extends Phaser.Scene {
     return cat;
   }
 
+  /** Scene render handler: the frame on screen has changed. */
+  private readonly onRender = (): void => {
+    this.drawn.frameDrawn();
+  };
+
   private readonly onTap = (pointer: Phaser.Input.Pointer): void => {
     // Only a tap or its primary-click equivalent plays; touch reports button 0.
     if (pointer.button !== 0) {
       return;
     }
+    // Every touch-down is a tap of its own, judged against the frame on
+    // screen: a resting palm costs at most one stray tap when it lands and
+    // never blocks later taps; of two fingers landing together the later one
+    // wins, which is harmless in a game without failure.
     const point = { x: pointer.worldX, y: pointer.worldY };
+    const drawn = this.drawn.get();
     const tap = resolveTap(
       point,
       this.cats.map((cat) => ({
@@ -318,18 +370,21 @@ export class RoomScene extends Phaser.Scene {
         position: cat.getPosition(),
         rig: cat.rig,
         depth: cat.depth(),
-        pose: cat.shownPose(),
-        facing: cat.facing(),
+        // As drawn in the frame on screen, squash of a hop included.
+        parts: drawn[cat.name],
+        masks: this.masks[cat.name],
       })),
     );
-    const action = planTap(
+    const { active, action } = planTap(
       tap,
+      this.active,
       { naval: motion(this.actor('naval')), misia: motion(this.actor('misia')) },
       {
         naval: walkArea(ROOM_LAYOUT, 'naval', RIGS.naval),
         misia: walkArea(ROOM_LAYOUT, 'misia', RIGS.misia),
       },
     );
+    this.active = active;
     switch (action.kind) {
       case 'react':
         if (action.whileWalking) {
@@ -341,6 +396,15 @@ export class RoomScene extends Phaser.Scene {
       case 'walk':
         this.walk(this.actor(action.cat), action.target);
         break;
+      case 'wait': {
+        // Heard: the waiting cat turns towards the tapped point at once.
+        const cat = this.actor(action.cat);
+        this.waiting[action.cat] = action.point;
+        if (action.point.x !== cat.getPosition().x) {
+          cat.face(action.point.x < cat.getPosition().x ? -1 : 1);
+        }
+        break;
+      }
       case 'none':
         break;
     }
@@ -350,12 +414,73 @@ export class RoomScene extends Phaser.Scene {
     return this.cats.find((candidate) => candidate !== cat);
   }
 
-  /** Walks a cat to an end point the spacing rule already approved. */
-  private walk(walker: CatActor, target: { x: number; y: number }): void {
+  /**
+   * Walks a cat to an end point the spacing rule already approved, around the
+   * other, standing cat if the straight way would pass through it (see
+   * walkRoute), one leg after the other.
+   */
+  private walk(walker: CatActor, target: Point): void {
     const other = this.other(walker);
-    if (other) {
-      walker.walkTo(target, () => this.approachForHeadbump(walker, other));
+    if (!other) {
+      return;
     }
+    const area = walkArea(ROOM_LAYOUT, walker.name, walker.rig);
+    const route = walkRoute(walker.getPosition(), target, [other.getPosition()], area);
+    if (route.points.length === 0) {
+      // Nowhere to go without coming too close: no walk at all (not even a
+      // march on the spot). A resting cat turns towards the tap; a walking cat
+      // keeps the walk it has, whose end releases a waiting cat as usual.
+      if (!walker.isWalking() && target.x !== walker.getPosition().x) {
+        walker.face(target.x < walker.getPosition().x ? -1 : 1);
+      }
+      return;
+    }
+    this.walkLegs(walker, other, route.points, route.reached);
+  }
+
+  private walkLegs(
+    walker: CatActor,
+    other: CatActor,
+    [next, ...rest]: readonly Point[],
+    reached: boolean,
+  ): void {
+    if (!next) {
+      return;
+    }
+    walker.walkTo(next, () => {
+      if (rest.length > 0) {
+        this.walkLegs(walker, other, rest, reached);
+        return true;
+      }
+      return this.arrived(walker, other, reached);
+    });
+  }
+
+  /**
+   * A walk has ended (see afterWalk in src/game/play.ts): a walk the other
+   * cat was waiting for starts now; else, if the walk reached its target, the
+   * walker may go on to a head bump; a walk cut short just stops. Returns
+   * whether the walker goes on with something.
+   */
+  private arrived(walker: CatActor, other: CatActor, reached: boolean): boolean {
+    const point = this.waiting[other.name];
+    const next = afterWalk(reached, point !== undefined);
+    if (next === 'greet') {
+      return this.approachForHeadbump(walker, other);
+    }
+    if (next === 'release' && point) {
+      delete this.waiting[other.name];
+      const target = walkTarget(
+        point,
+        other.getPosition(),
+        walker.getPosition(),
+        walkArea(ROOM_LAYOUT, other.name, other.rig),
+      );
+      if (target) {
+        this.walk(other, target);
+      }
+    }
+    return false;
   }
 
   /**
@@ -384,8 +509,9 @@ export class RoomScene extends Phaser.Scene {
     walker.walkTo(
       spot,
       () => {
-        if (!other.isIdle()) {
-          return false;
+        if (!other.isIdle() || this.waiting[other.name]) {
+          // No second greeting: only hand over a waiting turn.
+          return this.arrived(walker, other, false);
         }
         walker.headbump(towards);
         other.headbump(towards === 1 ? -1 : 1);

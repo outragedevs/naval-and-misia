@@ -41,9 +41,43 @@ const Probe = {
   navalEyes: { x: 755, y: 570, width: 100, height: 40 },
   /** Where Misia stands at the start. */
   misiaStart: { x: 990, y: 600, width: 110, height: 110 },
-  /** A free spot on the floor at the right, and the box Misia fills there. */
-  floorTap: { x: 1500, y: 860 },
-  misiaThere: { x: 1430, y: 720, width: 140, height: 130 },
+  /**
+   * A free spot on the floor at the right, on Misia's side of the room. Naval
+   * walks as far towards it as his walk area allows (anchor x 1475, see
+   * walkArea() in src/game/play.ts), facing right; this box then holds his
+   * back and flank.
+   */
+  floorRight: { x: 1500, y: 860 },
+  navalThere: { x: 1380, y: 745, width: 110, height: 60 },
+  /** Naval's back and flank where he stands at the start. */
+  navalStart: { x: 640, y: 655, width: 120, height: 70 },
+  /** Floor below and right of Misia's start, visible on a phone. */
+  floorBelowMisia: { x: 1250, y: 850 },
+  /**
+   * A painted pixel of Naval's paw at the start (facing right). Mirrored to
+   * face left, he no longer covers it: it is bare floor then.
+   */
+  navalPaw: { x: 764, y: 736 },
+  /**
+   * Where Naval's eyes can be while he stands at his start or walks a little
+   * to the left: below the window, left of Misia; nothing else there is green.
+   */
+  navalEyesAround: { x: 450, y: 540, width: 430, height: 160 },
+  /**
+   * Floor just in front of (below) Misia's paws at her start. Only a cat
+   * passing in front of her stands here; walking straight to the right from
+   * his start, Naval's paws stay above it.
+   */
+  belowMisiaPaws: { x: 990, y: 772, width: 120, height: 40 },
+  /** A floor tap right of Misia, nearly on her row (review case). */
+  rightOfMisia: { x: 1475, y: 750 },
+  /** Floor at the left where Misia is sent while Naval walks (review case). */
+  misiaGoal: { x: 600, y: 850 },
+  /** Misia's lower torso at the start, below the padded target's leg line. */
+  misiaLowerTorso: { x: 986, y: 675 },
+  /** A free spot on the floor at the left, and the box Misia fills there. */
+  floorLeft: { x: 600, y: 860 },
+  misiaThere: { x: 530, y: 720, width: 140, height: 130 },
 } as const;
 
 /** Expected colours from the art (fur palettes, wallpaper, glass, floor). */
@@ -119,6 +153,23 @@ async function openGame(page: Page, viewport: { width: number; height: number })
   return canvas;
 }
 
+/**
+ * Stops the page clock (installed with `page.clock.install()`) a moment from
+ * now. `pauseAt` only moves forward, and on a busy machine the moment read
+ * from the page may have passed by the time it arrives; then it reads again.
+ */
+async function pauseClock(page: Page): Promise<void> {
+  const now = await page.evaluate(() => Date.now());
+  try {
+    await page.clock.pauseAt(now + 100);
+  } catch (error) {
+    if (!String(error).includes('to the past')) {
+      throw error;
+    }
+    await pauseClock(page);
+  }
+}
+
 /** Colours at art points. */
 async function colorsAt(
   page: Page,
@@ -133,18 +184,6 @@ async function colorsAt(
   );
 }
 
-/** Counts grid samples inside an art rectangle whose colour passes `test`. */
-async function countInArea(
-  page: Page,
-  canvas: Locator,
-  view: View,
-  area: View,
-  matches: (color: Rgb) => boolean,
-): Promise<number> {
-  const [count = 0] = await countInAreas(page, canvas, view, [{ area, matches }]);
-  return count;
-}
-
 function gridPoints(area: View): { x: number; y: number }[] {
   const points: { x: number; y: number }[] = [];
   for (let y = area.y; y <= area.y + area.height; y += 2) {
@@ -155,7 +194,7 @@ function gridPoints(area: View): { x: number; y: number }[] {
   return points;
 }
 
-/** Like countInArea for several areas, all read from one screenshot. */
+/** Counts grid samples per art rectangle whose colour passes its test, from one screenshot. */
 async function countInAreas(
   page: Page,
   canvas: Locator,
@@ -173,16 +212,32 @@ async function countInAreas(
   });
 }
 
-/** Clicks an art point on the canvas. */
-async function tapArt(page: Page, canvas: Locator, view: View, point: { x: number; y: number }) {
+/** Where an art point is on the screen, in CSS pixels. */
+async function screenPoint(
+  canvas: Locator,
+  view: View,
+  point: { x: number; y: number },
+): Promise<{ x: number; y: number }> {
   const box = await canvas.boundingBox();
   if (!box) {
     throw new Error('canvas has no box');
   }
-  await page.mouse.click(
-    box.x + ((point.x - view.x) / view.width) * box.width,
-    box.y + ((point.y - view.y) / view.height) * box.height,
-  );
+  return {
+    x: box.x + ((point.x - view.x) / view.width) * box.width,
+    y: box.y + ((point.y - view.y) / view.height) * box.height,
+  };
+}
+
+/** Clicks an art point on the canvas with the mouse. */
+async function tapArt(page: Page, canvas: Locator, view: View, point: { x: number; y: number }) {
+  const { x, y } = await screenPoint(canvas, view, point);
+  await page.mouse.click(x, y);
+}
+
+/** Taps an art point on the canvas with one finger (touch events). */
+async function touchArt(page: Page, canvas: Locator, view: View, point: { x: number; y: number }) {
+  const { x, y } = await screenPoint(canvas, view, point);
+  await page.touchscreen.tap(x, y);
 }
 
 /** A colour as text for assertion messages. */
@@ -398,19 +453,50 @@ test('fits the room into a 2048 px texture limit', async ({ page }, testInfo) =>
   expect(problems).toEqual([]);
 });
 
+/** Naval's fur (#998678): mid brown, redder than it is blue. */
+const isNavalFur = (c: Rgb): boolean => colorDistance(c, Color.navalFur) < NEAR;
+
+/** Checks a moment of play from one screenshot, so all boxes describe one frame. */
+function framed(page: Page, canvas: Locator, view: View) {
+  return async (probes: readonly { area: View; matches: (color: Rgb) => boolean }[]) =>
+    countInAreas(page, canvas, view, probes);
+}
+
+/** Naval stands at the right, on Misia's side; Misia is still at her start. */
+async function navalWentRight(look: ReturnType<typeof framed>): Promise<boolean> {
+  const [there = 0, start = 1, misia = 0] = await look([
+    { area: Probe.navalThere, matches: isNavalFur },
+    { area: Probe.navalStart, matches: isNavalFur },
+    { area: Probe.misiaStart, matches: isDark },
+  ]);
+  return there > 10 && start === 0 && misia > 10;
+}
+
+/** Misia stands at the left and has left her start. */
+async function misiaWentLeft(look: ReturnType<typeof framed>): Promise<boolean> {
+  const [there = 0, start = 1] = await look([
+    { area: Probe.misiaThere, matches: isDark },
+    { area: Probe.misiaStart, matches: isDark },
+  ]);
+  return there > 10 && start === 0;
+}
+
 for (const viewport of [viewports[0], viewports[2]]) {
   if (!viewport) {
     continue;
   }
   test(`reacts to taps on a cat and on the floor (${viewport.name})`, async ({ page }) => {
     const problems = watchErrors(page);
+    // A controllable clock for the happy pose below; it runs in real time
+    // until paused.
+    await page.clock.install();
     const canvas = await openGame(page, viewport);
     const view = artView(viewport);
-    const dark = (area: View) => countInArea(page, canvas, view, area, isDark);
+    const look = framed(page, canvas, view);
 
     /** Green-eye and tail-tip counts, from one screenshot so both describe one frame. */
     const naval = () =>
-      countInAreas(page, canvas, view, [
+      look([
         { area: Probe.navalEyes, matches: isNavalEyeGreen },
         { area: Probe.navalTailTipAtRest, matches: isDark },
       ]);
@@ -431,40 +517,353 @@ for (const viewport of [viewports[0], viewports[2]]) {
 
     await expect.poll(resting, { timeout: 10_000 }).toBe(true);
 
-    // Tap Naval: the happy pose. Polled, not sampled after a fixed wait, so a
-    // slow machine cannot miss it. The pose takes 260 ms to swing in
-    // (`Timing.poseChange` in src/scenes/CatActor.ts) and is held for about
-    // 1.4 s, so the first sample waits for the swing: when one sample costs
-    // over 2 s (software GL on CI), a capture made during the swing leaves no
-    // second chance inside the held pose. The poll's budget only has to cover
-    // one slow sample (CI took 2993 ms of the former 3 s for its first); it
-    // cannot pass late, as nothing but a tap shows the happy pose.
+    // Tap Naval: the happy pose. It lasts about 1.2 s (260 ms swing in, then
+    // `Timing.happyHold` in src/scenes/CatActor.ts), and one sample can take
+    // longer than that when several browsers share a slow machine, so a poll
+    // after a real-time wait could miss it. Instead the page clock stops just
+    // before the tap and runs exactly 700 ms of game time after it: past the
+    // swing and the hop (4 x 130 ms), well inside the held pose. The frame then
+    // stays on screen for as long as sampling takes, whatever the machine.
+    // Nothing but a tap shows the happy pose (see `happy`), and with the clock
+    // stopped no idle motion can start on its own.
+    await pauseClock(page);
     await tapArt(page, canvas, view, Probe.navalTorso);
-    await page.waitForTimeout(300);
-    await expect.poll(happy, { timeout: 6_000, intervals: [50] }).toBe(true);
+    await page.clock.runFor(700);
+    expect(await happy()).toBe(true);
+    await page.clock.resume();
 
-    // Tap the floor at the right: Misia, the nearer cat, walks there.
-    expect(await dark(Probe.misiaThere)).toBe(0);
-    expect(await dark(Probe.misiaStart)).toBeGreaterThan(10);
-    await tapArt(page, canvas, view, Probe.floorTap);
-    // Both boxes from one screenshot: one frame shows her there and nothing
-    // left at the start. As two polls, the second had its own 2 s budget,
-    // which a single sample on a slow software-GL runner already used up
-    // (CI: 2.2–3.1 s per sample) although she had long arrived. The budget
-    // is the two former ones together: the walk (about 2 s) plus a sample
-    // made during it and one after it.
-    const misiaMoved = async () => {
-      const [there = 0, start = 1] = await countInAreas(page, canvas, view, [
-        { area: Probe.misiaThere, matches: isDark },
-        { area: Probe.misiaStart, matches: isDark },
-      ]);
-      return there > 10 && start === 0;
-    };
-    await expect.poll(misiaMoved, { timeout: 10_000 }).toBe(true);
+    // Tap the floor far right, beside Misia: Naval, the active cat, walks
+    // there, not Misia, the nearer one. One screenshot shows him there,
+    // nothing of him left at his start and Misia still at hers. The budget
+    // covers the walk (about 3 s) plus a sample made during it and one after
+    // it on a slow software-GL runner (CI: 2.2–3.1 s per sample).
+    await tapArt(page, canvas, view, Probe.floorRight);
+    await expect.poll(() => navalWentRight(look), { timeout: 12_000 }).toBe(true);
 
-    // Naval's happy moment has ended: open eyes and the tail back at rest.
-    await expect.poll(resting, { timeout: 10_000 }).toBe(true);
+    // Tap Misia: she becomes the active cat, and the next floor tap, on
+    // Naval's old side, walks her.
+    await tapArt(page, canvas, view, Probe.misiaTorso);
+    await tapArt(page, canvas, view, Probe.floorLeft);
+    await expect.poll(() => misiaWentLeft(look), { timeout: 12_000 }).toBe(true);
 
     expect(problems).toEqual([]);
   });
 }
+
+test('selects Misia with a tap on her lower torso', async ({ page }) => {
+  const viewport = viewports[2] ?? { width: 1280, height: 800 };
+  const problems = watchErrors(page);
+  const canvas = await openGame(page, viewport);
+  const view = artView(viewport);
+  const look = framed(page, canvas, view);
+  await expectRoomDrawn(page, canvas, view);
+
+  // Below the line where the padded touch target ends, only the painted
+  // pixels make this a tap on Misia (src/game/play.ts, LEG_SHARE). As a floor
+  // tap it would walk Naval, and so would the floor tap after it.
+  await tapArt(page, canvas, view, Probe.misiaLowerTorso);
+  await tapArt(page, canvas, view, Probe.floorLeft);
+  await expect.poll(() => misiaWentLeft(look), { timeout: 12_000 }).toBe(true);
+
+  expect(problems).toEqual([]);
+});
+
+test('walks a cat around the other one, passing in front of it', async ({ page }) => {
+  const viewport = viewports[2] ?? { width: 1280, height: 800 };
+  const problems = watchErrors(page);
+  // A controllable clock, so the walk can be sampled frame by frame.
+  await page.clock.install();
+  const canvas = await openGame(page, viewport);
+  const view = artView(viewport);
+  const look = framed(page, canvas, view);
+  await expectRoomDrawn(page, canvas, view);
+  const navalInFront = async () => {
+    const [fur = 0] = await look([{ area: Probe.belowMisiaPaws, matches: isNavalFur }]);
+    return fur > 10;
+  };
+  expect(await navalInFront()).toBe(false);
+
+  // A floor tap right of Misia, nearly on her row: straight, Naval would
+  // walk through her. He walks around her instead, through a point in front
+  // of her (lower on the screen), and is drawn in front while he passes.
+  // Naval reaches the waypoint in front of Misia, (1049, 831), at the end of
+  // his first leg: 317 units at 240 units/s, 1.32 s. One sample then.
+  await pauseClock(page);
+  await tapArt(page, canvas, view, Probe.rightOfMisia);
+  await page.clock.runFor(1_320);
+  expect(await navalInFront()).toBe(true);
+  await page.clock.resume();
+
+  expect(problems).toEqual([]);
+});
+
+test('lets one cat walk at a time: the other takes its turn', async ({ page }) => {
+  // About 6 s of game time run on the stopped clock, and clock.runFor renders
+  // every frame of it: with several browsers sharing a machine that took over
+  // 20 s of real time (measured: 10.7 s for 2.9 s of game time). Triple the
+  // timeout; only two screenshots are taken.
+  test.slow();
+  const viewport = viewports[2] ?? { width: 1280, height: 800 };
+  const problems = watchErrors(page);
+  await page.clock.install();
+  const canvas = await openGame(page, viewport);
+  const view = artView(viewport);
+  const look = framed(page, canvas, view);
+  await expectRoomDrawn(page, canvas, view);
+  /** Misia's dark fur where she will stand at the left: nothing at first. */
+  const misiaLeft = async () => {
+    const [dark = 0] = await look([{ area: Probe.misiaThere, matches: isDark }]);
+    return dark;
+  };
+  expect(await misiaLeft()).toBe(0);
+
+  // Naval walks to the right of Misia: 3.13 s around her (legs of 1.32 s
+  // and 1.81 s). 100 ms after his tap Misia is selected and sent to the floor
+  // at the left. Walking at once, as before, she would cross Naval's way and
+  // be at the left within about 2 s. Now she only turns and waits for her
+  // turn: just before Naval arrives (3.0 s after his tap) one sample shows
+  // her still at her start and nobody at the left. The cats' spacing on every
+  // leg is checked in the unit tests (src/game/play.test.ts, "one cat walks at
+  // a time").
+  await pauseClock(page);
+  await tapArt(page, canvas, view, Probe.rightOfMisia);
+  await page.clock.runFor(100);
+  await tapArt(page, canvas, view, Probe.misiaTorso);
+  await tapArt(page, canvas, view, Probe.misiaGoal);
+  await page.clock.runFor(2_900);
+  const [left = 1, start = 0] = await look([
+    { area: Probe.misiaThere, matches: isDark },
+    { area: Probe.misiaStart, matches: isDark },
+  ]);
+  expect(left).toBe(0);
+  expect(start).toBeGreaterThan(10);
+  // Her walk (about 2 s) starts when Naval arrives; afterwards she stands at
+  // her target.
+  await page.clock.runFor(3_000);
+  expect(await misiaWentLeft(look)).toBe(true);
+  await page.clock.resume();
+
+  expect(problems).toEqual([]);
+});
+
+/**
+ * Raw touch events through the Chrome DevTools Protocol, for gestures with
+ * more than one finger (Playwright's touchscreen only taps with one). Each
+ * call lists the fingers on the screen; Chrome presses, moves and releases
+ * them one by one compared to the previous call.
+ */
+async function fingers(page: Page) {
+  const session = await page.context().newCDPSession(page);
+  return (
+    type: 'touchStart' | 'touchEnd',
+    touchPoints: readonly { x: number; y: number; id: number }[],
+  ) => session.send('Input.dispatchTouchEvent', { type, touchPoints: [...touchPoints] });
+}
+
+/**
+ * One real `touchstart` (or `touchend`) on the canvas whose `changedTouches`
+ * hold all given points, in this order. The DevTools touch command splits a
+ * multi-finger press into one event per finger, so it cannot test this.
+ */
+async function touchEvent(
+  page: Page,
+  type: 'touchstart' | 'touchend',
+  points: readonly { x: number; y: number }[],
+): Promise<void> {
+  await page.evaluate(
+    ({ kind, spots }) => {
+      const canvas = document.querySelector('#game canvas');
+      if (!(canvas instanceof HTMLCanvasElement)) {
+        throw new Error('no canvas');
+      }
+      const touches = spots.map(
+        ({ x, y }, i) =>
+          new Touch({
+            identifier: 100 + i,
+            target: canvas,
+            clientX: x,
+            clientY: y,
+            pageX: x,
+            pageY: y,
+            screenX: x,
+            screenY: y,
+          }),
+      );
+      const down = kind === 'touchstart' ? touches : [];
+      canvas.dispatchEvent(
+        new TouchEvent(kind, {
+          touches: down,
+          targetTouches: down,
+          changedTouches: touches,
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        }),
+      );
+    },
+    { kind: type, spots: points },
+  );
+}
+
+test.describe('on a touch screen', () => {
+  // A phone in landscape at device pixel ratio 3: touch events, the mobile
+  // viewport meta tag honoured, and a canvas backing store that is not the
+  // CSS size, so tap coordinates go through Phaser's display scale.
+  const phone = viewports[1] ?? { width: 812, height: 375 };
+  test.use({ hasTouch: true, isMobile: true, deviceScaleFactor: 3, viewport: phone });
+
+  test('steers the active cat with finger taps', async ({ page }) => {
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, phone);
+    const view = artView(phone);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+
+    // Before any cat was tapped, the first floor tap walks Naval.
+    await touchArt(page, canvas, view, Probe.floorRight);
+    await expect.poll(() => navalWentRight(look), { timeout: 12_000 }).toBe(true);
+
+    await touchArt(page, canvas, view, Probe.misiaTorso);
+    await touchArt(page, canvas, view, Probe.floorLeft);
+    await expect.poll(() => misiaWentLeft(look), { timeout: 12_000 }).toBe(true);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('plays a tap while a palm rests on the screen', async ({ page }) => {
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, phone);
+    const view = artView(phone);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+
+    const palm = await screenPoint(canvas, view, Probe.wall);
+    const finger = await screenPoint(canvas, view, Probe.floorRight);
+    const dispatch = await fingers(page);
+
+    // A palm lands on the wall and stays there.
+    await dispatch('touchStart', [{ ...palm, id: 0 }]);
+    await page.waitForTimeout(400);
+    // A finger taps the floor beside Misia while the palm still rests. The
+    // cat must answer while both are down: in Chrome, a touchEnd lifts the
+    // listed points (the palm too), so any touchEnd before the check would
+    // also pass if the reaction waited for a lift.
+    await dispatch('touchStart', [
+      { ...palm, id: 0 },
+      { ...finger, id: 1 },
+    ]);
+    await expect.poll(() => navalWentRight(look), { timeout: 12_000 }).toBe(true);
+    await dispatch('touchEnd', []);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('plays a tap while a whole hand rests on the screen', async ({ page }) => {
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, phone);
+    const view = artView(phone);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+
+    const dispatch = await fingers(page);
+    // Five fingers of one hand land on the wall and rest there.
+    const spots = await Promise.all(
+      [0, 1, 2, 3, 4].map((i) =>
+        screenPoint(canvas, view, { x: Probe.wall.x - 80 + 40 * i, y: Probe.wall.y }),
+      ),
+    );
+    const hand = spots.map((point, id) => ({ x: point.x, y: point.y, id }));
+    await dispatch('touchStart', hand);
+    await page.waitForTimeout(400);
+    // A sixth finger, of the other hand, taps the floor beside Misia while
+    // the hand still rests. Checked before any finger lifts (see the palm
+    // test): with only five touch pointers this tap never reached the scene.
+    const finger = await screenPoint(canvas, view, Probe.floorRight);
+    await dispatch('touchStart', [...hand, { ...finger, id: hand.length }]);
+    await expect.poll(() => navalWentRight(look), { timeout: 12_000 }).toBe(true);
+    await dispatch('touchEnd', []);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('selects Misia and walks her with two taps in one touch event', async ({ page }) => {
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, phone);
+    const view = artView(phone);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+
+    const misia = await screenPoint(canvas, view, Probe.misiaTorso);
+    const floor = await screenPoint(canvas, view, Probe.floorLeft);
+
+    // A tap on Misia and a tap on the floor land in one touch event, in this
+    // order.
+    // Every touch-down is a tap of its own: the first makes Misia the active
+    // cat, the second walks her. Dropping the first would walk Naval;
+    // dropping the second would walk nobody. Checked before any finger lifts
+    // (see the palm test).
+    await touchEvent(page, 'touchstart', [misia, floor]);
+    await expect.poll(() => misiaWentLeft(look), { timeout: 12_000 }).toBe(true);
+    await touchEvent(page, 'touchend', [misia, floor]);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('judges every touch of one event against the frame on screen', async ({ page }) => {
+    const problems = watchErrors(page);
+    // A controllable clock: no frame is drawn between the touches and the
+    // samples below unless the test runs it.
+    await page.clock.install();
+    const canvas = await openGame(page, phone);
+    const view = artView(phone);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+    const eyes = async () => {
+      const [green = 0] = await look([{ area: Probe.navalEyesAround, matches: isNavalEyeGreen }]);
+      return green;
+    };
+    await expect.poll(eyes, { timeout: 10_000 }).toBeGreaterThan(2);
+
+    const floor = await screenPoint(canvas, view, Probe.floorLeft);
+    const paw = await screenPoint(canvas, view, Probe.navalPaw);
+
+    // One touch event: the floor to Naval's left first, then his visible paw.
+    // The floor tap walks Naval left and mirrors him at once, before a frame
+    // is drawn; the paw touch must still hit the Naval on screen (judged
+    // against the mirrored Naval, it would be another floor tap). Both play:
+    // Naval walks and, tapped while walking, shows his happy face (closed
+    // eyes) for 900 ms. Two samples 300 ms apart: a blink (140 ms) cannot
+    // close his eyes for both.
+    await pauseClock(page);
+    await touchEvent(page, 'touchstart', [floor, paw]);
+    await page.clock.runFor(300);
+    expect(await eyes()).toBe(0);
+    await page.clock.runFor(300);
+    expect(await eyes()).toBe(0);
+    await page.clock.resume();
+    await touchEvent(page, 'touchend', [floor, paw]);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('sends the cat to the later of two floor taps in one touch event', async ({ page }) => {
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, phone);
+    const view = artView(phone);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+
+    const first = await screenPoint(canvas, view, Probe.floorBelowMisia);
+    const second = await screenPoint(canvas, view, Probe.floorRight);
+
+    // Two fingers land on the floor in one touch event. Both play, in order,
+    // so the later one wins: Naval walks to the right. Had the second been
+    // dropped, he would stop short at anchor x 1250, which leaves the box
+    // `navalWentRight` checks empty.
+    await touchEvent(page, 'touchstart', [first, second]);
+    await expect.poll(() => navalWentRight(look), { timeout: 12_000 }).toBe(true);
+    await touchEvent(page, 'touchend', [first, second]);
+
+    expect(problems).toEqual([]);
+  });
+});
