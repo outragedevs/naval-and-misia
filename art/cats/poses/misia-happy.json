@@ -1,0 +1,30 @@
+{
+  "eyes-open": {
+    "visible": false
+  },
+  "eyes-happy": {
+    "visible": true
+  },
+  "head": {
+    "rotate": -6,
+    "translate": [
+      0,
+      0
+    ],
+    "scale": [
+      1,
+      1
+    ]
+  },
+  "tail": {
+    "rotate": 24,
+    "translate": [
+      0,
+      0
+    ],
+    "scale": [
+      1,
+      1
+    ]
+  }
+}

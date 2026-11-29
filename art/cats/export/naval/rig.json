@@ -1,0 +1,495 @@
+{
+  "size": [
+    305,
+    282
+  ],
+  "ground": 260.0,
+  "standingHeight": 235.5,
+  "pixelRatio": 2,
+  "variants": {
+    "eyes": [
+      "eyes-open",
+      "eyes-closed",
+      "eyes-happy",
+      "eyes-wide",
+      "eyes-half"
+    ]
+  },
+  "parts": [
+    {
+      "id": "body",
+      "parent": null,
+      "image": "parts/body.png",
+      "z": 0,
+      "pivot": [
+        147.0,
+        177.0
+      ],
+      "origin": [
+        0,
+        0
+      ],
+      "size": [
+        0.5,
+        0.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "leg-br",
+      "parent": "body",
+      "image": "parts/leg-br.png",
+      "z": 1,
+      "pivot": [
+        -31.0,
+        15.0
+      ],
+      "origin": [
+        0.4358974358974359,
+        0.40625
+      ],
+      "size": [
+        39.0,
+        48.0
+      ],
+      "visible": true
+    },
+    {
+      "id": "paw-br",
+      "parent": "leg-br",
+      "image": "parts/paw-br.png",
+      "z": 2,
+      "pivot": [
+        5.0,
+        19.0
+      ],
+      "origin": [
+        0.5074626865671642,
+        0.24742268041237114
+      ],
+      "size": [
+        33.5,
+        48.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "leg-fr",
+      "parent": "body",
+      "image": "parts/leg-fr.png",
+      "z": 3,
+      "pivot": [
+        47.0,
+        -7.0
+      ],
+      "origin": [
+        0.4358974358974359,
+        0.2867647058823529
+      ],
+      "size": [
+        39.0,
+        68.0
+      ],
+      "visible": true
+    },
+    {
+      "id": "paw-fr",
+      "parent": "leg-fr",
+      "image": "parts/paw-fr.png",
+      "z": 4,
+      "pivot": [
+        0.0,
+        39.0
+      ],
+      "origin": [
+        0.3582089552238806,
+        0.23300970873786409
+      ],
+      "size": [
+        33.5,
+        51.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "tail",
+      "parent": "body",
+      "image": "parts/tail.png",
+      "z": 5,
+      "pivot": [
+        -52.0,
+        -20.0
+      ],
+      "origin": [
+        0,
+        0
+      ],
+      "size": [
+        0.5,
+        0.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "tail-1",
+      "parent": "tail",
+      "image": "parts/tail-1.png",
+      "z": 6,
+      "pivot": [
+        0.0,
+        0.0
+      ],
+      "origin": [
+        0.7857142857142857,
+        0.5238095238095238
+      ],
+      "size": [
+        63.0,
+        52.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "tail-2",
+      "parent": "tail-1",
+      "image": "parts/tail-2.png",
+      "z": 7,
+      "pivot": [
+        -41.0,
+        -16.0
+      ],
+      "origin": [
+        0.75,
+        0.8461538461538461
+      ],
+      "size": [
+        28.0,
+        58.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "torso",
+      "parent": "body",
+      "image": "parts/torso.png",
+      "z": 8,
+      "pivot": [
+        -1.0,
+        17.0
+      ],
+      "origin": [
+        0.4884488448844885,
+        0.8151260504201681
+      ],
+      "size": [
+        151.5,
+        119.0
+      ],
+      "visible": true
+    },
+    {
+      "id": "leg-bl",
+      "parent": "body",
+      "image": "parts/leg-bl.png",
+      "z": 9,
+      "pivot": [
+        -53.0,
+        14.0
+      ],
+      "origin": [
+        0.4358974358974359,
+        0.325
+      ],
+      "size": [
+        39.0,
+        60.0
+      ],
+      "visible": true
+    },
+    {
+      "id": "paw-bl",
+      "parent": "leg-bl",
+      "image": "parts/paw-bl.png",
+      "z": 10,
+      "pivot": [
+        5.0,
+        31.0
+      ],
+      "origin": [
+        0.5074626865671642,
+        0.24742268041237114
+      ],
+      "size": [
+        33.5,
+        48.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "leg-fl",
+      "parent": "body",
+      "image": "parts/leg-fl.png",
+      "z": 11,
+      "pivot": [
+        27.0,
+        -9.0
+      ],
+      "origin": [
+        0.4358974358974359,
+        0.23780487804878048
+      ],
+      "size": [
+        39.0,
+        82.0
+      ],
+      "visible": true
+    },
+    {
+      "id": "paw-fl",
+      "parent": "leg-fl",
+      "image": "parts/paw-fl.png",
+      "z": 12,
+      "pivot": [
+        0.0,
+        53.0
+      ],
+      "origin": [
+        0.3582089552238806,
+        0.23300970873786409
+      ],
+      "size": [
+        33.5,
+        51.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "head",
+      "parent": "body",
+      "image": "parts/head.png",
+      "z": 13,
+      "pivot": [
+        47.0,
+        -47.0
+      ],
+      "origin": [
+        0,
+        0
+      ],
+      "size": [
+        0.5,
+        0.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "ear-l",
+      "parent": "head",
+      "image": "parts/ear-l.png",
+      "z": 14,
+      "pivot": [
+        -25.960000000000008,
+        -63.489999999999995
+      ],
+      "origin": [
+        0.5354455445544553,
+        0.763818181818182
+      ],
+      "size": [
+        50.5,
+        55.0
+      ],
+      "visible": true
+    },
+    {
+      "id": "ear-r",
+      "parent": "head",
+      "image": "parts/ear-r.png",
+      "z": 15,
+      "pivot": [
+        37.639999999999986,
+        -65.47
+      ],
+      "origin": [
+        0.49162790697674386,
+        0.7849019607843137
+      ],
+      "size": [
+        43.0,
+        51.0
+      ],
+      "visible": true
+    },
+    {
+      "id": "cheeks",
+      "parent": "head",
+      "image": "parts/cheeks.png",
+      "z": 16,
+      "pivot": [
+        -9.0,
+        1.8499999999999943
+      ],
+      "origin": [
+        0.37681159420289856,
+        0.8442786069651741
+      ],
+      "size": [
+        138.0,
+        100.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "eyes-open",
+      "parent": "head",
+      "image": "parts/eyes-open.png",
+      "z": 17,
+      "pivot": [
+        23.860000000000014,
+        -39.730000000000004
+      ],
+      "origin": [
+        0.5085314685314687,
+        0.5189090909090908
+      ],
+      "size": [
+        71.5,
+        27.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "eyes-closed",
+      "parent": "head",
+      "image": "parts/eyes-closed.png",
+      "z": 18,
+      "pivot": [
+        23.860000000000014,
+        -39.730000000000004
+      ],
+      "origin": [
+        0.5157446808510641,
+        0.5168749999999998
+      ],
+      "size": [
+        70.5,
+        16.0
+      ],
+      "visible": false
+    },
+    {
+      "id": "eyes-happy",
+      "parent": "head",
+      "image": "parts/eyes-happy.png",
+      "z": 19,
+      "pivot": [
+        23.860000000000014,
+        -39.730000000000004
+      ],
+      "origin": [
+        0.5225174825174828,
+        0.6923529411764704
+      ],
+      "size": [
+        71.5,
+        17.0
+      ],
+      "visible": false
+    },
+    {
+      "id": "eyes-wide",
+      "parent": "head",
+      "image": "parts/eyes-wide.png",
+      "z": 20,
+      "pivot": [
+        23.860000000000014,
+        -39.730000000000004
+      ],
+      "origin": [
+        0.5082993197278913,
+        0.5903370786516853
+      ],
+      "size": [
+        73.5,
+        44.5
+      ],
+      "visible": false
+    },
+    {
+      "id": "eyes-half",
+      "parent": "head",
+      "image": "parts/eyes-half.png",
+      "z": 21,
+      "pivot": [
+        23.860000000000014,
+        -39.730000000000004
+      ],
+      "origin": [
+        0.5079738562091505,
+        0.45437499999999975
+      ],
+      "size": [
+        76.5,
+        16.0
+      ],
+      "visible": false
+    },
+    {
+      "id": "muzzle",
+      "parent": "head",
+      "image": "parts/muzzle.png",
+      "z": 22,
+      "pivot": [
+        28.099999999999994,
+        -14.980000000000004
+      ],
+      "origin": [
+        0.49333333333333323,
+        0.4552727272727271
+      ],
+      "size": [
+        60.0,
+        27.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "mouth",
+      "parent": "head",
+      "image": "parts/mouth.png",
+      "z": 23,
+      "pivot": [
+        33.400000000000006,
+        -17.950000000000003
+      ],
+      "origin": [
+        0.45000000000000023,
+        0.44411764705882334
+      ],
+      "size": [
+        22.0,
+        17.0
+      ],
+      "visible": true
+    },
+    {
+      "id": "whiskers",
+      "parent": "head",
+      "image": "parts/whiskers.png",
+      "z": 24,
+      "pivot": [
+        28.099999999999994,
+        -14.980000000000004
+      ],
+      "origin": [
+        0.5890756302521007,
+        0.6199999999999998
+      ],
+      "size": [
+        119.0,
+        21.0
+      ],
+      "visible": true
+    }
+  ]
+}

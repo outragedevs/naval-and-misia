@@ -1,0 +1,41 @@
+{
+  "body": {
+    "rotate": 5,
+    "translate": [
+      0,
+      -3.5
+    ],
+    "scale": [
+      1,
+      1
+    ]
+  },
+  "head": {
+    "rotate": 6,
+    "translate": [
+      5,
+      -3
+    ],
+    "scale": [
+      1,
+      1
+    ]
+  },
+  "tail": {
+    "rotate": 6,
+    "translate": [
+      0,
+      0
+    ],
+    "scale": [
+      1,
+      1
+    ]
+  },
+  "eyes-open": {
+    "visible": false
+  },
+  "eyes-happy": {
+    "visible": true
+  }
+}

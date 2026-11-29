@@ -1,0 +1,252 @@
+{
+  "canvas": [
+    2000,
+    1000
+  ],
+  "background": {
+    "x": 0,
+    "y": -1100,
+    "width": 2000,
+    "height": 3200,
+    "side_margin": 12,
+    "edge": {
+      "top": "#f4e6cc",
+      "bottom": "#e7c6a3"
+    }
+  },
+  "light": {
+    "x": 0,
+    "y": -1100,
+    "width": 2000,
+    "height": 3200,
+    "side_margin": 12,
+    "edge": {
+      "dim": {
+        "top": {
+          "color": "#4e6380",
+          "opacity": 0.1411764705882353
+        },
+        "bottom": {
+          "color": "#4e6380",
+          "opacity": 0.1411764705882353
+        }
+      },
+      "sunny": {
+        "top": {
+          "color": "#000000",
+          "opacity": 0.0
+        },
+        "bottom": {
+          "color": "#000000",
+          "opacity": 0.0
+        }
+      },
+      "evening": {
+        "top": {
+          "color": "#9e6759",
+          "opacity": 0.3607843137254902
+        },
+        "bottom": {
+          "color": "#9e6759",
+          "opacity": 0.3607843137254902
+        }
+      }
+    }
+  },
+  "anchor": "top-left",
+  "cat_z": 50,
+  "props": {
+    "dresser": {
+      "x": 1221,
+      "y": 338,
+      "z": 18,
+      "relative_to_cats": "behind",
+      "tappable": true
+    },
+    "dresser-front": {
+      "x": 1221,
+      "y": 506,
+      "z": 53,
+      "relative_to_cats": "front",
+      "tappable": false
+    },
+    "shelf": {
+      "x": 427,
+      "y": 337,
+      "z": 12,
+      "relative_to_cats": "behind",
+      "tappable": true
+    },
+    "cup": {
+      "x": 527,
+      "y": 268,
+      "z": 16,
+      "relative_to_cats": "behind",
+      "tappable": true
+    },
+    "cup-fallen": {
+      "x": 528,
+      "y": 597,
+      "z": 24,
+      "relative_to_cats": "behind",
+      "tappable": true
+    },
+    "window-sash-closed": {
+      "x": 814,
+      "y": 142,
+      "z": 4,
+      "relative_to_cats": "behind",
+      "tappable": true
+    },
+    "window-sash-ajar": {
+      "x": 814,
+      "y": 142,
+      "z": 4,
+      "relative_to_cats": "behind",
+      "tappable": true
+    },
+    "windowsill": {
+      "x": 783,
+      "y": 475,
+      "z": 12,
+      "relative_to_cats": "behind",
+      "tappable": true
+    },
+    "curtain-left-closed": {
+      "x": 782,
+      "y": 126,
+      "z": 9,
+      "relative_to_cats": "behind",
+      "tappable": true
+    },
+    "curtain-left-open": {
+      "x": 780,
+      "y": 126,
+      "z": 9,
+      "relative_to_cats": "behind",
+      "tappable": true
+    },
+    "curtain-right-closed": {
+      "x": 991,
+      "y": 126,
+      "z": 9,
+      "relative_to_cats": "behind",
+      "tappable": true
+    },
+    "curtain-right-open": {
+      "x": 1107,
+      "y": 126,
+      "z": 9,
+      "relative_to_cats": "behind",
+      "tappable": true
+    },
+    "curtain-rod": {
+      "x": 770,
+      "y": 122,
+      "z": 10,
+      "relative_to_cats": "behind",
+      "tappable": false
+    },
+    "rug": {
+      "x": 624,
+      "y": 718,
+      "z": 2,
+      "relative_to_cats": "behind",
+      "tappable": true
+    },
+    "basket": {
+      "x": 1355,
+      "y": 595,
+      "z": 58,
+      "relative_to_cats": "front",
+      "tappable": true,
+      "positions": {
+        "sunny": [
+          1467,
+          598
+        ],
+        "evening": [
+          1467,
+          598
+        ]
+      }
+    },
+    "glasses": {
+      "x": 1262,
+      "y": 647,
+      "z": 54,
+      "relative_to_cats": "front",
+      "tappable": true
+    },
+    "glasses-peek": {
+      "x": 1284,
+      "y": 640,
+      "z": 54,
+      "relative_to_cats": "front",
+      "tappable": true
+    },
+    "box": {
+      "x": 390,
+      "y": 470,
+      "z": 20,
+      "relative_to_cats": "behind",
+      "tappable": true
+    },
+    "box-front": {
+      "x": 403,
+      "y": 633,
+      "z": 52,
+      "relative_to_cats": "front",
+      "tappable": false
+    },
+    "box-two-holes": {
+      "x": 895,
+      "y": 364,
+      "z": 17,
+      "relative_to_cats": "behind",
+      "tappable": true
+    },
+    "yarn": {
+      "x": 492,
+      "y": 682,
+      "z": 24,
+      "relative_to_cats": "behind",
+      "tappable": true
+    },
+    "bowl": {
+      "x": 1474,
+      "y": 776,
+      "z": 42,
+      "relative_to_cats": "behind",
+      "tappable": true
+    },
+    "treat": {
+      "x": 1495,
+      "y": 782,
+      "z": 43,
+      "relative_to_cats": "behind",
+      "tappable": true
+    },
+    "sun-patch": {
+      "x": 978,
+      "y": 733,
+      "z": 3,
+      "relative_to_cats": "behind",
+      "tappable": true
+    },
+    "pear-print": {
+      "x": 1445,
+      "y": 149,
+      "z": 11,
+      "relative_to_cats": "behind",
+      "tappable": false
+    },
+    "geranium": {
+      "x": 1258,
+      "y": 227,
+      "z": 21,
+      "relative_to_cats": "behind",
+      "tappable": false
+    }
+  }
+}

@@ -1,0 +1,7 @@
+[
+  { "name": "why", "files": "why/*.md" },
+  { "name": "art-guide", "files": "docs/art/art-guide.md" },
+  { "name": "design-principles", "files": "docs/design-principles.md" },
+  { "name": "scenario", "files": "docs/scenario-preview-1.md" },
+  { "name": "layout", "files": "src/game/layout.ts" }
+]
