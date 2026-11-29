@@ -1,0 +1,595 @@
+{
+  "size": [
+    570,
+    630
+  ],
+  "ground": 585.0,
+  "standingHeight": 515.0,
+  "pixelRatio": 2,
+  "anchors": {
+    "hold-near": {
+      "part": "hand-near",
+      "offset": [
+        13.5,
+        24.0
+      ]
+    },
+    "hold-far": {
+      "part": "hand-far",
+      "offset": [
+        13.5,
+        24.0
+      ]
+    }
+  },
+  "variants": {
+    "eyes": [
+      "eyes-open",
+      "eyes-closed",
+      "eyes-squinting"
+    ],
+    "mouth": [
+      "mouth-neutral",
+      "mouth-smile",
+      "mouth-o",
+      "mouth-mumbling"
+    ],
+    "glasses": [
+      "glasses-off",
+      "glasses-on"
+    ]
+  },
+  "parts": [
+    {
+      "id": "body",
+      "parent": null,
+      "image": "parts/body.png",
+      "z": 0,
+      "pivot": [
+        247.5,
+        436.5
+      ],
+      "origin": [
+        0,
+        0
+      ],
+      "size": [
+        0.5,
+        0.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "leg-far",
+      "parent": "body",
+      "image": "parts/leg-far.png",
+      "z": 1,
+      "pivot": [
+        37.5,
+        42.0
+      ],
+      "origin": [
+        0.5416666666666666,
+        0.12658227848101267
+      ],
+      "size": [
+        36.0,
+        118.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "foot-far",
+      "parent": "leg-far",
+      "image": "parts/foot-far.png",
+      "z": 2,
+      "pivot": [
+        0.0,
+        78.0
+      ],
+      "origin": [
+        0.3082706766917293,
+        0.296875
+      ],
+      "size": [
+        66.5,
+        32.0
+      ],
+      "visible": true
+    },
+    {
+      "id": "leg-near",
+      "parent": "body",
+      "image": "parts/leg-near.png",
+      "z": 3,
+      "pivot": [
+        -33.0,
+        42.0
+      ],
+      "origin": [
+        0.5416666666666666,
+        0.12658227848101267
+      ],
+      "size": [
+        36.0,
+        118.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "foot-near",
+      "parent": "leg-near",
+      "image": "parts/foot-near.png",
+      "z": 4,
+      "pivot": [
+        0.0,
+        84.0
+      ],
+      "origin": [
+        0.3082706766917293,
+        0.296875
+      ],
+      "size": [
+        66.5,
+        32.0
+      ],
+      "visible": true
+    },
+    {
+      "id": "skirt",
+      "parent": "body",
+      "image": "parts/skirt.png",
+      "z": 5,
+      "pivot": [
+        -6.0,
+        -1.5
+      ],
+      "origin": [
+        0.5140449438202247,
+        0.407202216066482
+      ],
+      "size": [
+        178.0,
+        180.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "torso",
+      "parent": "body",
+      "image": "parts/torso.png",
+      "z": 6,
+      "pivot": [
+        -4.5,
+        -18.0
+      ],
+      "origin": [
+        0,
+        0
+      ],
+      "size": [
+        0.5,
+        0.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "arm-far",
+      "parent": "torso",
+      "image": "parts/arm-far.png",
+      "z": 7,
+      "pivot": [
+        54.0,
+        -127.5
+      ],
+      "origin": [
+        0.4375,
+        0.2028985507246377
+      ],
+      "size": [
+        48.0,
+        103.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "forearm-far",
+      "parent": "arm-far",
+      "image": "parts/forearm-far.png",
+      "z": 8,
+      "pivot": [
+        6.0,
+        61.5
+      ],
+      "origin": [
+        0.28225806451612906,
+        0.16826923076923078
+      ],
+      "size": [
+        62.0,
+        104.0
+      ],
+      "visible": true
+    },
+    {
+      "id": "hand-far",
+      "parent": "forearm-far",
+      "image": "parts/hand-far.png",
+      "z": 9,
+      "pivot": [
+        27.0,
+        67.5
+      ],
+      "origin": [
+        0.32142857142857145,
+        0.17708333333333334
+      ],
+      "size": [
+        42.0,
+        48.0
+      ],
+      "visible": true
+    },
+    {
+      "id": "dress",
+      "parent": "torso",
+      "image": "parts/dress.png",
+      "z": 10,
+      "pivot": [
+        7.5,
+        -28.5
+      ],
+      "origin": [
+        0.5273311897106109,
+        0.7390180878552972
+      ],
+      "size": [
+        155.5,
+        193.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "apron",
+      "parent": "dress",
+      "image": "parts/apron.png",
+      "z": 11,
+      "pivot": [
+        3.0,
+        13.5
+      ],
+      "origin": [
+        0.3422222222222222,
+        0.5610236220472441
+      ],
+      "size": [
+        112.5,
+        254.0
+      ],
+      "visible": true
+    },
+    {
+      "id": "collar",
+      "parent": "dress",
+      "image": "parts/collar.png",
+      "z": 12,
+      "pivot": [
+        10.5,
+        -121.5
+      ],
+      "origin": [
+        0.5128205128205128,
+        0.49411764705882355
+      ],
+      "size": [
+        58.5,
+        42.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "pocket",
+      "parent": "torso",
+      "image": "parts/pocket.png",
+      "z": 13,
+      "pivot": [
+        30.0,
+        -7.5
+      ],
+      "origin": [
+        0.5172413793103449,
+        0.25471698113207547
+      ],
+      "size": [
+        58.0,
+        53.0
+      ],
+      "visible": true
+    },
+    {
+      "id": "arm-near",
+      "parent": "torso",
+      "image": "parts/arm-near.png",
+      "z": 14,
+      "pivot": [
+        -21.0,
+        -129.0
+      ],
+      "origin": [
+        0.4375,
+        0.2028985507246377
+      ],
+      "size": [
+        48.0,
+        103.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "forearm-near",
+      "parent": "arm-near",
+      "image": "parts/forearm-near.png",
+      "z": 15,
+      "pivot": [
+        6.0,
+        61.5
+      ],
+      "origin": [
+        0.28225806451612906,
+        0.16826923076923078
+      ],
+      "size": [
+        62.0,
+        104.0
+      ],
+      "visible": true
+    },
+    {
+      "id": "hand-near",
+      "parent": "forearm-near",
+      "image": "parts/hand-near.png",
+      "z": 16,
+      "pivot": [
+        27.0,
+        67.5
+      ],
+      "origin": [
+        0.32142857142857145,
+        0.17708333333333334
+      ],
+      "size": [
+        42.0,
+        48.0
+      ],
+      "visible": true
+    },
+    {
+      "id": "head",
+      "parent": "torso",
+      "image": "parts/head.png",
+      "z": 17,
+      "pivot": [
+        9.0,
+        -159.0
+      ],
+      "origin": [
+        0,
+        0
+      ],
+      "size": [
+        0.5,
+        0.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "bun",
+      "parent": "head",
+      "image": "parts/bun.png",
+      "z": 18,
+      "pivot": [
+        -57.0,
+        -106.5
+      ],
+      "origin": [
+        0.7668711656441718,
+        0.6574585635359116
+      ],
+      "size": [
+        81.5,
+        90.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "face",
+      "parent": "head",
+      "image": "parts/face.png",
+      "z": 19,
+      "pivot": [
+        -1.5,
+        -21.0
+      ],
+      "origin": [
+        0.47733333333333333,
+        0.8467336683417085
+      ],
+      "size": [
+        187.5,
+        199.0
+      ],
+      "visible": true
+    },
+    {
+      "id": "eyes-open",
+      "parent": "head",
+      "image": "parts/eyes-open.png",
+      "z": 20,
+      "pivot": [
+        33.0,
+        -82.5
+      ],
+      "origin": [
+        0.39849624060150374,
+        0.7469879518072289
+      ],
+      "size": [
+        66.5,
+        41.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "eyes-closed",
+      "parent": "head",
+      "image": "parts/eyes-closed.png",
+      "z": 21,
+      "pivot": [
+        33.0,
+        -82.5
+      ],
+      "origin": [
+        0.39849624060150374,
+        0.8857142857142857
+      ],
+      "size": [
+        66.5,
+        35.0
+      ],
+      "visible": false
+    },
+    {
+      "id": "eyes-squinting",
+      "parent": "head",
+      "image": "parts/eyes-squinting.png",
+      "z": 22,
+      "pivot": [
+        33.0,
+        -82.5
+      ],
+      "origin": [
+        0.39849624060150374,
+        0.8857142857142857
+      ],
+      "size": [
+        66.5,
+        35.0
+      ],
+      "visible": false
+    },
+    {
+      "id": "mouth-neutral",
+      "parent": "head",
+      "image": "parts/mouth-neutral.png",
+      "z": 23,
+      "pivot": [
+        46.5,
+        -25.5
+      ],
+      "origin": [
+        0.5,
+        0.42105263157894735
+      ],
+      "size": [
+        26.0,
+        9.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "mouth-smile",
+      "parent": "head",
+      "image": "parts/mouth-smile.png",
+      "z": 24,
+      "pivot": [
+        46.5,
+        -25.5
+      ],
+      "origin": [
+        0.5357142857142857,
+        0.4375
+      ],
+      "size": [
+        42.0,
+        24.0
+      ],
+      "visible": false
+    },
+    {
+      "id": "mouth-o",
+      "parent": "head",
+      "image": "parts/mouth-o.png",
+      "z": 25,
+      "pivot": [
+        46.5,
+        -25.5
+      ],
+      "origin": [
+        0.25,
+        0.5
+      ],
+      "size": [
+        12.0,
+        15.0
+      ],
+      "visible": false
+    },
+    {
+      "id": "mouth-mumbling",
+      "parent": "head",
+      "image": "parts/mouth-mumbling.png",
+      "z": 26,
+      "pivot": [
+        46.5,
+        -25.5
+      ],
+      "origin": [
+        0.4727272727272727,
+        0.7058823529411765
+      ],
+      "size": [
+        27.5,
+        8.5
+      ],
+      "visible": false
+    },
+    {
+      "id": "glasses-off",
+      "parent": "head",
+      "image": "parts/glasses-off.png",
+      "z": 27,
+      "pivot": [
+        42.0,
+        -81.0
+      ],
+      "origin": [
+        0,
+        0
+      ],
+      "size": [
+        0.5,
+        0.5
+      ],
+      "visible": true
+    },
+    {
+      "id": "glasses-on",
+      "parent": "head",
+      "image": "parts/glasses-on.png",
+      "z": 28,
+      "pivot": [
+        42.0,
+        -81.0
+      ],
+      "origin": [
+        0.7040816326530612,
+        0.5057471264367817
+      ],
+      "size": [
+        147.0,
+        43.5
+      ],
+      "visible": false
+    }
+  ]
+}

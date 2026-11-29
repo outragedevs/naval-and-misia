@@ -1,0 +1,25 @@
+{
+  "leg-near": {
+    "rotate": -16,
+    "translate": [0, 1.5]
+  },
+  "foot-near": {
+    "rotate": 16
+  },
+  "leg-far": {
+    "rotate": 16,
+    "translate": [0, 1.5]
+  },
+  "foot-far": {
+    "rotate": -16
+  },
+  "arm-near": {
+    "rotate": 14
+  },
+  "arm-far": {
+    "rotate": -14
+  },
+  "head": {
+    "rotate": -2
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "arm-near": {
+    "rotate": 13.37
+  },
+  "forearm-near": {
+    "rotate": -39.79
+  },
+  "pocket": {
+    "front": true
+  },
+  "head": {
+    "rotate": 8
+  }
+}

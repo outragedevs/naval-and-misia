@@ -1,0 +1,20 @@
+{
+  "arm-near": {
+    "rotate": -55.75
+  },
+  "forearm-near": {
+    "rotate": 1.46
+  },
+  "torso": {
+    "rotate": 15
+  },
+  "hand-near": {
+    "rotate": -35
+  },
+  "mouth-neutral": {
+    "visible": false
+  },
+  "mouth-smile": {
+    "visible": true
+  }
+}

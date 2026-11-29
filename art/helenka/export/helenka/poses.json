@@ -1,0 +1,303 @@
+{
+  "bend-down": {
+    "parts": {
+      "torso": {
+        "rotate": 46,
+        "translate": [
+          0.0,
+          22.5
+        ]
+      },
+      "skirt": {
+        "rotate": 12
+      },
+      "head": {
+        "rotate": -18
+      },
+      "arm-near": {
+        "rotate": -34.75
+      },
+      "forearm-near": {
+        "rotate": -10.52
+      },
+      "arm-far": {
+        "rotate": -23.62
+      },
+      "forearm-far": {
+        "rotate": -30.9
+      },
+      "apron": {
+        "scale": [
+          1,
+          0.7
+        ]
+      },
+      "hand-near": {
+        "rotate": -28
+      }
+    },
+    "eyes": "eyes-open"
+  },
+  "carry": {
+    "parts": {
+      "arm-near": {
+        "rotate": -60.76
+      },
+      "forearm-near": {
+        "rotate": -11.97
+      },
+      "arm-far": {
+        "rotate": -34.11
+      },
+      "forearm-far": {
+        "rotate": -86.1
+      }
+    },
+    "eyes": "eyes-open"
+  },
+  "delighted": {
+    "parts": {
+      "arm-near": {
+        "rotate": 157.44
+      },
+      "forearm-near": {
+        "rotate": -133.08
+      },
+      "arm-far": {
+        "rotate": -35.31
+      },
+      "forearm-far": {
+        "rotate": -110.41
+      },
+      "mouth-neutral": {
+        "visible": false
+      },
+      "mouth-smile": {
+        "visible": true
+      },
+      "head": {
+        "rotate": -7
+      }
+    },
+    "eyes": "eyes-closed"
+  },
+  "give": {
+    "parts": {
+      "arm-near": {
+        "rotate": -55.75
+      },
+      "forearm-near": {
+        "rotate": 1.46
+      },
+      "torso": {
+        "rotate": 15
+      },
+      "hand-near": {
+        "rotate": -35
+      },
+      "mouth-neutral": {
+        "visible": false
+      },
+      "mouth-smile": {
+        "visible": true
+      }
+    },
+    "eyes": "eyes-open"
+  },
+  "pat-spot": {
+    "parts": {
+      "arm-near": {
+        "rotate": -86.36
+      },
+      "forearm-near": {
+        "rotate": -12.15
+      },
+      "hand-near": {
+        "rotate": 18
+      },
+      "torso": {
+        "rotate": 14
+      },
+      "mouth-neutral": {
+        "visible": false
+      },
+      "mouth-mumbling": {
+        "visible": true
+      }
+    },
+    "eyes": "eyes-squinting"
+  },
+  "place-high": {
+    "parts": {
+      "arm-near": {
+        "rotate": -100.99
+      },
+      "forearm-near": {
+        "rotate": -2.54
+      },
+      "arm-far": {
+        "rotate": -105.37
+      },
+      "forearm-far": {
+        "rotate": -10.52
+      },
+      "head": {
+        "rotate": -8
+      }
+    },
+    "eyes": "eyes-open"
+  },
+  "pocket": {
+    "parts": {
+      "arm-near": {
+        "rotate": 13.37
+      },
+      "forearm-near": {
+        "rotate": -39.79
+      },
+      "pocket": {
+        "front": true
+      },
+      "head": {
+        "rotate": 8
+      }
+    },
+    "eyes": "eyes-open"
+  },
+  "reach-up": {
+    "parts": {
+      "arm-far": {
+        "rotate": -129.13
+      },
+      "forearm-far": {
+        "rotate": 15.26
+      },
+      "arm-near": {
+        "rotate": 24.41
+      },
+      "forearm-near": {
+        "rotate": -40.87
+      },
+      "head": {
+        "rotate": -13
+      }
+    },
+    "eyes": "eyes-open"
+  },
+  "stand": {
+    "parts": {},
+    "eyes": "eyes-open"
+  },
+  "take": {
+    "parts": {
+      "torso": {
+        "rotate": 27
+      },
+      "arm-near": {
+        "rotate": -41.92
+      },
+      "forearm-near": {
+        "rotate": -1.34
+      },
+      "arm-far": {
+        "rotate": 13
+      },
+      "hand-near": {
+        "rotate": -42
+      },
+      "head": {
+        "rotate": 5
+      }
+    },
+    "eyes": "eyes-open"
+  },
+  "touch-nose": {
+    "parts": {
+      "arm-near": {
+        "rotate": -75.19,
+        "front": true
+      },
+      "forearm-near": {
+        "rotate": -64.13
+      },
+      "head": {
+        "rotate": 15
+      },
+      "mouth-neutral": {
+        "visible": false
+      },
+      "mouth-o": {
+        "visible": true
+      }
+    },
+    "eyes": "eyes-squinting"
+  },
+  "walk-a": {
+    "parts": {
+      "leg-near": {
+        "rotate": 16,
+        "translate": [
+          0.0,
+          2.25
+        ]
+      },
+      "foot-near": {
+        "rotate": -16
+      },
+      "leg-far": {
+        "rotate": -16,
+        "translate": [
+          0.0,
+          2.25
+        ]
+      },
+      "foot-far": {
+        "rotate": 16
+      },
+      "arm-near": {
+        "rotate": -14
+      },
+      "arm-far": {
+        "rotate": 14
+      },
+      "head": {
+        "rotate": 2
+      }
+    },
+    "eyes": "eyes-open"
+  },
+  "walk-b": {
+    "parts": {
+      "leg-near": {
+        "rotate": -16,
+        "translate": [
+          0.0,
+          2.25
+        ]
+      },
+      "foot-near": {
+        "rotate": 16
+      },
+      "leg-far": {
+        "rotate": 16,
+        "translate": [
+          0.0,
+          2.25
+        ]
+      },
+      "foot-far": {
+        "rotate": -16
+      },
+      "arm-near": {
+        "rotate": 14
+      },
+      "arm-far": {
+        "rotate": -14
+      },
+      "head": {
+        "rotate": -2
+      }
+    },
+    "eyes": "eyes-open"
+  }
+}
