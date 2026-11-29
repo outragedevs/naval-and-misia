@@ -1,0 +1,683 @@
+/**
+ * Plays sound actions with the Web Audio API. Everything that can fail
+ * (no Web Audio, a missing file, a file the browser cannot decode) ends in
+ * silence for that sound, never in an error. No Phaser imports: Phaser's own
+ * audio is switched off (see `game/config.ts`) and this engine owns the only
+ * audio context.
+ *
+ * Seamless loops: a looping cue is exported with a copy of the loop's end in
+ * front of it and of its start behind it (`tools/sound/export.mjs`), and the
+ * index records the loop's own span. The engine loops exactly that span of the
+ * decoded buffer (`loopStart`/`loopEnd` of an AudioBufferSourceNode), sample
+ * accurate and without restarting anything, so encoder delay and padding
+ * never reach the seam.
+ *
+ * All timing (delays, fades, holds) is scheduled on the audio clock, so
+ * suspending the context while the page is hidden pauses every sound exactly
+ * where it is, and resuming continues it.
+ */
+import {
+  coversLoop,
+  poolEntries,
+  type PoolEntry,
+  type SoundCatalog,
+  EMPTY_CATALOG,
+} from './catalog';
+import type { PlayAction, SoundAction, StopAction } from './events';
+import { GESTURE_EVENTS, startsAudio } from './gesture';
+import {
+  chainedStart,
+  ongoing,
+  shortenedFade,
+  startLimit,
+  startPlan,
+  type StartTraits,
+  waitsWhilePaused,
+} from './late';
+import { duePending, enqueuePending, type PendingPlay } from './pending';
+import { VariantRotation } from './rotation';
+
+/**
+ * One gain for everything. The masters are levelled against each other, so
+ * the engine keeps their relative levels and only stays a little below them,
+ * leaving headroom for sounds that overlap.
+ */
+const MASTER_GAIN = 0.8;
+
+/** Seconds on the monotonic clock, which keeps running while the audio clock stands still. */
+function wallNow(): number {
+  return performance.now() / 1000;
+}
+
+/** When a play was originally due and how late it may start (`late.ts`). */
+interface Due {
+  /** Seconds on the monotonic clock. */
+  readonly at: number;
+  readonly limit: number;
+}
+
+/** Which variant of which pool a voice plays. */
+interface VariantRef {
+  readonly key: string;
+  readonly index: number;
+}
+
+/** Everything that decides when and how a voice starts. */
+interface VoiceTiming {
+  readonly traits: StartTraits;
+  readonly due: Due;
+  readonly options: VoiceOptions;
+  readonly variant: VariantRef;
+}
+
+interface VoiceOptions {
+  readonly fadeIn: boolean;
+  readonly onEnded: () => void;
+}
+
+interface Voice {
+  readonly source: AudioBufferSourceNode;
+  readonly gain: GainNode;
+  /**
+   * When the voice starts on the audio clock. Only read to tell whether it
+   * has started; never used to schedule anything (`schedule` does that).
+   */
+  readonly start: number;
+  readonly traits: StartTraits;
+  /** Its pool and variant, so a cancel before it starts is not counted (`VariantRotation`). */
+  readonly variant: VariantRef;
+  /** What is needed to schedule it again (`retimeScheduled`). */
+  readonly due: Due;
+  readonly entry: PoolEntry;
+  readonly buffer: AudioBuffer;
+  readonly action: PlayAction;
+  readonly options: VoiceOptions;
+}
+
+interface ChannelState {
+  /** Changes whenever the channel is stopped or restarted; stale callbacks compare it. */
+  token: number;
+  busy: boolean;
+  readonly voices: Set<Voice>;
+  /**
+   * Voices fading out after a stop, with the time each fade ends, kept until
+   * they have ended so a later, shorter stop can end them sooner. They no
+   * longer count as playing: every other rule looks at `voices` only.
+   */
+  readonly fading: Map<Voice, number>;
+}
+
+type AudioContextConstructor = new (options?: AudioContextOptions) => AudioContext;
+
+function audioContextConstructor(): AudioContextConstructor | null {
+  const scope = globalThis as typeof globalThis & {
+    webkitAudioContext?: AudioContextConstructor;
+  };
+  return scope.AudioContext ?? scope.webkitAudioContext ?? null;
+}
+
+function stopSource(source: AudioBufferSourceNode, when: number): void {
+  try {
+    source.stop(when);
+  } catch {
+    // Already stopped; nothing to do.
+  }
+}
+
+export class SoundEngine {
+  private catalog: SoundCatalog = EMPTY_CATALOG;
+  private context: AudioContext | null = null;
+  private master: GainNode | null = null;
+  private unlocked = false;
+  private hasCatalog = false;
+  /** Audio runs and the catalog is known: actions play instead of waiting. */
+  private ready = false;
+  private onReady: (() => void) | null = null;
+  private readonly rotation = new VariantRotation();
+  private readonly channels = new Map<string, ChannelState>();
+  private readonly bytes = new Map<string, Promise<ArrayBuffer | null>>();
+  private readonly buffers = new Map<string, Promise<AudioBuffer | null>>();
+  /** Files that failed to download or decode; a pool plays its other variants. */
+  private readonly broken = new Set<string>();
+  private pending: PendingPlay[] = [];
+  /**
+   * One-shots whose file arrived while audio was paused (page hidden or the
+   * context not running). They are not scheduled on the stopped clock; each
+   * is asked again when audio runs (`flushDeferred`).
+   */
+  private deferred: (() => void)[] = [];
+
+  /**
+   * Starts listening for the first gesture and for page visibility.
+   * `onReady` runs once audio has started and the catalog has arrived,
+   * before the actions that waited for both are played.
+   */
+  install(onReady: () => void): void {
+    if (!audioContextConstructor()) {
+      return;
+    }
+    this.onReady = onReady;
+    for (const type of GESTURE_EVENTS) {
+      window.addEventListener(type, this.onGesture, { capture: true, passive: true });
+    }
+    document.addEventListener('visibilitychange', this.onVisibility);
+    window.addEventListener('pagehide', this.onVisibility);
+    window.addEventListener('pageshow', this.onVisibility);
+  }
+
+  /** Sets the available sounds and starts downloading the files of `cues`. */
+  setCatalog(catalog: SoundCatalog, urls: readonly string[]): void {
+    this.catalog = catalog;
+    for (const url of urls) {
+      if (!this.bytes.has(url)) {
+        this.bytes.set(url, fetchBytes(url));
+      }
+    }
+    if (this.context) {
+      for (const url of urls) {
+        void this.buffer(url);
+      }
+    }
+    this.hasCatalog = true;
+    this.startWhenReady();
+  }
+
+  run(actions: readonly SoundAction[]): void {
+    if (!this.context || !this.ready) {
+      this.pending = enqueuePending(this.pending, actions, performance.now());
+      return;
+    }
+    for (const action of actions) {
+      if (action.op === 'play') {
+        this.play(this.context, action, wallNow() + action.delay, false);
+      } else {
+        this.stop(this.context, action);
+      }
+    }
+  }
+
+  private readonly onGesture = (event: Event): void => {
+    if (document.visibilityState === 'hidden') {
+      return;
+    }
+    // Creating or resuming a context without user activation only makes
+    // browsers log a warning, so wait for a gesture that carries it.
+    const activation = (navigator as Navigator & { userActivation?: { isActive: boolean } })
+      .userActivation;
+    if (activation && !activation.isActive) {
+      return;
+    }
+    // Only a tap starts audio: a touch, or a primary-button press (`gesture.ts`).
+    if (!startsAudio(event)) {
+      return;
+    }
+    this.resume();
+  };
+
+  private readonly onVisibility = (): void => {
+    const context = this.context;
+    if (!context || !this.unlocked) {
+      return;
+    }
+    if (document.visibilityState === 'hidden') {
+      void context.suspend().catch(() => undefined);
+    } else {
+      // Before the clock runs again, so a sound that waited on it never starts.
+      this.retimeScheduled(context);
+      void context
+        .resume()
+        .then(this.flushDeferred)
+        .catch(() => undefined);
+    }
+  };
+
+  /** Audio is not running: the page is hidden or the context is suspended. */
+  private paused(context: AudioContext): boolean {
+    return document.visibilityState === 'hidden' || context.state !== 'running';
+  }
+
+  /**
+   * Plans every one-shot that was scheduled but had not started when audio
+   * paused again with `schedule`: the stopped audio clock held it, so its
+   * audio-clock start no longer matches its moment. It is replaced by a voice
+   * scheduled from its original due time, or dropped. Sounds that had
+   * started, footsteps and endless loops resume as they were.
+   */
+  private retimeScheduled(context: AudioContext): void {
+    for (const state of this.channels.values()) {
+      // A snapshot: the replacements added below must not be visited again.
+      const voices = Array.from(state.voices);
+      for (const voice of voices) {
+        if (ongoing(voice.traits) || context.currentTime >= voice.start) {
+          continue;
+        }
+        state.voices.delete(voice);
+        stopSource(voice.source, 0);
+        // Its recorded start is void; the replacement records its own.
+        this.forgetIfUnheard(context, voice);
+        const end = this.schedule(context, state, voice.entry, voice.buffer, voice.action, {
+          traits: voice.traits,
+          due: voice.due,
+          options: voice.options,
+          variant: voice.variant,
+        });
+        if (end === null) {
+          this.silence(context, state, 0);
+          break;
+        }
+      }
+    }
+  }
+
+  /** Once audio runs: plans scheduled one-shots again and asks every deferred one-shot again. */
+  private readonly flushDeferred = (): void => {
+    const context = this.context;
+    if (!context || this.paused(context)) {
+      return;
+    }
+    this.retimeScheduled(context);
+    if (this.deferred.length === 0) {
+      return;
+    }
+    const waiting = this.deferred;
+    this.deferred = [];
+    for (const attempt of waiting) {
+      attempt();
+    }
+  };
+
+  private createContext(): AudioContext | null {
+    const Constructor = audioContextConstructor();
+    if (!Constructor) {
+      return null;
+    }
+    let context: AudioContext;
+    try {
+      // The files are 48 kHz; a matching context avoids resampling them.
+      context = new Constructor({ sampleRate: 48000 });
+    } catch {
+      try {
+        context = new Constructor();
+      } catch {
+        return null;
+      }
+    }
+    const master = context.createGain();
+    master.gain.value = MASTER_GAIN;
+    master.connect(context.destination);
+    this.master = master;
+    this.context = context;
+    context.addEventListener('statechange', this.flushDeferred);
+    for (const url of this.bytes.keys()) {
+      void this.buffer(url);
+    }
+    return context;
+  }
+
+  /** Starts or resumes audio inside a user gesture. */
+  private resume(): void {
+    const context = this.context ?? this.createContext();
+    if (!context || context.state === 'running') {
+      if (context && !this.unlocked) {
+        this.markUnlocked();
+      }
+      return;
+    }
+    // Older iOS versions only start output once a sound plays inside the gesture.
+    const silence = context.createBufferSource();
+    silence.buffer = context.createBuffer(1, 1, context.sampleRate);
+    silence.connect(context.destination);
+    silence.start();
+    void context
+      .resume()
+      .then(() => {
+        if (context.state === 'running' && !this.unlocked) {
+          this.markUnlocked();
+        }
+      })
+      .catch(() => undefined);
+  }
+
+  private markUnlocked(): void {
+    this.unlocked = true;
+    // The page may have been hidden while the first resume was pending, when
+    // onVisibility still ignored it: suspend now, before anything starts.
+    this.onVisibility();
+    this.startWhenReady();
+  }
+
+  /**
+   * Once audio runs and the catalog is known (in either order), starts what
+   * the first tap starts and then the actions that waited and still make sense.
+   */
+  private startWhenReady(): void {
+    if (this.ready || !this.unlocked || !this.hasCatalog || !this.context) {
+      return;
+    }
+    this.ready = true;
+    const context = this.context;
+    const due = duePending(this.pending, performance.now());
+    this.pending = [];
+    this.onReady?.();
+    for (const play of due) {
+      this.play(context, play.action, play.due, true);
+    }
+  }
+
+  private buffer(url: string): Promise<AudioBuffer | null> {
+    const known = this.buffers.get(url);
+    if (known) {
+      return known;
+    }
+    const context = this.context;
+    if (!context) {
+      return Promise.resolve(null);
+    }
+    const bytes = this.bytes.get(url) ?? fetchBytes(url);
+    const decoded = bytes.then(async (data) => {
+      if (!data) {
+        return null;
+      }
+      try {
+        return await context.decodeAudioData(data);
+      } catch {
+        return null;
+      }
+    });
+    this.buffers.set(url, decoded);
+    return decoded;
+  }
+
+  private channel(name: string): ChannelState {
+    let state = this.channels.get(name);
+    if (!state) {
+      state = { token: 0, busy: false, voices: new Set(), fading: new Map() };
+      this.channels.set(name, state);
+    }
+    return state;
+  }
+
+  private stop(context: AudioContext, action: StopAction): void {
+    const state = this.channels.get(action.channel);
+    if (state) {
+      this.silence(context, state, action.fadeOut);
+    }
+  }
+
+  /**
+   * Every voice that is discarded goes through here: one that never started
+   * does not count as played (`VariantRotation.cancelled`).
+   */
+  private forgetIfUnheard(context: AudioContext, voice: Voice): void {
+    if (context.currentTime < voice.start) {
+      this.rotation.cancelled(voice.variant.key, voice.variant.index, voice.start);
+    }
+  }
+
+  /** Fades out and ends every voice of a channel and cancels what it still had planned. */
+  private silence(context: AudioContext, state: ChannelState, fadeOut: number): void {
+    state.token++;
+    state.busy = false;
+    const now = context.currentTime;
+    const fadeTo = (voice: Voice, end: number): void => {
+      const gain = voice.gain.gain;
+      gain.cancelScheduledValues(now);
+      gain.setValueAtTime(gain.value, now);
+      gain.linearRampToValueAtTime(0, end);
+      stopSource(voice.source, end + 0.01);
+      state.fading.set(voice, end);
+    };
+    // A fade already running ends sooner if this stop asks for less time.
+    for (const [voice, end] of state.fading) {
+      const sooner = shortenedFade({ end, now, fadeOut });
+      if (sooner !== null) {
+        fadeTo(voice, sooner);
+      }
+    }
+    for (const voice of state.voices) {
+      this.forgetIfUnheard(context, voice);
+      fadeTo(voice, now + fadeOut);
+    }
+    state.voices.clear();
+  }
+
+  /**
+   * `due`: when the action was originally due, on the monotonic clock.
+   * `queued`: it waited in the pending queue first (a longer limit, `late.ts`).
+   */
+  private play(context: AudioContext, action: PlayAction, due: number, queued: boolean): void {
+    const entries = poolEntries(this.catalog, action.pool);
+    if (entries.length === 0) {
+      return;
+    }
+    const state = this.channel(action.channel);
+    if (state.busy && !action.restart) {
+      return;
+    }
+    this.silence(context, state, action.fadeOut);
+    state.busy = true;
+    const token = state.token;
+    const key = action.pool.join('+');
+
+    // A variant whose file failed is left out, so a pool keeps playing its
+    // other variants and gives up only when none is left. `chainAt` is set
+    // only for the next file of footsteps: the audio-clock time the previous
+    // file ends, which pauses with that file, so it stays right.
+    const usable = (i: number): boolean => !this.broken.has(entries[i]?.variant.url ?? '');
+    // Footsteps keep one file scheduled ahead on the audio clock, so no gap
+    // opens while the main thread is busy. This holds the end of the file
+    // scheduled ahead: its own successor is scheduled once it starts, when
+    // the file before it ends.
+    let successorAt: number | null = null;
+    const chains = (entry: PoolEntry): boolean => action.repeat && !entry.variant.loop;
+    const next = (chainAt: number | null): void => {
+      const index = this.rotation.pick(key, entries.length, usable, context.currentTime);
+      const entry = entries[index];
+      if (!entry) {
+        if (state.token === token && state.voices.size === 0) {
+          state.busy = false;
+        }
+        return;
+      }
+      void this.buffer(entry.variant.url).then((buffer) => {
+        if (state.token !== token) {
+          return;
+        }
+        if (!buffer || !coversLoop(buffer.duration, entry.variant.loop)) {
+          // Missing, undecodable, or a loop cut short before its indexed end:
+          // never picked again; try another variant for the same moment.
+          this.broken.add(entry.variant.url);
+          next(chainAt);
+          return;
+        }
+        attempt(entry, buffer, chainAt);
+      });
+    };
+    // Starts a file that has arrived, unless it is too late; a one-shot that
+    // arrives while audio is paused waits and is planned again on resume.
+    const attempt = (entry: PoolEntry, buffer: AudioBuffer, chainAt: number | null): void => {
+      if (state.token !== token) {
+        return;
+      }
+      const traits: StartTraits = {
+        repeat: action.repeat,
+        loop: entry.variant.loop !== null,
+        hold: action.hold !== null,
+      };
+      if (waitsWhilePaused(traits, this.paused(context))) {
+        this.deferred.push(() => attempt(entry, buffer, chainAt));
+        return;
+      }
+      // Another channel of the same pool may have started this very variant
+      // while its file was loading: pick again rather than repeat it.
+      const index = entries.indexOf(entry);
+      if (!this.rotation.fits(key, index, entries.length, usable, context.currentTime)) {
+        next(chainAt);
+        return;
+      }
+      const options: VoiceOptions = {
+        fadeIn: chainAt === null,
+        onEnded: () => {
+          if (state.token !== token) {
+            return;
+          }
+          if (chains(entry)) {
+            // The file scheduled ahead starts now: schedule its successor.
+            if (successorAt !== null) {
+              const at = successorAt;
+              successorAt = null;
+              next(at);
+            }
+          } else if (state.voices.size === 0) {
+            state.busy = false;
+          }
+        },
+      };
+      const timing = {
+        traits,
+        due: { at: due, limit: startLimit({ ...traits, queued, delay: action.delay }) },
+        options,
+        variant: { key, index },
+      };
+      const chained = chainAt === null ? null : chainedStart(context.currentTime, chainAt);
+      const end =
+        chained === null
+          ? this.schedule(context, state, entry, buffer, action, timing)
+          : this.startVoice(context, state, entry, buffer, chained.at, action, timing);
+      if (end === null) {
+        state.busy = false;
+        return;
+      }
+      if (chains(entry)) {
+        if (chained?.ahead === true) {
+          successorAt = end;
+        } else {
+          next(end);
+        }
+      }
+    };
+    next(null);
+  }
+
+  /**
+   * The only way a sound's first file is scheduled: `startPlan` decides from
+   * its original due time and the current moment, both on the monotonic
+   * clock, and the audio-clock start is derived right here, `currentTime`
+   * plus the planned delay. Returns the time the file ends (see
+   * `startVoice`), or null when the sound is dropped as too late.
+   */
+  private schedule(
+    context: AudioContext,
+    state: ChannelState,
+    entry: PoolEntry,
+    buffer: AudioBuffer,
+    action: PlayAction,
+    timing: VoiceTiming,
+  ): number | null {
+    const plan = startPlan({ due: timing.due.at, now: wallNow(), limit: timing.due.limit });
+    if (plan.action === 'drop') {
+      return null;
+    }
+    return this.startVoice(
+      context,
+      state,
+      entry,
+      buffer,
+      context.currentTime + plan.delay,
+      action,
+      timing,
+    );
+  }
+
+  /**
+   * Starts one voice at the audio-clock time `when` and returns the time its
+   * file ends (Infinity for an endless loop). Called only by `schedule`, and
+   * for the next file of footsteps, which continues on the audio clock right
+   * where the previous file ends.
+   */
+  private startVoice(
+    context: AudioContext,
+    state: ChannelState,
+    entry: PoolEntry,
+    buffer: AudioBuffer,
+    when: number,
+    action: PlayAction,
+    timing: VoiceTiming,
+  ): number {
+    const { options } = timing;
+    const master = this.master;
+    if (!master) {
+      return when;
+    }
+    const source = context.createBufferSource();
+    source.buffer = buffer;
+    const gain = context.createGain();
+    source.connect(gain).connect(master);
+    const voice: Voice = {
+      source,
+      gain,
+      start: when,
+      traits: timing.traits,
+      variant: timing.variant,
+      due: timing.due,
+      entry,
+      buffer,
+      action,
+      options,
+    };
+
+    const level = gain.gain;
+    level.setValueAtTime(0, context.currentTime);
+    const fadeIn = options.fadeIn ? action.fadeIn : 0;
+    if (fadeIn > 0) {
+      level.setValueAtTime(0, when);
+      level.linearRampToValueAtTime(action.level, when + fadeIn);
+    } else {
+      level.setValueAtTime(action.level, when);
+    }
+
+    const span = entry.variant.loop;
+    let end: number;
+    if (span) {
+      source.loop = true;
+      source.loopStart = span.start;
+      source.loopEnd = span.end;
+      source.start(when, span.start);
+      end = Infinity;
+    } else {
+      source.start(when);
+      end = when + buffer.duration;
+    }
+    if (action.hold !== null) {
+      const fadeStart = when + fadeIn + action.hold;
+      level.setValueAtTime(action.level, fadeStart);
+      level.linearRampToValueAtTime(0, fadeStart + action.fadeOut);
+      const stopAt = fadeStart + action.fadeOut + 0.01;
+      stopSource(source, stopAt);
+      end = Math.min(end, stopAt);
+    }
+
+    state.voices.add(voice);
+    // Counts as the last variant heard once its start has passed, not before:
+    // a file scheduled ahead is not yet what anyone heard last. A cancel
+    // before it is heard forgets it (`forgetIfUnheard`).
+    this.rotation.started(timing.variant.key, timing.variant.index, when);
+    source.addEventListener('ended', () => {
+      state.voices.delete(voice);
+      state.fading.delete(voice);
+      source.disconnect();
+      gain.disconnect();
+      options.onEnded();
+    });
+    return end;
+  }
+}
+
+async function fetchBytes(url: string): Promise<ArrayBuffer | null> {
+  try {
+    const response = await fetch(url);
+    return response.ok ? await response.arrayBuffer() : null;
+  } catch {
+    return null;
+  }
+}

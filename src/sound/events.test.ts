@@ -1,0 +1,271 @@
+import { describe, expect, it } from 'vitest';
+import { enqueuePending } from './pending';
+import cueList from '../../sound/cues-preview-1.json';
+import { CAT_NAMES } from '../game/art';
+import {
+  actionsFor,
+  CAT_VOICE,
+  USED_CUES,
+  YAWN_CHANCE,
+  type PlayAction,
+  type SoundAction,
+  type SoundEvent,
+  walkLegEvents,
+} from './events';
+
+const never = () => 0.999;
+const always = () => 0;
+const justBelowYawn = () => YAWN_CHANCE - 0.001;
+const atYawn = () => YAWN_CHANCE;
+
+function plays(actions: SoundAction[]): PlayAction[] {
+  return actions.filter((action): action is PlayAction => action.op === 'play');
+}
+
+function stops(actions: SoundAction[]): string[] {
+  return actions.flatMap((action) => (action.op === 'stop' ? [action.channel] : []));
+}
+
+describe('actionsFor', () => {
+  it('starts the day ambience once, quietly fading in, on the first tap', () => {
+    const [ambience, ...rest] = actionsFor({ type: 'unlock' }, never);
+    expect(rest).toEqual([]);
+    expect(ambience).toMatchObject({
+      op: 'play',
+      channel: 'ambience',
+      pool: ['amb-day'],
+      restart: false,
+      hold: null,
+      level: 0.5,
+    });
+    expect(ambience?.op === 'play' && ambience.fadeIn).toBeGreaterThan(0);
+  });
+
+  it("plays the tapped cat's own trills and meows, cutting its previous sound", () => {
+    for (const cat of CAT_NAMES) {
+      const actions = actionsFor({ type: 'cat-tap', cat }, never);
+      expect(plays(actions)).toMatchObject([
+        { channel: `voice:${cat}`, pool: CAT_VOICE[cat], restart: true, repeat: false },
+      ]);
+      expect(stops(actions)).toEqual([`yawn:${cat}`]);
+    }
+    expect(CAT_VOICE.naval).toEqual(['cat-naval-trill', 'cat-naval-meow']);
+    expect(CAT_VOICE.misia).toEqual(['cat-misia-trill', 'cat-misia-meow']);
+  });
+
+  it('plays steps back to back while a cat walks and stops them when it stops or arrives', () => {
+    expect(plays(actionsFor({ type: 'walk-start', cat: 'misia' }, never))).toMatchObject([
+      { channel: 'steps:misia', pool: ['cat-steps'], repeat: true, hold: null },
+    ]);
+    expect(stops(actionsFor({ type: 'walk-stop', cat: 'misia' }, never))).toEqual(['steps:misia']);
+    expect(stops(actionsFor({ type: 'walk-start', cat: 'misia' }, never))).toContain('purr');
+    expect(stops(actionsFor({ type: 'arrive', cat: 'misia', rest: 'stand' }, never))).toEqual([
+      'steps:misia',
+    ]);
+  });
+
+  it('lets a cat that sits after a walk yawn, rarely', () => {
+    const sitYawn = actionsFor({ type: 'arrive', cat: 'naval', rest: 'sit' }, always);
+    expect(plays(sitYawn)).toMatchObject([{ channel: 'yawn:naval', pool: ['cat-yawn'] }]);
+    expect(plays(sitYawn)[0]?.delay).toBeGreaterThan(0);
+    expect(plays(actionsFor({ type: 'arrive', cat: 'naval', rest: 'sit' }, never))).toEqual([]);
+    expect(plays(actionsFor({ type: 'arrive', cat: 'naval', rest: 'stand' }, always))).toEqual([]);
+    expect(YAWN_CHANCE).toBeLessThanOrEqual(0.2);
+    expect(
+      plays(actionsFor({ type: 'arrive', cat: 'naval', rest: 'sit' }, justBelowYawn)),
+    ).toHaveLength(1);
+    expect(plays(actionsFor({ type: 'arrive', cat: 'naval', rest: 'sit' }, atYawn))).toHaveLength(
+      0,
+    );
+  });
+
+  it('answers a head bump with the bump, then a purr that fades out after a few seconds', () => {
+    const actions = actionsFor({ type: 'headbump', cats: ['naval', 'misia'] }, never);
+    const [bump, purr] = plays(actions);
+    expect(bump).toMatchObject({ channel: 'headbump', pool: ['cat-headbump'], delay: 0 });
+    expect(purr).toMatchObject({ channel: 'purr', pool: ['cat-purr', 'cat-purr-two'] });
+    expect(purr?.delay).toBeGreaterThan(0);
+    expect(purr?.hold).toBeGreaterThanOrEqual(2);
+    expect(purr?.hold).toBeLessThanOrEqual(6);
+    expect(purr?.fadeOut).toBeGreaterThanOrEqual(1);
+    expect(stops(actions)).toEqual(['yawn:naval', 'yawn:misia']);
+  });
+
+  it('only names cues listed in USED_CUES, and those exist in the cue list', () => {
+    const events: SoundEvent[] = [
+      { type: 'unlock' },
+      ...CAT_NAMES.flatMap((cat): SoundEvent[] => [
+        { type: 'cat-tap', cat },
+        { type: 'walk-start', cat },
+        { type: 'walk-stop', cat },
+        { type: 'arrive', cat, rest: 'sit' },
+      ]),
+      { type: 'headbump', cats: [...CAT_NAMES] },
+    ];
+    const named = new Set(
+      events.flatMap((event) => plays(actionsFor(event, always)).flatMap((p) => p.pool)),
+    );
+    expect([...named].toSorted()).toEqual([...USED_CUES].toSorted());
+    const listed = new Map(cueList.cues.map((cue) => [cue.id, cue]));
+    expect(USED_CUES.filter((id) => !listed.has(id))).toEqual([]);
+    // The loops used for long sounds really are loops in the cue list.
+    for (const id of ['amb-day', 'cat-purr', 'cat-purr-two']) {
+      expect(listed.get(id)).toMatchObject({ loop: true });
+    }
+  });
+
+  it('ends the purr when either cat walks off after a head bump', () => {
+    for (const cat of ['naval', 'misia'] as const) {
+      const walk = actionsFor({ type: 'walk-start', cat }, never);
+      const purrStop = walk.find((action) => action.op === 'stop' && action.channel === 'purr');
+      expect(purrStop).toBeDefined();
+      // A fade, not a cut: nothing startles.
+      expect(purrStop?.fadeOut).toBeGreaterThan(0);
+      expect(purrStop?.fadeOut).toBeLessThan(1);
+    }
+    // The purr waiting for its start is cancelled too, also while it is still
+    // queued before audio has started.
+    let queue = enqueuePending(
+      [],
+      actionsFor({ type: 'headbump', cats: ['naval', 'misia'] }, never),
+      0,
+    );
+    queue = enqueuePending(queue, actionsFor({ type: 'walk-start', cat: 'naval' }, never), 300);
+    expect(queue.map(({ action }) => action.channel)).toEqual(['headbump', 'steps:naval']);
+  });
+
+  it('ends every reaction when the room shuts down, but not the ambience', () => {
+    const leave = actionsFor({ type: 'room-leave' }, never);
+    expect(plays(leave)).toEqual([]);
+    expect(stops(leave).sort()).toEqual(
+      [
+        'headbump',
+        'purr',
+        'steps:misia',
+        'steps:naval',
+        'voice:misia',
+        'voice:naval',
+        'yawn:misia',
+        'yawn:naval',
+      ].sort(),
+    );
+    for (const action of leave) {
+      expect(action.fadeOut).toBeGreaterThan(0);
+      expect(action.fadeOut).toBeLessThanOrEqual(0.25);
+    }
+    // A purr and a yawn still waiting (before audio started) are dropped; the
+    // ambience is not.
+    let queue = enqueuePending([], actionsFor({ type: 'unlock' }, never), 0);
+    queue = enqueuePending(
+      queue,
+      actionsFor({ type: 'headbump', cats: ['naval', 'misia'] }, never),
+      100,
+    );
+    queue = enqueuePending(
+      queue,
+      actionsFor({ type: 'arrive', cat: 'misia', rest: 'sit' }, always),
+      200,
+    );
+    queue = enqueuePending(queue, leave, 300);
+    expect(queue.map(({ action }) => action.channel)).toEqual(['ambience']);
+  });
+
+  it('never uses negative times', () => {
+    const all = [
+      ...actionsFor({ type: 'unlock' }, always),
+      ...actionsFor({ type: 'arrive', cat: 'misia', rest: 'sit' }, always),
+      ...actionsFor({ type: 'headbump', cats: ['misia'] }, always),
+      ...actionsFor({ type: 'walk-start', cat: 'misia' }, always),
+    ];
+    const times = all.flatMap((action) =>
+      action.op === 'play' ? [action.fadeOut, action.delay, action.fadeIn] : [action.fadeOut],
+    );
+    expect(times.filter((time) => !(time >= 0))).toEqual([]);
+  });
+});
+
+/**
+ * What happens on one channel through a sequence of events: each play and
+ * stop in order (`play` or `stop`), as the engine would carry them out.
+ */
+function channelLog(events: readonly SoundEvent[], channel: string): string[] {
+  return events
+    .flatMap((event) => actionsFor(event, never))
+    .filter((action) => action.channel === channel)
+    .map((action) => action.op);
+}
+
+describe('footsteps of a walk in legs', () => {
+  const steps = 'steps:naval';
+
+  it('runs one footstep run over every leg and stops it on arrival', () => {
+    // Three legs (a detour around the other cat), then the arrival.
+    const walk: SoundEvent[] = [
+      ...walkLegEvents('naval', false),
+      ...walkLegEvents('naval', true),
+      ...walkLegEvents('naval', true),
+      { type: 'arrive', cat: 'naval', rest: 'sit' },
+    ];
+    // Stopping an idle channel is harmless; what counts: one play, then a stop.
+    expect(channelLog(walk, steps)).toEqual(['stop', 'play', 'stop']);
+  });
+
+  it('stops the same way on a route cut short, and plays nothing for no route', () => {
+    const short: SoundEvent[] = [
+      ...walkLegEvents('naval', false),
+      { type: 'arrive', cat: 'naval', rest: 'stand' },
+    ];
+    expect(channelLog(short, steps)).toEqual(['stop', 'play', 'stop']);
+    // No route: no walk is started at all, so no event.
+    expect(channelLog([], steps)).toEqual([]);
+  });
+
+  it('keeps the run going on to a head bump and stops it when the bump starts', () => {
+    const greet: SoundEvent[] = [
+      ...walkLegEvents('naval', false),
+      // The last step to where the heads touch is the next leg.
+      ...walkLegEvents('naval', true),
+      // The head bump stops what the cat did (CatActor.interrupt).
+      { type: 'walk-stop', cat: 'naval' },
+      { type: 'headbump', cats: ['naval', 'misia'] },
+    ];
+    expect(channelLog(greet, steps)).toEqual(['stop', 'play', 'stop']);
+  });
+
+  it('does not restart the footsteps when a walking cat gets a new target', () => {
+    const redirected: SoundEvent[] = [
+      ...walkLegEvents('naval', false),
+      ...walkLegEvents('naval', true),
+      { type: 'arrive', cat: 'naval', rest: 'sit' },
+    ];
+    expect(channelLog(redirected, steps)).toEqual(['stop', 'play', 'stop']);
+  });
+
+  it('gives a waiting cat its voice at once and footsteps only when its walk starts', () => {
+    // Misia walks; Naval is told to go and waits (answered like a tap).
+    const waiting: SoundEvent[] = [
+      ...walkLegEvents('misia', false),
+      { type: 'cat-tap', cat: 'naval' },
+    ];
+    expect(channelLog(waiting, steps)).toEqual([]);
+    expect(channelLog(waiting, 'voice:naval')).toEqual(['play']);
+    // Misia arrives, which starts Naval's walk.
+    const released: SoundEvent[] = [
+      ...waiting,
+      { type: 'arrive', cat: 'misia', rest: 'stand' },
+      ...walkLegEvents('naval', false),
+      { type: 'arrive', cat: 'naval', rest: 'stand' },
+    ];
+    expect(channelLog(released, steps)).toEqual(['stop', 'play', 'stop']);
+    expect(channelLog(released, 'steps:misia')).toEqual(['stop', 'play', 'stop']);
+  });
+
+  it('leaves no footsteps when the room shuts down mid-walk', () => {
+    const left: SoundEvent[] = [
+      ...walkLegEvents('naval', false),
+      ...walkLegEvents('naval', true),
+      { type: 'room-leave' },
+    ];
+    expect(channelLog(left, steps).at(-1)).toBe('stop');
+  });
+});

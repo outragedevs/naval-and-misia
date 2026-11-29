@@ -1,0 +1,34 @@
+/**
+ * The cues the game plays, by name. Kept apart from `events.ts`, and free of
+ * runtime imports, so the build config (`vite.config.ts`) can read
+ * `USED_CUES` for its sound check even with Vite's native config loader,
+ * which cannot load the game's art data that `events.ts` pulls in.
+ */
+import type { CatName } from '../game/art';
+
+export const Cue = {
+  ambience: 'amb-day',
+  steps: 'cat-steps',
+  headbump: 'cat-headbump',
+  purr: 'cat-purr',
+  purrTwo: 'cat-purr-two',
+  yawn: 'cat-yawn',
+} as const;
+
+/** Each cat's voice when tapped: its trills and meows. */
+export const CAT_VOICE: Readonly<Record<CatName, readonly string[]>> = {
+  naval: ['cat-naval-trill', 'cat-naval-meow'],
+  misia: ['cat-misia-trill', 'cat-misia-meow'],
+};
+
+/** Every cue the mapping can play; the game loads only these. */
+export const USED_CUES: readonly string[] = [
+  Cue.ambience,
+  ...CAT_VOICE.naval,
+  ...CAT_VOICE.misia,
+  Cue.steps,
+  Cue.headbump,
+  Cue.purr,
+  Cue.purrTwo,
+  Cue.yawn,
+];

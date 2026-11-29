@@ -1,0 +1,204 @@
+/**
+ * What the game sounds like: the mapping from things that happen in free play
+ * to the cues that play. Pure rules, no Phaser and no Web Audio; the engine in
+ * `engine.ts` carries the actions out. Times are in seconds.
+ */
+import { CAT_NAMES, type CatName } from '../game/art';
+import { CAT_VOICE, Cue, USED_CUES } from './cues';
+
+/** The pose a cat settles into after a walk. */
+export type RestPose = 'sit' | 'stand';
+
+export type SoundEvent =
+  /** The first tap: audio may start. */
+  | { readonly type: 'unlock' }
+  | { readonly type: 'cat-tap'; readonly cat: CatName }
+  | { readonly type: 'walk-start'; readonly cat: CatName }
+  /** A cat stopped whatever it was doing, possibly in the middle of a walk. */
+  | { readonly type: 'walk-stop'; readonly cat: CatName }
+  | { readonly type: 'arrive'; readonly cat: CatName; readonly rest: RestPose }
+  | { readonly type: 'headbump'; readonly cats: readonly CatName[] }
+  /** The room scene shuts down (a restart): its cats' reactions end with it. */
+  | { readonly type: 'room-leave' };
+
+/**
+ * Plays one file picked from the cues in `pool` on `channel`. A loop cue
+ * loops; any other cue plays once, or back to back while `repeat` is set.
+ */
+export interface PlayAction {
+  readonly op: 'play';
+  readonly channel: string;
+  readonly pool: readonly string[];
+  /** Seconds before the sound starts. */
+  readonly delay: number;
+  readonly fadeIn: number;
+  /** Level of this sound against the others: 1 is the master's own level. */
+  readonly level: number;
+  /** Seconds at full level before fading out; null plays until stopped (or the file ends). */
+  readonly hold: number | null;
+  readonly fadeOut: number;
+  /** Chain files from the pool back to back until the channel is stopped. */
+  readonly repeat: boolean;
+  /**
+   * Whether a sound already on the channel is replaced. When false, a playing
+   * channel is left alone.
+   */
+  readonly restart: boolean;
+}
+
+/** Fades the channel out and stops it, including a sound that has not started yet. */
+export interface StopAction {
+  readonly op: 'stop';
+  readonly channel: string;
+  readonly fadeOut: number;
+}
+
+export type SoundAction = PlayAction | StopAction;
+
+export { CAT_VOICE, Cue, USED_CUES };
+
+/** Chance that a cat sitting down after a walk yawns. */
+export const YAWN_CHANCE = 0.15;
+
+/**
+ * The room ambience plays at half the level of everything else, so it stays
+ * a background behind the cats (the owner's call after hearing the game).
+ */
+export const AMBIENCE_LEVEL = 0.5;
+
+export const Timing = {
+  ambienceFadeIn: 2,
+  /** Short fades that keep starts and stops free of clicks. */
+  edge: 0.03,
+  /** A tapped cat cuts its previous sound short this quickly. */
+  voiceCut: 0.06,
+  stepsFadeOut: 0.12,
+  yawnDelay: 0.7,
+  /** The purr sets in while the head bump's own sound ends. */
+  purrDelay: 0.8,
+  purrFadeIn: 0.6,
+  purrHold: 3,
+  purrFadeOut: 2,
+  /** A purr fades this quickly when a cat walks off, so it ends with the head bump. */
+  purrPart: 0.4,
+  /** Reactions still playing fade this quickly when the room shuts down. */
+  leave: 0.2,
+} as const;
+
+export const Channel = {
+  ambience: 'ambience',
+  headbump: 'headbump',
+  purr: 'purr',
+  voice: (cat: CatName) => `voice:${cat}`,
+  steps: (cat: CatName) => `steps:${cat}`,
+  yawn: (cat: CatName) => `yawn:${cat}`,
+} as const;
+
+function play(
+  channel: string,
+  pool: readonly string[],
+  options: Partial<Omit<PlayAction, 'op' | 'channel' | 'pool'>> = {},
+): PlayAction {
+  return {
+    op: 'play',
+    channel,
+    pool,
+    delay: 0,
+    fadeIn: 0,
+    level: 1,
+    hold: null,
+    fadeOut: Timing.edge,
+    repeat: false,
+    restart: true,
+    ...options,
+  };
+}
+
+function stop(channel: string, fadeOut: number): StopAction {
+  return { op: 'stop', channel, fadeOut };
+}
+
+/**
+ * The events of a cat setting off on one leg of a walk. A fresh walk stops
+ * what the cat was doing and starts its footsteps. The next leg of the same
+ * walk (a detour around the other cat, the last step to a head bump) or a new
+ * target for a cat that is already walking (`continuing`) sends nothing, so
+ * one footstep run goes on without a restart or a gap; it ends on arrival
+ * (`arrive`, or the stop of whatever comes next).
+ */
+export function walkLegEvents(cat: CatName, continuing: boolean): SoundEvent[] {
+  return continuing
+    ? []
+    : [
+        { type: 'walk-stop', cat },
+        { type: 'walk-start', cat },
+      ];
+}
+
+/**
+ * The sound actions for an event. `random` returns a number in [0, 1) and
+ * decides the rare yawn.
+ */
+export function actionsFor(event: SoundEvent, random: () => number): SoundAction[] {
+  switch (event.type) {
+    case 'unlock':
+      return [
+        play(Channel.ambience, [Cue.ambience], {
+          fadeIn: Timing.ambienceFadeIn,
+          level: AMBIENCE_LEVEL,
+          restart: false,
+        }),
+      ];
+    case 'cat-tap':
+      return [
+        stop(Channel.yawn(event.cat), Timing.edge),
+        play(Channel.voice(event.cat), CAT_VOICE[event.cat], { fadeOut: Timing.voiceCut }),
+      ];
+    case 'walk-start':
+      return [
+        stop(Channel.yawn(event.cat), Timing.edge),
+        // A head bump is between both cats, so whichever walks off parts
+        // them: a purr not started yet is cancelled, one already playing fades.
+        stop(Channel.purr, Timing.purrPart),
+        play(Channel.steps(event.cat), [Cue.steps], {
+          fadeIn: Timing.edge,
+          fadeOut: Timing.stepsFadeOut,
+          repeat: true,
+        }),
+      ];
+    case 'walk-stop':
+      return [stop(Channel.steps(event.cat), Timing.stepsFadeOut)];
+    case 'arrive':
+      return [
+        stop(Channel.steps(event.cat), Timing.stepsFadeOut),
+        ...(event.rest === 'sit' && random() < YAWN_CHANCE
+          ? [play(Channel.yawn(event.cat), [Cue.yawn], { delay: Timing.yawnDelay })]
+          : []),
+      ];
+    case 'headbump':
+      return [
+        ...event.cats.map((cat) => stop(Channel.yawn(cat), Timing.edge)),
+        play(Channel.headbump, [Cue.headbump]),
+        play(Channel.purr, [Cue.purr, Cue.purrTwo], {
+          delay: Timing.purrDelay,
+          fadeIn: Timing.purrFadeIn,
+          hold: Timing.purrHold,
+          fadeOut: Timing.purrFadeOut,
+        }),
+      ];
+    case 'room-leave':
+      // Every reaction channel: what waits or is scheduled is dropped, what
+      // plays fades. The ambience belongs to the room, which comes back, and
+      // goes on.
+      return [
+        stop(Channel.headbump, Timing.leave),
+        stop(Channel.purr, Timing.leave),
+        ...CAT_NAMES.flatMap((cat) => [
+          stop(Channel.voice(cat), Timing.leave),
+          stop(Channel.yawn(cat), Timing.leave),
+          stop(Channel.steps(cat), Timing.leave),
+        ]),
+      ];
+  }
+  return [];
+}

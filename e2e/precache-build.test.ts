@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { audioFileVersion } from '../vite.config';
 
 /**
  * Builds the game for real (the build takes well under a second) into an
@@ -61,6 +63,35 @@ async function buildInto({
   });
 }
 
+/**
+ * Writes a minimal sound export into `publicDir/audio/` (one cue the game
+ * plays), in the shape the build's sound guard accepts (see
+ * src/sound/export-guard.ts), and returns the exported file's name.
+ */
+function writeSoundExport(publicDir: string): string {
+  const recipe = 'test recipe';
+  const source = 'a'.repeat(64);
+  const content = 'not really audio';
+  const file = `cat-yawn.${audioFileVersion(recipe, false, source)}.mp3`;
+  write(join(publicDir, 'audio', file), content);
+  const index = {
+    version: 1,
+    format: 'mp3',
+    recipe,
+    cues: {
+      'cat-yawn': {
+        kind: 'cat',
+        loop: false,
+        variants: [
+          { file, source, fileSha256: createHash('sha256').update(content).digest('hex') },
+        ],
+      },
+    },
+  };
+  write(join(publicDir, 'audio', 'index.json'), JSON.stringify(index));
+  return file;
+}
+
 /** A fresh temporary directory, removed by the returned function. */
 function tempDir(name: string): { dir: string; remove: () => void } {
   const dir = mkdtempSync(join(tmpdir(), `naval-precache-${name}-`));
@@ -70,6 +101,7 @@ function tempDir(name: string): { dir: string; remove: () => void } {
 describe('precache list of a build', () => {
   let dir = '';
   let paths: string[] = [];
+  let audioFile = '';
 
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'naval-precache-build-'));
@@ -79,9 +111,10 @@ describe('precache list of a build', () => {
     write(join(outDir, 'other', 'index.html'), '<!doctype html><title>other</title>');
     write(join(outDir, 'other', 'sw.js'), '// another deploy');
     write(join(outDir, 'stray.txt'), 'left over');
-    write(join(publicDir, 'audio', 'index.json'), '{"clips":[]}');
-    write(join(publicDir, 'audio', 'meow.mp3'), 'not really audio');
-    write(join(publicDir, 'audio', 'meow#2.mp3'), 'another clip');
+    // The game's sound, as `npm run sound:export` writes it; any other public
+    // file (here one whose name needs encoding) is listed too.
+    audioFile = writeSoundExport(publicDir);
+    write(join(publicDir, 'sounds', 'meow#2.mp3'), 'another clip');
     await buildInto({ outDir, publicDir });
     paths = precachedPaths(join(outDir, 'sw.js'));
   }, 60_000);
@@ -96,7 +129,7 @@ describe('precache list of a build', () => {
     expect(paths.some((path) => /^assets\/index-[^/]+\.js$/.test(path))).toBe(true);
     expect(paths.some((path) => /^assets\/icon-192-[^/]+\.png$/.test(path))).toBe(true);
     expect(paths).toEqual(
-      expect.arrayContaining(['audio/index.json', 'audio/meow.mp3', 'audio/meow#2.mp3']),
+      expect.arrayContaining(['audio/index.json', `audio/${audioFile}`, 'sounds/meow#2.mp3']),
     );
     expect(paths).not.toContain('sw.js');
   });
@@ -111,9 +144,11 @@ describe('precache list with a symlink in the public folder', () => {
     const { dir, remove } = tempDir('symlink');
     try {
       const publicDir = join(dir, 'public');
-      write(join(publicDir, 'audio', 'meow.mp3'), 'not really audio');
+      // Not in audio/: the game's exported sound never holds links (the build
+      // refuses them there).
+      write(join(publicDir, 'sounds', 'meow.mp3'), 'not really audio');
       try {
-        symlinkSync('meow.mp3', join(publicDir, 'audio', 'purr.mp3'));
+        symlinkSync('meow.mp3', join(publicDir, 'sounds', 'purr.mp3'));
       } catch (error: unknown) {
         // Windows without the right to create symlinks.
         if (
@@ -128,7 +163,7 @@ describe('precache list with a symlink in the public folder', () => {
       const outDir = join(dir, 'out');
       await buildInto({ outDir, publicDir });
       expect(precachedPaths(join(outDir, 'sw.js'))).toEqual(
-        expect.arrayContaining(['audio/meow.mp3', 'audio/purr.mp3']),
+        expect.arrayContaining(['sounds/meow.mp3', 'sounds/purr.mp3']),
       );
     } finally {
       remove();
@@ -145,6 +180,38 @@ describe('precache list with a separate Rolldown output directory', () => {
       const code = readFileSync(join(outputDir, 'sw.js'), 'utf8');
       expect(code).not.toContain('NAVAL_PRECACHE_MANIFEST');
       expect(precachedPaths(join(outputDir, 'sw.js'))).toContain('index.html');
+    } finally {
+      remove();
+    }
+  }, 60_000);
+});
+
+describe('the sound guard in a build with the service worker', () => {
+  it('builds without exported sound as before: nothing of audio/ in the list', async () => {
+    const { dir, remove } = tempDir('silent');
+    try {
+      const publicDir = join(dir, 'public');
+      write(join(publicDir, 'robots.txt'), 'User-agent: *\n');
+      const outDir = join(dir, 'out');
+      await buildInto({ outDir, publicDir });
+      const paths = precachedPaths(join(outDir, 'sw.js'));
+      expect(paths).toContain('robots.txt');
+      expect(paths.filter((path) => path.startsWith('audio/'))).toEqual([]);
+    } finally {
+      remove();
+    }
+  }, 60_000);
+
+  it('fails a build whose audio/ folder is not the export, after the list was written', async () => {
+    const { dir, remove } = tempDir('bad-audio');
+    try {
+      const publicDir = join(dir, 'public');
+      writeSoundExport(publicDir);
+      // A file no index names, as an interrupted export can leave it.
+      write(join(publicDir, 'audio', 'cat-yawn.000000000000.mp3'), 'orphan');
+      await expect(buildInto({ outDir: join(dir, 'out'), publicDir })).rejects.toThrow(
+        /cat-yawn\.000000000000\.mp3: not named by the index/,
+      );
     } finally {
       remove();
     }

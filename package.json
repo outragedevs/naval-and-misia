@@ -16,7 +16,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "vitest run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "sound:export": "node tools/sound/export.mjs"
   },
   "dependencies": {
     "phaser": "4.2.1"

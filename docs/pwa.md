@@ -211,9 +211,11 @@ from a scan of the output directory.
 
 - Unit tests: `src/pwa/*.test.ts`. `e2e/precache-build.test.ts` (Vitest)
   runs a real build into an output directory that already holds another
-  deploy (`other/`) and a public folder with `audio/`, and checks that the
-  precache list has the page, bundles, icons, manifest and audio (also
-  `audio/meow#2.mp3`) but nothing of `other/`. Two smaller builds check that
+  deploy (`other/`) and a public folder with a minimal sound export in
+  `audio/` (the shape the build's sound check accepts, see
+  docs/sound/sound-guide.md), and checks that the precache list has the page,
+  bundles, icons, manifest, the audio and other public files (also
+  `sounds/meow#2.mp3`) but nothing of `other/`. Two smaller builds check that
   a symlinked public file is listed (skipped where the system refuses to
   create symlinks, e.g. Windows without that right) and that the list lands
   in the `sw.js` that was written when `build.rolldownOptions.output.dir`

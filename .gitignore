@@ -13,6 +13,8 @@ dev-dist/
 # Generated audio lives in a separate private repository checked out here
 # (see why/sound-audio-private.md)
 sound/audio/
+# The game's audio, exported from those masters by `npm run sound:export`
+public/audio/
 
 # Test output
 test-results/

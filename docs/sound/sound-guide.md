@@ -132,12 +132,277 @@ Under the folder the brief names:
 - the listening sheet `listen.html` (not committed),
 - `REPORT.md` (handed to the project lead, not committed).
 
-The formats the game loads are fixed when the game's audio loading is written;
-until then the masters are the deliverable.
+The masters are the deliverable; the files the game loads are made from them
+by the export step (see "Export and how the game loads sound").
 
 The masters and the manifest are never committed to this repository. Once
 accepted they go to the private audio repository checked out at
 `sound/audio/` (see `why/sound-audio-private.md`).
+
+## Export and how the game loads sound
+
+`npm run sound:export` (`tools/sound/export.mjs`, ffmpeg, no npm
+dependencies) converts the accepted masters the cue list names into the files
+the game loads, in `public/audio/`. That folder is ignored by git, served by
+Vite and copied into `dist/` by the build.
+
+Only accepted cues enter the game. A master counts as accepted when its file
+is exactly the version committed in the private audio repository (accepted
+masters go there, see "Deliverables") and its manifest entry is current: not
+stale, unknown or exhausted. A new or replaced take that is not committed yet,
+or one made from an older cue text, is left out and named in the run's
+output. An entry still flagged `open` (an automatic check failed) is exported
+once committed, with a note, because committing it records the owner's
+acceptance by ear. The export only reads the private repository; it never
+writes to it. Which
+repository that is, is the operator's call: the export trusts the checkout
+that `--masters` points into as the private audio repository the owner
+accepts in, since it has no way to tell which repository that should be.
+
+The export writes:
+
+- one MP3 per cue and variant (`cat-naval-meow-2.<hash>.mp3`, where
+  `<hash>` is a short hash of the master and of how it was encoded, so a new
+  take gets a new file name): mono, 48 kHz, LAME
+  variable bit rate quality 5. MP3 decodes in Web Audio on iOS Safari and
+  Android Chrome alike. A stereo master is averaged to mono, which never makes
+  a sample louder; the levels of the masters are otherwise kept. All 73 files
+  together are about 3 MB; the game downloads only the cues it uses
+  (about 1 MB for free play today).
+- `index.json`, listing each cue with its kind, loop flag and files, and for
+  each file the SHA-256 of its master (`source`) and of the encoded file
+  itself (`fileSha256`). The game takes the file names from it and ignores
+  the hashes; the export and the build check them.
+
+A loop is wrapped before encoding: the last half second of the loop is put in
+front of it and the first half second after it, and the index records where
+the loop itself starts and ends (`loopStart`, `loopEnd`). The game loops
+exactly that span of the decoded audio. MP3 decoders add a short silence at
+the start and padding at the end, and not every browser removes them; because
+the audio on both sides of each loop point is the loop's own continuation,
+such a shift never reaches the seam.
+
+The export is deterministic and skips files whose index entry (master by
+SHA-256, loop flag and loop span) and encoding recipe are unchanged, once
+the file's bytes hash to the SHA-256 the previous index records for it. A
+file that was truncated, emptied or replaced by another recording (even one
+of the same length) while `index.json` stayed intact, or one the previous
+index records no hash for, is encoded again from its master under the same
+name. It
+removes only files the previous `index.json` recorded that are no longer
+exported, and every other file named like its own versioned files
+(`<cue id>.<hash>.mp3` or `<cue id>-<n>.<hash>.mp3`, with a cue id as the
+generator accepts it, lowercase letters and digits in segments joined by
+single hyphens, and the hash being 12 hexadecimal digits) that the new
+index does not list, whatever the cue list says: such a file is an orphan of
+a run interrupted before or after it replaced the index, for example a
+`--prune` run that died before removing the files it dropped. Files not named
+exactly that way (`draft_mix.0123456789ab.mp3`, say) are never touched.
+Before it encodes or changes anything, also in a dry run, a run checks every
+path it may write, replace or remove: each file it exports, `index.json` and
+every file the previous index lists must be absent or a regular file (a link
+is not one). Otherwise it stops, names the entries and changes nothing. A
+folder or link under an exported-looking name that no index ever listed is
+left alone and named. The run never replaces anything but a regular file and
+removes its working folder without recursing into anything it did not write; `--dry-run` writes
+nothing anywhere, not even temporary files (it inspects the masters in place,
+while a real run inspects and encodes private copies of the checked bytes). `--settings`, `--cues`, `--masters` and `--out` point it at other
+files and folders. Without the private
+checkout at `sound/audio/preview-1/` it writes nothing and exits 0. Nothing it
+writes is ever committed.
+
+A run never leaves the game's audio worse than it found it. It fails closed:
+it checks every input before it changes any output file, and an input it
+cannot read, parse or inspect is an error, never a missing or stale sound.
+Only a file that does not exist counts as missing. The run stops with an
+error, changing nothing, when the cue list, the settings, `manifest.json` or
+the previous `index.json` cannot be read or is not what it should be (the
+settings need the master sample rate of 48 kHz, the narrator's voice, model
+and language, the effects model and every character voice a cue names; the
+manifest needs an `entries` list with one entry per id), when the masters
+folder is not inside its own checkout of the private audio repository (for
+example a plain copy inside the game repository) or nothing in it is
+committed, when a master cannot be read or inspected (no permission, a
+symlink loop), or when `--out` resolves, directly or through a symlink, into
+the private audio checkout, which it only reads (checked before the lock is
+taken).
+
+The run also stops, changing nothing, when the new index would drop a cue or
+a variant that the previous `index.json` lists, for example because a master
+is no longer accepted or a cue left the cue list. It names everything that
+would be dropped. Adding cues and variants or replacing a take is fine. A
+cue's single take counts as its variant 1, so a cue that grows from one take
+to two (`cat-yawn` becomes `cat-yawn-1` and `cat-yawn-2`) drops nothing,
+while two takes shrinking to one drop variant 2. To
+drop them on purpose, run it once with `--prune`
+(`npm run sound:export -- --prune`); `npm run sound:export` itself never
+prunes. A dry run reports the same stop.
+
+An export that would leave no cue at all never writes an index, since an
+index without cues would turn the game's sound on with nothing to play.
+Without `--prune` (for example a first export with no accepted master yet) it
+stops with "nothing to export", changing nothing. With `--prune`, when it
+drops the last cue the previous index listed, it removes its own leftover
+working folders (as any real run does), `index.json` and every exported file
+and says so; the output folder is left without an index
+(and empty unless it holds other files), so the next build runs silent. If
+such a run is interrupted after removing the index, running it again with
+`--prune` removes the exported files it left; only when there is neither an
+index nor any exported file does it stop with "nothing to export". Like any
+run, it first checks that every entry it would remove, including each file
+the previous index lists, is a regular file; otherwise it stops, changing
+nothing, and the index stays. An export whose index would hold
+cues but none of the cues the game plays (the same rule as the game build's
+check below) also stops before changing anything, with or without `--prune`.
+
+Only one export at a time works on an output folder. A real run takes the
+lock `<out>/.export-lock/` (a folder holding its process id) before it reads
+the previous index and removes it when the run ends, normally or with an
+error; if the lock folder was created but its process id could not be
+written, the run removes that folder again before it stops. A run stopped with Ctrl-C or a termination signal keeps its lock on
+purpose, because the ffmpeg processes it started may still be writing. A run
+that finds the lock stops with an error naming the lock folder, the process id
+it records and whether that process still runs. A lock is never taken over
+automatically: one left behind by a stopped or crashed run is deleted by hand
+once no export is running. The lock
+is never listed in the index and never removed by the cleanup. A dry run
+takes no lock.
+
+New files never
+overwrite the ones the current `index.json` lists, the new index replaces the
+old one in a single step only after all its files are written, and only then
+are the files it no longer lists removed. Encoding fails on any decode error
+in a master, and on an encoded file shorter than the master (or than the
+wrapped loop) or more than a tenth of a second longer, as a master with an
+intact header but damaged audio would give. If encoding fails, the run removes
+the files it created, puts back the previous version of any file it encoded
+again under the same name (kept in its working folder until the run
+succeeds), keeps the previous index as it was, and exits with an error.
+
+A real run writes every file (each MP3 and the new index) first into a
+working folder of its own, `<out>/.export-work-XXXXXX/`, created with a
+random name once the lock is held, and then renames it into place. Nothing
+planted in the output folder under a predictable name, such as a symlink,
+can redirect a write, and the rename stays a single step because the folder
+is on the same file system. Right after creating it, the run writes a marker
+`owner.json` (the tool and its process id) into it. The working folder is
+removed when the run ends, also with an error. One left behind by a run
+stopped with a signal is never taken for output (the index never lists it and
+the cleanup of exported files never matches it); the next run removes it
+right after taking the lock, since any working folder found under the lock
+belongs to no running export. It removes only what the export provably made:
+a real folder (not a symlink, not a file) with a valid marker. Anything else
+under that name is left alone and named in one line of the run's output;
+delete it by hand once you know what it is. A dry run creates no working
+folder and removes none.
+
+The game build fails closed while an export runs or after one was
+interrupted. Vite copies all of `public/` into `dist/`, hidden folders
+included, so `npm run build` stops with an error naming what it found when
+`public/audio/` holds the lock `.export-lock` or any `.export-work-*`, or
+when `public/audio/` is a symbolic link or holds one (Vite copies a link as
+its target, and the export never creates links)
+(`src/sound/export-guard.ts`, checked in `vite.config.ts`). Let the export
+finish; after an interrupted one, delete the lock by hand once no export
+runs, run `npm run sound:export` again (it removes its own leftover working
+folders) and delete by hand anything it names as left alone. The dev server
+is not stopped. That early check only catches what is there when the build
+starts, so the rule is also checked on the result: once Vite has written the
+build, `dist/audio/` must hold exactly `index.json` and the files it names,
+each present, each named with the version its index entry gives (the hash
+of the recipe, the loop flag and the master) and each hashing to the SHA-256
+its entry records, and nothing else: no
+lock, no working folder, no file the index does not name. Every entry must
+be a regular file (a folder under a file's name would be copied with all it
+holds), and the game's own index reader (`parseSoundIndex` in
+`src/sound/catalog.ts`) must find in the index at least one playable cue
+that the game plays (`USED_CUES` in `src/sound/events.ts`), so an index of
+another version or format, or one holding only cues the game never asks for,
+fails the build instead of shipping a silent game. The result must
+also match how the game was built: whether the game loads sound is decided
+when the build starts (whether `public/audio/index.json` exists then), so a
+game built to load sound needs that valid `dist/audio/`, and a game built
+silent must have no `dist/audio/`, or only an empty one, which is what Vite
+copies of an empty `public/audio/` (anything in it fails, as when the first
+export finishes during the build). Otherwise the build fails and names each offending entry; run `npm run sound:export` again (it
+also removes orphaned files) and build again. After a normal export,
+`public/audio/` holds only the MP3s and `index.json`, and only those reach
+`dist/audio/`.
+
+The service worker precaches the exported sound like every other copied
+public file (docs/pwa.md): each MP3 and `index.json` with its hash, so the
+game plays its sound offline after the first visit (the engine's plain
+`fetch` and `decodeAudioData` are answered from the worker's cache). The
+sound check runs after the precache list is written into `sw.js`, on the
+folder the build was written to. It reads the game's own index reader
+(`src/sound/catalog.ts`) and cue list (`src/sound/cues.ts`), both free of
+runtime imports, so the build config still loads with Vite's native config
+loader. With the export, the precache holds about 4.8 MB, 3.1 MB of it
+audio; without it, nothing of `audio/` is built or precached.
+
+The game (`src/sound/`) asks for `audio/index.json` only if the file existed
+when Vite started (restart the dev server after the first export), so a game
+without exported audio makes no request and runs silent. The index is read
+defensively: a missing or malformed index leaves the game silent, and a
+missing file, one the browser cannot decode, and a loop whose decoded audio
+ends before the loop end its index records (a damaged file) are skipped: the
+cue plays its other variants, and stays silent only when none is left. Audio starts with the first tap (the
+browsers' autoplay rules), which also starts the room ambience: a touch, or a
+press of the primary mouse button, the same input the room reacts to. A key
+or another mouse button never starts it (`src/sound/gesture.ts`). What the
+child does before audio has started and the index has arrived waits and plays
+once both are ready: a walk still under way gets its footsteps, a walk that
+already ended gets none, and a tap's sound is dropped if it would come more
+than a second after the tap, counting the time its file takes to arrive
+(`src/sound/pending.ts`, `src/sound/late.ts`). A delayed sound (the yawn
+after a cat sits, the purr after a head bump) keeps the moment it was due,
+its delay after the event, however long it waited: what is left of its delay
+still runs, and it is dropped if it would start more than half a second
+after that moment, already while it waits. Later, a one-shot whose file
+arrives more than half a second late is skipped, and so is the purr after a
+head bump (a loop that fades out by itself after a hold), so it never plays
+long after the cats parted. When either cat walks off, the purr ends: one
+that has not started yet is cancelled, one already playing fades out within
+half a second. When the room scene shuts down (a restart), every reaction of
+its cats ends with it: a purr, yawn, meow, head bump or footsteps still
+waiting or scheduled is dropped, one already playing fades out within a
+fifth of a second; the ambience goes on. A sound already fading out after an
+earlier stop (a replaced purr with its long fade) is shortened by such a
+later stop with a shorter fade, never lengthened. A walk is one footstep run
+from its start to its arrival, however many legs it has (a detour around the
+other cat, the last step to a head bump) and also when a walking cat gets a
+new target: the footsteps neither restart nor pause between legs, and stop
+on arrival, also on a route cut short (a tap that leads nowhere starts no
+walk and no footsteps). A cat told to walk while the other one walks waits
+for its turn without footsteps and answers the tap with its voice, as a
+tapped cat does; its footsteps start when its walk does. Footsteps keep their next file
+scheduled ahead on the audio clock, right where the current one ends, so a
+busy moment never opens a gap in a walk; footsteps and the ambience loop start however late
+their file arrives, as long as what they belong to goes on. A cue with several
+variants never plays the same one twice in a row; a variant whose file fails
+to load does not count as played, and a variant scheduled ahead (the next
+footsteps file) counts only once its start has passed, so another cat's
+footsteps avoid the file heard last, not one still to come. All sounds
+share one gain slightly below the masters' level, and everything pauses while
+the page is hidden. A tap's sound whose file arrives while the page is hidden
+is not scheduled on the paused clock: when the page comes back it is checked
+again against the time of the tap and dropped if it would now be late. The
+same holds for a one-shot already scheduled but not yet started when the page
+was hidden (the purr between the head bump and its start): the paused clock
+held it, so when the page comes back it is planned again from its original
+moment. Every start of a sound goes through one rule (`startPlan` in
+`src/sound/late.ts`), whether it plays at once, leaves the waiting queue,
+waited for its file or is planned again after the page was hidden: from the
+moment the sound was originally due and the current moment, both on a clock
+that keeps running while the page is hidden, it starts at its moment, at
+once if that passed within its limit, or not at all. The audio clock's start
+time is worked out from that only at the moment the sound is scheduled. So a
+purr whose tab was hidden for 0.7 s just after it was scheduled 0.8 s ahead
+still starts on time, a yawn whose file decoded while the page was hidden
+starts when the page comes back if its moment passed less than half a second
+ago, and a sound hidden for minutes does not start at all. A sound that had already started
+resumes where it was. Which game event plays which cue is written down in
+`src/sound/events.ts`.
 
 ## Tools
 

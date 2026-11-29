@@ -16,5 +16,7 @@ with the effects until the project owner has checked the terms in full.
 
 **So:** never commit generated audio here, and never place it under a licence
 that allows redistribution. The game build takes the accepted sounds from
-`sound/audio/`; how the published game gets them is decided when the game's
-audio loading is written. Changing this needs the project owner's decision.
+`sound/audio/`: `npm run sound:export` converts them locally into
+`public/audio/`, a folder this repository ignores, and the build copies that
+folder into the game. A published build therefore needs the private checkout
+at build time; wiring that into deployment is a later change. Changing this needs the project owner's decision.

@@ -50,6 +50,8 @@ export function createGameConfig(
       // index.html sizes the container; Phaser must not touch body styles.
       expandParent: false,
     },
+    // Sound is played by src/sound/engine.ts, which owns the only audio context.
+    audio: { noAudio: true },
     render: {
       antialias: true,
       powerPreference: 'low-power',
