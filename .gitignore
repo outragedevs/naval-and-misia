@@ -1,0 +1,23 @@
+# Secrets and local-only files
+.env
+.env.*
+!.env.example
+voice-samples/
+
+# Dependencies and build output
+node_modules/
+dist/
+dev-dist/
+
+# Test output
+test-results/
+playwright-report/
+coverage/
+
+# Editors, OS and agent tools
+.DS_Store
+.vscode/
+.idea/
+.claude/
+.playwright-mcp/
+*.log
