@@ -34,10 +34,16 @@ roles/*/runs.jsonl
 art/**/out/
 art/cats/posed/
 art/cats/export/*/verify/
+art/helenka/posed/
+art/helenka/export/*/verify/
+art/helenka/review/
 art/room/comp/
 
 # Python bytecode from the art scripts
 __pycache__/
 *.pyc
 art/cats/.build.*/
+art/helenka/.build.*/
+art/helenka/.build.lock/
+art/helenka/.export.previous/
 art/room/.review.*/

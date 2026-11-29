@@ -1,0 +1,29 @@
+{
+  "arm-near": {
+    "rotate": 157.44
+  },
+  "forearm-near": {
+    "rotate": -133.08
+  },
+  "arm-far": {
+    "rotate": -35.31
+  },
+  "forearm-far": {
+    "rotate": -110.41
+  },
+  "eyes-open": {
+    "visible": false
+  },
+  "eyes-closed": {
+    "visible": true
+  },
+  "mouth-neutral": {
+    "visible": false
+  },
+  "mouth-smile": {
+    "visible": true
+  },
+  "head": {
+    "rotate": -7
+  }
+}

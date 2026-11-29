@@ -1,0 +1,30 @@
+{
+  "torso": {
+    "rotate": 46,
+    "translate": [0, 15]
+  },
+  "skirt": {
+    "rotate": 12
+  },
+  "head": {
+    "rotate": -18
+  },
+  "arm-near": {
+    "rotate": -34.75
+  },
+  "forearm-near": {
+    "rotate": -10.52
+  },
+  "arm-far": {
+    "rotate": -23.62
+  },
+  "forearm-far": {
+    "rotate": -30.9
+  },
+  "apron": {
+    "scale": [1, 0.7]
+  },
+  "hand-near": {
+    "rotate": -28
+  }
+}

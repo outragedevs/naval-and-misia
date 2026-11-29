@@ -1,0 +1,14 @@
+{
+  "arm-near": {
+    "rotate": -60.76
+  },
+  "forearm-near": {
+    "rotate": -11.97
+  },
+  "arm-far": {
+    "rotate": -34.11
+  },
+  "forearm-far": {
+    "rotate": -86.1
+  }
+}

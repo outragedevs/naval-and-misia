@@ -20,6 +20,17 @@ Game code only reads the exported files listed below.
 Run `./build.sh` in `cats/` to rebuild everything, render the review sheets
 into `cats/out/` and check the export against the source renders.
 
+## Mrs Helenka — `helenka/`
+
+The same layout as `cats/`: `helenka.svg` is the master, `poses/` holds the
+pose recipes and `export/helenka/` is what the game loads. Her `rig.json` adds
+`anchors` (`hold-near`, `hold-far`): where a held prop attaches to each hand.
+`TASK.md` is the brief she was drawn to and `REPORT.md` the artist's notes.
+
+Run `./build.sh` in `helenka/` to rebuild everything, render the review sheets
+and room previews into `helenka/out/` and check the export against the source
+renders.
+
 ## Room — `room/`
 
 | Path          | Contents                                                                        |
