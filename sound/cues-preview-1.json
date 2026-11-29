@@ -1,0 +1,359 @@
+{
+  "scenario": "docs/scenario-preview-1.md",
+  "language": "pl",
+  "cues": [
+    {
+      "id": "n-wake",
+      "kind": "speech",
+      "scene": 0,
+      "text": "Dzień dobry! To Naval i Misia. Kim chcesz dziś być?"
+    },
+    {
+      "id": "n-pick-naval",
+      "kind": "speech",
+      "scene": 0,
+      "text": "Dziś jesteś Navalem. Misia idzie z tobą."
+    },
+    {
+      "id": "n-pick-misia",
+      "kind": "speech",
+      "scene": 0,
+      "text": "Dziś jesteś Misią. Naval idzie z tobą."
+    },
+    {
+      "id": "n-hint-glasses",
+      "kind": "speech",
+      "scene": 2,
+      "text": "Ojej, coś czerwonego wystaje spod komody."
+    },
+    {
+      "id": "n-hint-scared-misia",
+      "kind": "speech",
+      "scene": 4,
+      "text": "Misiulka chyba się troszkę przestraszyła."
+    },
+    {
+      "id": "n-hint-scared-naval",
+      "kind": "speech",
+      "scene": 4,
+      "text": "Navalek chyba się troszkę przestraszył."
+    },
+    {
+      "id": "n-share",
+      "kind": "speech",
+      "scene": 6,
+      "text": "Jeden dla Navala, jeden dla Misi.",
+      "speak": "Jeden dla Navala, jeden dla Miśi."
+    },
+    {
+      "id": "n-goodnight",
+      "kind": "speech",
+      "scene": 7,
+      "text": "Dobranoc, Navalku. Dobranoc, Misiulko. Śpijcie słodko."
+    },
+
+    {
+      "id": "cat-naval-meow",
+      "kind": "cat",
+      "scene": 1,
+      "variants": 3,
+      "description": "A big calm tomcat gives one short, low, friendly meow. Soft, not demanding."
+    },
+    {
+      "id": "cat-misia-meow",
+      "kind": "cat",
+      "scene": 1,
+      "variants": 3,
+      "description": "A small young cat gives one short, high, cheerful meow. Soft, not shrill."
+    },
+    {
+      "id": "cat-naval-trill",
+      "kind": "cat",
+      "scene": 1,
+      "variants": 2,
+      "description": "A big cat's short low greeting trill, a rolled 'mrrp'."
+    },
+    {
+      "id": "cat-misia-trill",
+      "kind": "cat",
+      "scene": 1,
+      "variants": 2,
+      "description": "A small cat's short bright greeting trill, a rolled 'prrt'."
+    },
+    {
+      "id": "cat-purr",
+      "kind": "cat",
+      "scene": 1,
+      "loop": true,
+      "description": "A content cat purring softly and evenly, close and cosy. Seamless loop."
+    },
+    {
+      "id": "cat-purr-deep",
+      "kind": "cat",
+      "scene": 4,
+      "loop": true,
+      "description": "A cat purring deeper and fuller, very calm and comforting. Seamless loop."
+    },
+    {
+      "id": "cat-purr-two",
+      "kind": "cat",
+      "scene": 7,
+      "loop": true,
+      "description": "Two cats purring together while falling asleep, slow and quiet. Seamless loop."
+    },
+    {
+      "id": "cat-headbump",
+      "kind": "cat",
+      "scene": 1,
+      "variants": 2,
+      "description": "Two cats bump heads gently: a tiny soft fur thump and a short happy purr."
+    },
+    {
+      "id": "cat-steps",
+      "kind": "cat",
+      "scene": 1,
+      "variants": 2,
+      "description": "A few soft cat paw steps on a wooden floor, barely audible padding."
+    },
+    {
+      "id": "cat-jump",
+      "kind": "cat",
+      "scene": 1,
+      "description": "A cat jumps up lightly and lands softly on a wooden windowsill."
+    },
+    {
+      "id": "cat-yawn",
+      "kind": "cat",
+      "scene": 0,
+      "description": "A cat wakes up with a small sleepy yawn and a tiny squeak."
+    },
+    {
+      "id": "cat-startled",
+      "kind": "cat",
+      "scene": 3,
+      "description": "A cat is slightly startled: one small surprised 'mew?', gentle and not frightening, then quick soft steps."
+    },
+    {
+      "id": "cat-crawl",
+      "kind": "cat",
+      "scene": 2,
+      "description": "A small cat wriggles under a wooden dresser: soft shuffling of fur on wood."
+    },
+    {
+      "id": "cat-lick",
+      "kind": "cat",
+      "scene": 6,
+      "description": "A cat licks its lips once, a small soft smack."
+    },
+    {
+      "id": "cat-eat",
+      "kind": "cat",
+      "scene": 6,
+      "variants": 3,
+      "description": "A cat eats one small dry treat: two or three tiny soft crunches."
+    },
+    {
+      "id": "cat-eat-two",
+      "kind": "cat",
+      "scene": 6,
+      "description": "Two cats eat dry treats side by side from one bowl, small soft crunches and a little purring."
+    },
+
+    {
+      "id": "hum-helenka-enter",
+      "kind": "human",
+      "scene": 1,
+      "description": "An elderly woman hums and mumbles kindly to herself as she comes into a room. No real words in any language.",
+      "voice": "helenka",
+      "performance": "[hums softly] Mm-hm-hm… mmm, hm-hm. [contentedly] Mm-hmm."
+    },
+    {
+      "id": "hum-helenka-puzzled",
+      "kind": "human",
+      "scene": 2,
+      "variants": 2,
+      "description": "An elderly woman mumbles in a puzzled, searching way, 'hmm? hm-hm…'. No real words.",
+      "voice": "helenka",
+      "performance": "[puzzled] Hmm? Hm-hm… [searching] mmm… hm?"
+    },
+    {
+      "id": "hum-helenka-delighted",
+      "kind": "human",
+      "scene": 3,
+      "description": "An elderly woman gives a delighted, surprised 'oh!' and a warm little chuckle with happy mumbling. No real words.",
+      "voice": "helenka",
+      "performance": "[delighted] Oo! [chuckles warmly] Hm-hm-hm… mmm, aa-hm!"
+    },
+    {
+      "id": "hum-helenka-tender",
+      "kind": "human",
+      "scene": 3,
+      "variants": 2,
+      "description": "An elderly woman mumbles tenderly while stroking a cat, soft and affectionate. No real words.",
+      "voice": "helenka",
+      "performance": "[tenderly] Mmm… mm-hm, mm-hm… [softly] ooo, mmm."
+    },
+    {
+      "id": "hum-helenka-goodnight",
+      "kind": "human",
+      "scene": 7,
+      "description": "An elderly woman hums two quiet bars of a made-up lullaby, sleepy and gentle. No words.",
+      "voice": "helenka",
+      "performance": "[sleepy] [hums a gentle lullaby] Mm-mm-mmm, mm-mm-mm… mm-mm-mmm, mmm."
+    },
+    {
+      "id": "hum-steps",
+      "kind": "human",
+      "scene": 1,
+      "variants": 2,
+      "description": "Slow soft steps in slippers on a wooden floor, three or four steps."
+    },
+    {
+      "id": "hum-stroke",
+      "kind": "human",
+      "scene": 3,
+      "description": "A hand strokes a cat's fur slowly, two soft strokes."
+    },
+    {
+      "id": "hum-pocket",
+      "kind": "human",
+      "scene": 6,
+      "description": "A hand rustles in an apron pocket and takes out one small dry treat."
+    },
+
+    {
+      "id": "obj-door",
+      "kind": "object",
+      "scene": 1,
+      "description": "An old wooden room door opens gently with a soft, short creak. Not spooky."
+    },
+    {
+      "id": "obj-yarn",
+      "kind": "object",
+      "scene": 1,
+      "variants": 3,
+      "description": "A ball of wool rolls a short way across a wooden floor, soft and muffled."
+    },
+    {
+      "id": "obj-cup-fall",
+      "kind": "object",
+      "scene": 1,
+      "variants": 2,
+      "description": "A china cup tips off a low shelf, lands with one bright clink on wood and rolls a little. It does not break."
+    },
+    {
+      "id": "obj-box-tail",
+      "kind": "object",
+      "scene": 1,
+      "variants": 2,
+      "description": "A cat's tail swishes against the inside of a cardboard box, soft brushing and a light cardboard knock."
+    },
+    {
+      "id": "obj-box-in",
+      "kind": "object",
+      "scene": 3,
+      "description": "A cat hops into a cardboard box: a soft cardboard thump and rustle."
+    },
+    {
+      "id": "obj-box-tremble",
+      "kind": "object",
+      "scene": 4,
+      "description": "A cardboard box trembles very slightly, a faint short cardboard rattle."
+    },
+    {
+      "id": "obj-basket-push",
+      "kind": "object",
+      "scene": 2,
+      "description": "A heavy wicker basket is pushed a short way across a wooden floor: wicker creak and a low scrape."
+    },
+    {
+      "id": "obj-glasses-wiggle",
+      "kind": "object",
+      "scene": 2,
+      "description": "A pair of plastic glasses wiggles on a wooden floor, a tiny light tick-tick."
+    },
+    {
+      "id": "obj-glasses-pick",
+      "kind": "object",
+      "scene": 2,
+      "description": "A pair of plastic glasses is picked up gently from a wooden floor, one tiny click."
+    },
+    {
+      "id": "obj-glasses-on",
+      "kind": "object",
+      "scene": 3,
+      "description": "Glasses are unfolded and put on, two tiny soft clicks."
+    },
+    {
+      "id": "obj-curtains",
+      "kind": "object",
+      "scene": 3,
+      "description": "Light cloth curtains are drawn open on a wooden rod, a soft swish with gentle ring sounds."
+    },
+    {
+      "id": "obj-window",
+      "kind": "object",
+      "scene": 3,
+      "description": "An old wooden window is unlatched and opened, a small latch click and a soft creak."
+    },
+    {
+      "id": "obj-gust",
+      "kind": "object",
+      "scene": 3,
+      "description": "A short gentle gust of wind tugs a cloth curtain, a soft whoosh and a light flap. Not stormy."
+    },
+    {
+      "id": "obj-sun-catch",
+      "kind": "object",
+      "scene": 5,
+      "variants": 4,
+      "description": "A soft paw pat on a wooden floor with one very quiet warm glassy twinkle, like catching a sunbeam. Gentle, not a game reward sound."
+    },
+    {
+      "id": "obj-bowl-down",
+      "kind": "object",
+      "scene": 5,
+      "description": "A ceramic bowl with dry treats is set down on a wooden floor: a soft clunk and a little rattle of treats."
+    },
+    {
+      "id": "obj-bowl-nudge",
+      "kind": "object",
+      "scene": 6,
+      "description": "A ceramic bowl is nudged a little way across a wooden floor, a short soft scrape."
+    },
+    {
+      "id": "obj-treat-drop",
+      "kind": "object",
+      "scene": 6,
+      "description": "One small dry treat drops onto a wooden floor, a tiny tick and bounce."
+    },
+    {
+      "id": "obj-box-windowsill",
+      "kind": "object",
+      "scene": 7,
+      "description": "A light empty cardboard box is set down on a wooden windowsill, a soft hollow tap."
+    },
+
+    {
+      "id": "amb-morning",
+      "kind": "ambience",
+      "scene": 0,
+      "loop": true,
+      "description": "A very quiet room early in the morning: stillness, a slow soft clock tick, faint birds far outside a closed window. Seamless loop."
+    },
+    {
+      "id": "amb-day",
+      "kind": "ambience",
+      "scene": 3,
+      "loop": true,
+      "description": "A quiet sunny room with the window open: gentle birdsong, a light breeze in leaves, far-off small-town calm. No traffic. Seamless loop."
+    },
+    {
+      "id": "amb-evening",
+      "kind": "ambience",
+      "scene": 7,
+      "loop": true,
+      "description": "A quiet room in the evening: stillness, a slow soft clock tick, a few crickets far outside. Seamless loop."
+    }
+  ]
+}

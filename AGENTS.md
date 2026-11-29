@@ -74,7 +74,7 @@ any check fails, stop and fix it before committing.
 - Phaser 4 differs from Phaser 3. Check the installed type definitions and the
   bundled guides in `node_modules/phaser` rather than relying on memory.
 
-## Roles and art
+## Roles, art and sound
 
 - Agent roles live in `roles/<name>/` (`ROLE.md` plus `reads.json`); the
   reasons behind decisions live in `why/`. Read the why-note of a decision
@@ -82,6 +82,10 @@ any check fails, stop and fix it before committing.
 - All graphics come from the `artist` role and follow the
   [art guide](docs/art/art-guide.md). Game code only consumes the exported
   art in `art/`; do not draw characters or props in code.
+- All sound comes from the `sound` role and follows the
+  [sound guide](docs/sound/sound-guide.md). Generated audio is never committed
+  here: it lives in a private repository checked out at `sound/audio/`
+  (see `why/sound-audio-private.md`).
 
 ## Game design
 

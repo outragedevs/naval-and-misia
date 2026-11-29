@@ -1,0 +1,36 @@
+{
+  "service": "elevenlabs",
+  "keyEnv": "ELEVEN_API",
+  "narrator": {
+    "voiceName": "Marcel",
+    "voiceId": "p0KQaxqGrT7xcRWSJiHp",
+    "model": "eleven_v4",
+    "languageCode": "pl"
+  },
+  "helenka": {
+    "voiceName": "Wanda",
+    "voiceId": "gHGjEjdr2LBds0XHTsvg",
+    "model": "eleven_v4",
+    "languageCode": "pl"
+  },
+  "transcription": {
+    "model": "scribe_v3",
+    "nameStems": ["Naval", "Misi"]
+  },
+  "effects": {
+    "model": "eleven_text_to_sound_v3"
+  },
+  "takes": {
+    "maxPerFile": 3
+  },
+  "loudness": {
+    "speechLufs": -18,
+    "effectLufs": -22,
+    "ambienceLufs": -32,
+    "truePeakDb": -2
+  },
+  "master": {
+    "format": "flac",
+    "sampleRate": 48000
+  }
+}
