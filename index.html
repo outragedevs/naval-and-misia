@@ -8,8 +8,14 @@
     />
     <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#1b1c1e" />
-    <!-- Empty icon so browsers do not request a missing /favicon.ico. -->
-    <link rel="icon" href="data:," />
+    <!-- Installable app: the build links manifest.webmanifest here (pwaPlugin in vite.config.ts). -->
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Naval i Misia" />
+    <link rel="icon" href="/art/icon/export/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/art/icon/export/favicon-32.png" sizes="32x32" type="image/png" />
+    <link rel="apple-touch-icon" href="/art/icon/export/apple-touch-icon.png" />
     <title>Naval i Misia: Łapka w łapkę</title>
     <style>
       html,
@@ -40,5 +46,6 @@
   <body>
     <div id="game"></div>
     <script type="module" src="/src/main.ts"></script>
+    <script type="module" src="/src/pwa/register.ts"></script>
   </body>
 </html>

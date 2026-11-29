@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <!-- Naval: #998678 #76665d #e7d1ae #423d38 #bfd285 #fff4d9 #c49382. Misia: #343944 #262a34 #535966 #191c25 #f2bb61 #fff4d9 #79676d. Wall: #f1dfbd. -->
+  <rect width="512" height="512" fill="#f1dfbd" />
+  <g id="pair">
+    <g id="naval-head" data-pivot="194,130" transform="translate(176 189) rotate(13) scale(2.18) translate(-200 -85)">
+      <g id="naval-ear-l" data-pivot="168.04000,66.51000">
+        <path d="M162 77 Q151 42 153 27 Q154 19 161 23 Q183 32 200 57Z" fill="#998678" transform="translate(185 117) scale(1.06 .99) translate(-194 -115)" />
+        <path d="M163 58 Q158 42 159 32 Q172 38 185 53Z" fill="#c49382" transform="translate(185 117) scale(1.06 .99) translate(-194 -115)" />
+      </g>
+      <g id="naval-ear-r" data-pivot="231.64000,64.53000">
+        <path d="M218 56 Q239 26 252 22 Q260 20 258 35 L253 73Z" fill="#998678" transform="translate(185 117) scale(1.06 .99) translate(-194 -115)" />
+        <path d="M232 54 Q241 39 252 32 L248 59Z" fill="#c49382" transform="translate(185 117) scale(1.06 .99) translate(-194 -115)" />
+      </g>
+      <g id="naval-cheeks" data-pivot="185.00000,131.85000">
+        <path d="M154 87 C155 65 173 47 201 46 Q236 40 254 60 Q267 73 266 88 Q267 98 275 106 L268 108 L272 113 Q265 126 247 134 Q215 153 185 141 Q163 134 152 123 L157 121 L145 116 Q151 105 154 87Z" fill="#998678" transform="translate(185 117) scale(1.06 .99) translate(-194 -115)" />
+        <path d="M184 51 Q190 47 196 48 L199 70 Q189 65 184 51Z M201 46 Q209 44 214 46 L211 65 Q206 62 201 46Z M220 45 L231 47 Q230 57 220 65Z M155 94 Q171 94 180 103 Q164 102 154 101Z M152 107 Q166 107 175 114 Q160 114 151 113Z" fill="#76665d" transform="translate(185 117) scale(1.06 .99) translate(-194 -115)" />
+      </g>
+      <g id="naval-eyes-open" data-pivot="217.86000,90.27000">
+        <ellipse cx="205" cy="89" rx="14" ry="12" fill="#423d38" transform="translate(185 117) scale(1.06 .99) translate(-194 -115)" />
+        <ellipse cx="205" cy="90" rx="13" ry="10" fill="#bfd285" transform="translate(185 117) scale(1.06 .99) translate(-194 -115)" />
+        <ellipse cx="208" cy="89" rx="6.02" ry="9.0" fill="#423d38" transform="translate(185 117) scale(1.06 .99) translate(-194 -115)" />
+        <ellipse cx="206" cy="84" rx="2.9" ry="3.1" fill="#fff4d9" transform="translate(185 117) scale(1.06 .99) translate(-194 -115)" />
+        <ellipse cx="247" cy="85" rx="11" ry="11" fill="#423d38" transform="translate(185 117) scale(1.06 .99) translate(-194 -115)" />
+        <ellipse cx="247" cy="86" rx="10" ry="9" fill="#bfd285" transform="translate(185 117) scale(1.06 .99) translate(-194 -115)" />
+        <ellipse cx="250" cy="85" rx="4.7299999999999995" ry="8.25" fill="#423d38" transform="translate(185 117) scale(1.06 .99) translate(-194 -115)" />
+        <ellipse cx="248" cy="80" rx="2.9" ry="3.1" fill="#fff4d9" transform="translate(185 117) scale(1.06 .99) translate(-194 -115)" />
+      </g>
+      <g id="naval-muzzle" data-pivot="222.1,115.02">
+        <path d="M201 114 Q203 103 218 103 Q227 101 233 105 Q245 97 254 104 Q263 115 249 122 Q242 126 234 122 Q222 132 210 125 Q203 122 201 114Z" fill="#e7d1ae" transform="translate(185 117) scale(1.06 .99) translate(-194 -115)" />
+      </g>
+      <g id="naval-mouth" data-pivot="227.40000,112.05000">
+        <path d="M226 105 Q230 102 238 103 Q242 104 239 108 L235 112 Q231 113 226 108 Q224 106 226 105Z" fill="#423d38" transform="translate(185 117) scale(1.06 .99) translate(-194 -115)" />
+        <path d="M234 111 Q235 118 228 118 M234 114 Q239 119 244 114" fill="none" stroke="#423d38" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" transform="translate(185 117) scale(1.06 .99) translate(-194 -115)" />
+      </g>
+      <g id="naval-whiskers" data-pivot="222.1,115.02">
+        <path d="M193 111 Q177 107 164 108 M193 117 Q177 116 168 120 M254 107 L272 101 M255 113 L274 112" fill="none" stroke="#76665d" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" transform="translate(185 117) scale(1.06 .99) translate(-194 -115)" />
+      </g>
+    </g>
+    <g id="misia-head" data-pivot="194,130" transform="translate(361 350) rotate(-5) scale(-1.83 1.83) translate(-214 -85)">
+      <g id="misia-ear-l" data-pivot="186.16264,62.54204">
+        <path d="M162 77 Q151 42 153 27 Q154 19 161 23 Q183 32 200 57Z" fill="#343944" transform="rotate(7 194 130)" />
+        <path d="M163 58 Q158 42 159 32 Q172 38 185 53Z" fill="#79676d" transform="rotate(7 194 130)" />
+      </g>
+      <g id="misia-ear-r" data-pivot="245.95915,67.86911">
+        <path d="M218 56 Q239 26 252 22 Q260 20 258 35 L253 73Z" fill="#343944" transform="rotate(7 194 130)" />
+        <path d="M232 54 Q241 39 252 32 L248 59Z" fill="#79676d" transform="rotate(7 194 130)" />
+      </g>
+      <g id="misia-cheeks" data-pivot="194.00000,130.00000">
+        <path d="M154 87 C155 65 173 47 201 46 Q236 40 254 60 Q267 73 266 88 Q267 98 275 106 L268 108 L272 113 Q265 126 247 134 Q215 153 185 141 Q163 134 152 123 L157 121 L145 116 Q151 105 154 87Z" fill="#343944" transform="rotate(7 194 130)" />
+        <path d="M165 72 Q176 52 198 51 Q188 55 185 61 Q176 61 165 72Z" fill="#535966" transform="rotate(7 194 130)" />
+      </g>
+      <g id="misia-eyes-open" data-pivot="229.88744,92.09101">
+        <ellipse cx="205" cy="89" rx="14" ry="16" fill="#191c25" transform="rotate(7 194 130)" />
+        <ellipse cx="205" cy="90" rx="13" ry="14" fill="#f2bb61" transform="rotate(7 194 130)" />
+        <ellipse cx="208" cy="89" rx="6.02" ry="12.0" fill="#191c25" transform="rotate(7 194 130)" />
+        <ellipse cx="206" cy="84" rx="2.9" ry="3.1" fill="#fff4d9" transform="rotate(7 194 130)" />
+        <ellipse cx="247" cy="85" rx="11" ry="14" fill="#191c25" transform="rotate(7 194 130)" />
+        <ellipse cx="247" cy="86" rx="10" ry="12" fill="#f2bb61" transform="rotate(7 194 130)" />
+        <ellipse cx="250" cy="85" rx="4.7299999999999995" ry="10.5" fill="#191c25" transform="rotate(7 194 130)" />
+        <ellipse cx="248" cy="80" rx="2.9" ry="3.1" fill="#fff4d9" transform="rotate(7 194 130)" />
+      </g>
+      <g id="misia-muzzle" data-pivot="230.81089414533378,117.39214244127768">
+        <path d="M201 114 Q203 103 218 103 Q227 101 233 105 Q245 97 254 104 Q263 115 249 122 Q242 126 234 122 Q222 132 210 125 Q203 122 201 114Z" fill="#535966" transform="rotate(7 194 130)" />
+        <path d="M201 114 Q203 103 218 103 Q227 101 233 105 Q245 97 254 104 Q263 115 249 122 Q242 126 234 122 Q222 132 210 125 Q203 122 201 114Z" fill="#fff4d9" transform="rotate(7 194 130)" fill-opacity=".15" />
+      </g>
+      <g id="misia-mouth" data-pivot="236.13923,115.02385">
+        <path d="M226 105 Q230 102 238 103 Q242 104 239 108 L235 112 Q231 113 226 108 Q224 106 226 105Z" fill="#191c25" transform="rotate(7 194 130)" />
+        <path d="M234 111 Q235 118 228 118 M234 114 Q239 119 244 114" fill="none" stroke="#191c25" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" transform="rotate(7 194 130)" />
+      </g>
+      <g id="misia-whiskers" data-pivot="230.81089414533378,117.39214244127768">
+        <path d="M193 111 Q177 107 164 108 M193 117 Q177 116 168 120 M254 107 L272 101 M255 113 L274 112" fill="none" stroke="#535966" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" transform="rotate(7 194 130)" />
+      </g>
+    </g>
+  </g>
+</svg>

@@ -8,6 +8,7 @@ voice-samples/
 node_modules/
 dist/
 dev-dist/
+.e2e-dist/
 
 # Generated audio lives in a separate private repository checked out here
 # (see why/sound-audio-private.md)
