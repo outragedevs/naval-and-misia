@@ -1,0 +1,8 @@
+[
+  { "name": "why", "files": "why/*.md" },
+  { "name": "sound-guide", "files": "docs/sound/sound-guide.md" },
+  { "name": "design-principles", "files": "docs/design-principles.md" },
+  { "name": "scenario", "files": "docs/scenario-preview-1.md" },
+  { "name": "cues", "files": "sound/cues-preview-1.json" },
+  { "name": "settings", "files": "sound/settings.json" }
+]

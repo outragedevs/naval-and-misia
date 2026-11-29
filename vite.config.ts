@@ -32,8 +32,16 @@ export default defineConfig({
     fs: {
       // Deny patterns are matched against absolute paths, so directory
       // patterns need a leading `**/`. `voice-samples/` holds untracked
-      // reference recordings that must never be served by the dev server.
-      deny: [...VITE_DEFAULT_FS_DENY, '**/voice-samples', '**/voice-samples/**'],
+      // reference recordings and `sound/audio/` the private generated audio
+      // (see why/sound-audio-private.md); neither may be served by the dev
+      // server.
+      deny: [
+        ...VITE_DEFAULT_FS_DENY,
+        '**/voice-samples',
+        '**/voice-samples/**',
+        '**/sound/audio',
+        '**/sound/audio/**',
+      ],
     },
   },
   build: {
@@ -42,7 +50,7 @@ export default defineConfig({
     chunkSizeWarningLimit: 1600,
   },
   test: {
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.ts', 'tools/**/*.test.mjs'],
     environment: 'node',
   },
 });
