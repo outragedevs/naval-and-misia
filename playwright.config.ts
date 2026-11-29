@@ -9,6 +9,8 @@ export type RendererMetadata = { renderer: 'webgl' | 'canvas' };
 
 export default defineConfig({
   testDir: 'e2e',
+  // Unit tests of the e2e helpers (*.test.ts) run under Vitest, not here.
+  testMatch: '**/*.spec.ts',
   fullyParallel: true,
   forbidOnly: isCI,
   retries: isCI ? 1 : 0,

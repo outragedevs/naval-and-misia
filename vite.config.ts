@@ -50,7 +50,7 @@ export default defineConfig({
     chunkSizeWarningLimit: 1600,
   },
   test: {
-    include: ['src/**/*.test.ts', 'tools/**/*.test.mjs'],
+    include: ['src/**/*.test.ts', 'e2e/**/*.test.ts', 'tools/**/*.test.mjs'],
     environment: 'node',
   },
 });

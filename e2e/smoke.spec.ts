@@ -424,16 +424,35 @@ for (const viewport of [viewports[0], viewports[2]]) {
     await expect.poll(resting, { timeout: 10_000 }).toBe(true);
 
     // Tap Naval: the happy pose. Polled, not sampled after a fixed wait, so a
-    // slow machine cannot miss it.
+    // slow machine cannot miss it. The pose takes 260 ms to swing in
+    // (`Timing.poseChange` in src/scenes/CatActor.ts) and is held for about
+    // 1.4 s, so the first sample waits for the swing: when one sample costs
+    // over 2 s (software GL on CI), a capture made during the swing leaves no
+    // second chance inside the held pose. The poll's budget only has to cover
+    // one slow sample (CI took 2993 ms of the former 3 s for its first); it
+    // cannot pass late, as nothing but a tap shows the happy pose.
     await tapArt(page, canvas, view, Probe.navalTorso);
-    await expect.poll(happy, { timeout: 3_000, intervals: [50] }).toBe(true);
+    await page.waitForTimeout(300);
+    await expect.poll(happy, { timeout: 6_000, intervals: [50] }).toBe(true);
 
     // Tap the floor at the right: Misia, the nearer cat, walks there.
     expect(await dark(Probe.misiaThere)).toBe(0);
     expect(await dark(Probe.misiaStart)).toBeGreaterThan(10);
     await tapArt(page, canvas, view, Probe.floorTap);
-    await expect.poll(() => dark(Probe.misiaThere), { timeout: 8_000 }).toBeGreaterThan(10);
-    await expect.poll(() => dark(Probe.misiaStart), { timeout: 2_000 }).toBe(0);
+    // Both boxes from one screenshot: one frame shows her there and nothing
+    // left at the start. As two polls, the second had its own 2 s budget,
+    // which a single sample on a slow software-GL runner already used up
+    // (CI: 2.2–3.1 s per sample) although she had long arrived. The budget
+    // is the two former ones together: the walk (about 2 s) plus a sample
+    // made during it and one after it.
+    const misiaMoved = async () => {
+      const [there = 0, start = 1] = await countInAreas(page, canvas, view, [
+        { area: Probe.misiaThere, matches: isDark },
+        { area: Probe.misiaStart, matches: isDark },
+      ]);
+      return there > 10 && start === 0;
+    };
+    await expect.poll(misiaMoved, { timeout: 10_000 }).toBe(true);
 
     // Naval's happy moment has ended: open eyes and the tail back at rest.
     await expect.poll(resting, { timeout: 10_000 }).toBe(true);
