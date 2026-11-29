@@ -208,6 +208,137 @@ test('starts offline after the first visit', async ({ page, context, baseURL }, 
   await context.setOffline(false);
 });
 
+/** The cues a tap on Naval plays (CAT_VOICE.naval in src/sound/cues.ts). */
+const NAVAL_VOICE = ['cat-naval-trill', 'cat-naval-meow'];
+
+/**
+ * The exported files of the cues a tap on Naval plays, read from the build's
+ * `audio/index.json`; null when the build has no sound export. A host that
+ * answers a missing index with its HTML fallback (status 200) has no export:
+ * only a JSON index with cues counts.
+ */
+async function navalVoiceFiles(page: Page): Promise<string[] | null> {
+  return page.evaluate(async (pool) => {
+    const response = await fetch('./audio/index.json');
+    if (!response.ok || !(response.headers.get('content-type') ?? '').includes('json')) {
+      return null;
+    }
+    let index: unknown;
+    try {
+      index = await response.json();
+    } catch {
+      return null;
+    }
+    const cues = typeof index === 'object' && index !== null && 'cues' in index ? index.cues : null;
+    if (typeof cues !== 'object' || cues === null) {
+      return null;
+    }
+    const byId = new Map<string, unknown>(Object.entries(cues));
+    const files: string[] = [];
+    for (const id of pool) {
+      const cue = byId.get(id);
+      const variants =
+        typeof cue === 'object' && cue !== null && 'variants' in cue && Array.isArray(cue.variants)
+          ? (cue.variants as unknown[])
+          : [];
+      for (const variant of variants) {
+        if (typeof variant === 'object' && variant !== null && 'file' in variant) {
+          files.push(String(variant.file));
+        }
+      }
+    }
+    return files;
+  }, NAVAL_VOICE);
+}
+
+test('plays the exported sound offline from the worker cache', async ({
+  page,
+  context,
+}, testInfo) => {
+  skipUnlessWebgl(testInfo.project.metadata);
+  // Records every buffer the page starts playing (its length in seconds), so
+  // the test sees what the game itself plays, not what the test fetched.
+  await page.addInitScript(() => {
+    const started: number[] = [];
+    Object.assign(window, { soundStarts: started });
+    // oxlint-disable-next-line typescript/unbound-method -- re-applied with the node as `this`
+    const start = AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      started.push(this.buffer?.duration ?? 0);
+      return start.apply(this, args);
+    };
+  });
+  await page.setViewportSize(VIEWPORT);
+  await page.goto('./');
+  await expectGameShown(page);
+  const files = await navalVoiceFiles(page);
+  // Only a build with the private audio (`npm run sound:export`) has sound,
+  // and a tap on Naval plays sound only if the export has his voice.
+  test.skip(files === null, 'this build has no exported sound');
+  test.skip(files?.length === 0, 'the sound export has no cue a tap on Naval plays');
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+  await expect
+    .poll(() => page.evaluate(() => navigator.serviceWorker.controller?.state ?? 'none'), SETTLE)
+    .toBe('activated');
+
+  await context.setOffline(true);
+  const audio: { url: string; fromWorker: boolean; status: number }[] = [];
+  page.on('response', (response) => {
+    if (new URL(response.url()).pathname.startsWith('/audio/')) {
+      audio.push({
+        url: response.url(),
+        fromWorker: response.fromServiceWorker(),
+        status: response.status(),
+      });
+    }
+  });
+  await page.reload();
+  await expectGameShown(page);
+
+  // How long Naval's voice files are, decoded from the worker's cache.
+  const voiceLengths = await page.evaluate(
+    (names) =>
+      Promise.all(
+        names.map(async (name) => {
+          const bytes = await (await fetch(`./audio/${name}`)).arrayBuffer();
+          return (await new OfflineAudioContext(1, 1, 48000).decodeAudioData(bytes)).duration;
+        }),
+      ),
+    files ?? [],
+  );
+
+  // The first tap starts audio, and a tap on Naval plays his voice.
+  const canvas = page.locator('#game canvas');
+  const box = await canvas.boundingBox();
+  if (!box) {
+    throw new Error('no canvas');
+  }
+  await page.mouse.click(box.x + NAVAL.at.x * box.width, box.y + NAVAL.at.y * box.height);
+  const playedVoice = (): Promise<boolean> =>
+    page.evaluate(
+      (lengths) =>
+        [Reflect.get(window, 'soundStarts')]
+          .flat()
+          .some(
+            (played) =>
+              typeof played === 'number' &&
+              lengths.some((length) => Math.abs(played - length) < 0.002),
+          ),
+      voiceLengths,
+    );
+  await expect.poll(playedVoice, SETTLE).toBe(true);
+  await context.setOffline(false);
+
+  // The game loaded its index and sound files offline, all from the worker.
+  expect(audio.some((entry) => entry.url.endsWith('/audio/index.json'))).toBe(true);
+  expect(
+    (files ?? []).some((name) => audio.some((entry) => entry.url.endsWith(`/audio/${name}`))),
+  ).toBe(true);
+  expect(audio.filter((entry) => !entry.fromWorker || entry.status !== 200)).toEqual([]);
+});
+
 /** Waits until a page's controlling worker is the one registered for `scope`. */
 async function expectControlledBy(page: Page, scope: string): Promise<void> {
   await expect

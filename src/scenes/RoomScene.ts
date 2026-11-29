@@ -40,6 +40,7 @@ import { buildAtlas } from './atlas';
 import { readPartMasks } from './masks';
 import { catAtlasKey, catViewOf, partTextureKey } from './CatView';
 import { SceneKey } from './keys';
+import { gameSound } from '../sound/sound';
 
 const LAYOUT_EVENT = `changedata-${LAYOUT_KEY}`;
 
@@ -253,6 +254,8 @@ export class RoomScene extends Phaser.Scene {
       for (const cat of this.cats) {
         cat.destroy();
       }
+      // A purr or yawn still waiting belongs to this room, not the next one.
+      gameSound.roomLeft();
     });
   }
 
@@ -392,13 +395,17 @@ export class RoomScene extends Phaser.Scene {
         } else {
           this.actor(action.cat).react();
         }
+        gameSound.catTapped(action.cat);
         break;
       case 'walk':
         this.walk(this.actor(action.cat), action.target);
         break;
       case 'wait': {
-        // Heard: the waiting cat turns towards the tapped point at once.
+        // Heard: the waiting cat turns towards the tapped point at once and
+        // answers with its voice, as a tapped cat does; its footsteps start
+        // only when its walk does.
         const cat = this.actor(action.cat);
+        gameSound.catTapped(action.cat);
         this.waiting[action.cat] = action.point;
         if (action.point.x !== cat.getPosition().x) {
           cat.face(action.point.x < cat.getPosition().x ? -1 : 1);
@@ -515,6 +522,7 @@ export class RoomScene extends Phaser.Scene {
         }
         walker.headbump(towards);
         other.headbump(towards === 1 ? -1 : 1);
+        gameSound.catsHeadbump(walker.name, other.name);
         return true;
       },
       towards,

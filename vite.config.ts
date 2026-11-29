@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative, resolve } from 'node:path';
 import type { Plugin, ResolvedConfig } from 'vite';
 import { defineConfig } from 'vitest/config';
 import { buildManifest, type ManifestIcons } from './src/pwa/manifest.ts';
@@ -12,6 +12,14 @@ import {
   type BuiltFile,
   type PrecacheManifest,
 } from './src/pwa/precache.ts';
+import {
+  AUDIO_INDEX,
+  distAudioProblems,
+  symlinkProblem,
+  unfinishedExportProblem,
+} from './src/sound/export-guard.ts';
+import { parseSoundIndex } from './src/sound/catalog.ts';
+import { USED_CUES } from './src/sound/cues.ts';
 
 /**
  * Public base path of the app. Defaults to `/`; set `BASE_PATH` when the game
@@ -185,9 +193,133 @@ function pwaPlugin(): Plugin {
   };
 }
 
+/**
+ * The version in an exported audio file's name, as `exportedName` in
+ * `tools/sound/export.mjs` computes it.
+ */
+export function audioFileVersion(recipe: string, loop: boolean, source: string): string {
+  return createHash('sha256')
+    .update(`${recipe}\n${loop ? 'loop' : 'once'}\n${source}`)
+    .digest('hex')
+    .slice(0, 12);
+}
+
+/**
+ * The game's exported sound (see docs/sound/sound-guide.md), as two plugins
+ * that share what they found:
+ *
+ * - The flag `import.meta.env.SOUND_EXPORTED` (dev server and build): whether
+ *   `audio/index.json` exists in the public folder this build copies. Without
+ *   it the game does not even ask for the sound index, so a build without the
+ *   private audio makes no failing request. Read when Vite starts: restart the
+ *   dev server after the first export.
+ * - The guard (build only, `src/sound/export-guard.ts`). At the start it stops
+ *   a build while the public `audio/` folder is or holds a symbolic link, or
+ *   holds the export's lock or a working folder. Once the build is written
+ *   (after the service worker's precache list, see `pwaPlugin`) it checks the
+ *   result: the written `audio/` folder must hold exactly `index.json` and the
+ *   files it names with their recorded hashes, and must match the flag the
+ *   bundle was built with, whatever happened in between.
+ */
+function soundPlugins(): Plugin[] {
+  let exported = false;
+  let publicAudio: string | null = null;
+  let root = process.cwd();
+  const flag: Plugin = {
+    name: 'sound-exported-flag',
+    config(userConfig) {
+      const base = resolve(userConfig.root ?? process.cwd());
+      const publicDir = userConfig.publicDir ?? 'public';
+      publicAudio = publicDir === false ? null : resolve(base, publicDir, 'audio');
+      exported = publicAudio !== null && existsSync(join(publicAudio, AUDIO_INDEX));
+      return { define: { 'import.meta.env.SOUND_EXPORTED': JSON.stringify(exported) } };
+    },
+  };
+  const guard: Plugin = {
+    name: 'unfinished-sound-export-guard',
+    apply: 'build',
+    configResolved(config) {
+      root = config.root;
+    },
+    buildStart() {
+      if (publicAudio === null) {
+        return;
+      }
+      const folder = relative(process.cwd(), publicAudio) || publicAudio;
+      let isLink: boolean;
+      try {
+        isLink = lstatSync(publicAudio).isSymbolicLink();
+      } catch {
+        return; // No exported audio: nothing to check.
+      }
+      const entries = isLink
+        ? []
+        : readdirSync(publicAudio, { withFileTypes: true }).map((entry) => ({
+            name: entry.name,
+            symlink: entry.isSymbolicLink(),
+          }));
+      const problem =
+        symlinkProblem(folder, isLink, entries) ??
+        unfinishedExportProblem(
+          folder,
+          entries.map((entry) => entry.name),
+        );
+      if (problem) {
+        this.error(problem);
+      }
+    },
+    // After every file is written, in the folder this bundle was written to
+    // (as `pwaPlugin` finds it), and after the precache list was injected.
+    writeBundle: {
+      order: 'post',
+      sequential: true,
+      handler(options) {
+        const outDir = options.dir
+          ? resolve(root, options.dir)
+          : options.file
+            ? dirname(resolve(root, options.file))
+            : null;
+        if (outDir === null) {
+          return;
+        }
+        const builtAudio = join(outDir, 'audio');
+        const present = existsSync(builtAudio);
+        const indexFile = join(builtAudio, AUDIO_INDEX);
+        const problems = distAudioProblems({
+          entries: present
+            ? readdirSync(builtAudio, { withFileTypes: true }).map((entry) => ({
+                name: entry.name,
+                file: entry.isFile(),
+              }))
+            : null,
+          indexText: present && existsSync(indexFile) ? readFileSync(indexFile, 'utf8') : null,
+          version: audioFileVersion,
+          hashOf: (name) => sha256(readFileSync(join(builtAudio, name))),
+          // The game's own reader and cue list: one schema, no copy.
+          readIndex: (raw) => parseSoundIndex(raw, ''),
+          usedCues: USED_CUES,
+          // The flag the bundle was built with (see `flag` above).
+          soundExported: exported,
+        });
+        if (problems.length > 0) {
+          this.error(
+            `${relative(process.cwd(), builtAudio)} does not match the game's sound:\n  ${problems.join('\n  ')}\n` +
+              'A sound export ran during the build or was interrupted. Let it finish (after an ' +
+              'interruption run `npm run sound:export` again, as docs/sound/sound-guide.md ' +
+              'describes) and build again.',
+          );
+        }
+      },
+    },
+  };
+  return [flag, guard];
+}
+
 export default defineConfig({
   base: basePath(),
-  plugins: [pwaPlugin()],
+  // The sound guard comes after the PWA plugin: both check the written build
+  // in `writeBundle`, the guard once the precache list is in `sw.js`.
+  plugins: [pwaPlugin(), ...soundPlugins()],
   server: {
     fs: {
       // Deny patterns are matched against absolute paths, so directory

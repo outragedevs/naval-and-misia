@@ -1,0 +1,124 @@
+import { describe, expect, it } from 'vitest';
+import {
+  chainedStart,
+  lateAllowance,
+  LATE_LIMIT,
+  ongoing,
+  startLimit,
+  shortenedFade,
+  startPlan,
+  waitsWhilePaused,
+} from './late';
+import { Timing } from './events';
+import { PENDING_ONE_SHOT_MAX_AGE_MS } from './pending';
+
+const maxAge = PENDING_ONE_SHOT_MAX_AGE_MS / 1000;
+const oneShot = { repeat: false, loop: false, hold: false } as const;
+const purr = { repeat: false, loop: true, hold: true } as const;
+const steps = { repeat: true, loop: false, hold: false } as const;
+const ambience = { repeat: false, loop: true, hold: false } as const;
+
+describe('start plan', () => {
+  it('starts a sound on its original moment, or now if that has just passed', () => {
+    expect(startPlan({ due: 0.8, now: 0.3, limit: LATE_LIMIT })).toEqual({
+      action: 'start',
+      delay: 0.5,
+    });
+    expect(startPlan({ due: 0.8, now: 1.3, limit: LATE_LIMIT })).toEqual({
+      action: 'start',
+      delay: 0,
+    });
+    expect(startPlan({ due: 0.8, now: 1.31, limit: LATE_LIMIT })).toEqual({ action: 'drop' });
+  });
+
+  it('starts a yawn whose file decoded while the tab was hidden on time, not 0.7 s late', () => {
+    // The cat sits at 0 s; the yawn is due at 0.7 s. Its file finishes
+    // decoding while the tab is hidden, and the tab returns at 1 s: it starts
+    // now (0.3 s late), not 0.7 s after the stopped audio clock's old start
+    // time (1.7 s), and it would be dropped after 1.2 s.
+    expect(startPlan({ due: 0.7, now: 1, limit: LATE_LIMIT })).toEqual({
+      action: 'start',
+      delay: 0,
+    });
+    expect(startPlan({ due: 0.7, now: 1.21, limit: LATE_LIMIT })).toEqual({ action: 'drop' });
+  });
+
+  it('re-plans a purr scheduled 0.8 s ahead after the tab was hidden for 0.7 s', () => {
+    const plan = startPlan({ due: 0.8, now: 0.7, limit: LATE_LIMIT });
+    expect(plan.action).toBe('start');
+    expect(plan.action === 'start' && plan.delay).toBeCloseTo(0.1, 9);
+  });
+
+  it('never drops footsteps or an endless loop', () => {
+    const limit = startLimit({ ...steps, queued: false, delay: 0 });
+    expect(limit).toBe(Infinity);
+    expect(startLimit({ ...ambience, queued: true, delay: 0 })).toBe(Infinity);
+    expect(startPlan({ due: 0, now: 600, limit })).toEqual({ action: 'start', delay: 0 });
+  });
+});
+
+describe('start limit', () => {
+  it('gives a one-shot and a held loop the late limit', () => {
+    expect(startLimit({ ...oneShot, queued: false, delay: 0 })).toBe(LATE_LIMIT);
+    expect(startLimit({ ...purr, queued: false, delay: 0.8 })).toBe(LATE_LIMIT);
+  });
+
+  it('gives a queued tap a second after the tap, a queued delayed sound the late limit', () => {
+    expect(startLimit({ ...oneShot, queued: true, delay: 0 })).toBe(maxAge);
+    expect(startLimit({ ...oneShot, queued: true, delay: 0.7 })).toBe(LATE_LIMIT);
+    expect(startLimit({ ...purr, queued: true, delay: 0.8 })).toBe(LATE_LIMIT);
+    expect(lateAllowance(0.3)).toBeCloseTo(0.7, 9);
+  });
+});
+
+describe('paused audio', () => {
+  it('holds a one-shot or a held loop back while audio is paused', () => {
+    expect(waitsWhilePaused(oneShot, true)).toBe(true);
+    expect(waitsWhilePaused(purr, true)).toBe(true);
+    expect(waitsWhilePaused(oneShot, false)).toBe(false);
+  });
+
+  it('schedules footsteps and endless loops while paused; they pause with everything else', () => {
+    expect(waitsWhilePaused(steps, true)).toBe(false);
+    expect(waitsWhilePaused(ambience, true)).toBe(false);
+    expect(ongoing(steps) && ongoing(ambience) && !ongoing(purr) && !ongoing(oneShot)).toBe(true);
+  });
+});
+
+describe('footsteps chain', () => {
+  it('schedules the next file right where the current one ends, ahead of time', () => {
+    // A file started at 10 s that lasts 1.2 s: its successor is scheduled now
+    // for 11.2 s, not when the first one's ended event arrives.
+    expect(chainedStart(10, 11.2)).toEqual({ at: 11.2, ahead: true });
+  });
+
+  it('starts at once when the previous file has already ended', () => {
+    // The successor's file arrived late: no gap is left open, it starts now.
+    expect(chainedStart(12, 11.2)).toEqual({ at: 12, ahead: false });
+    expect(chainedStart(11.2, 11.2)).toEqual({ at: 11.2, ahead: false });
+  });
+});
+
+describe('a fade shortened by a later stop', () => {
+  it('ends a fading voice sooner when a later stop asks for less time', () => {
+    expect(shortenedFade({ end: 2, now: 0.2, fadeOut: 0.4 })).toBeCloseTo(0.6, 9);
+  });
+
+  it('never makes a fade longer', () => {
+    expect(shortenedFade({ end: 0.5, now: 0.2, fadeOut: 2 })).toBeNull();
+    expect(shortenedFade({ end: 0.6, now: 0.2, fadeOut: 0.4 })).toBeNull();
+  });
+
+  it('ends a replaced purr within half a second once a cat walks away', () => {
+    // The purr is replaced at 0 s and starts its own long fade-out; at 0.2 s a
+    // cat walks off, which stops the purr channel with its short fade.
+    const end = Timing.purrFadeOut;
+    const walkAway = 0.2;
+    const sooner = shortenedFade({ end, now: walkAway, fadeOut: Timing.purrPart });
+    expect(sooner).not.toBeNull();
+    expect((sooner ?? end) - walkAway).toBeLessThanOrEqual(0.5);
+    // And a room restart (its own short fade) likewise.
+    const leave = shortenedFade({ end, now: walkAway, fadeOut: Timing.leave });
+    expect((leave ?? end) - walkAway).toBeLessThanOrEqual(0.5);
+  });
+});

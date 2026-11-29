@@ -11,6 +11,7 @@ import {
   type Rig,
 } from '../game/rig';
 import { CatView } from './CatView';
+import { gameSound } from '../sound/sound';
 
 /** `fidgeting`: a small idle motion, which any action may interrupt. */
 type Activity = 'idle' | 'fidgeting' | 'walking' | 'reacting';
@@ -55,6 +56,8 @@ export class CatActor {
   private blinking = false;
   /** Happy face over the gait while a tapped cat keeps walking. */
   private cheering = false;
+  /** True while a walk's `onArrive` runs: a walk started then is its next leg. */
+  private legEnding = false;
   private cheerTimer: Phaser.Time.TimerEvent | undefined;
 
   constructor(
@@ -149,8 +152,11 @@ export class CatActor {
     this.view.show(this.shownPose());
   }
 
-  /** Stops whatever the cat is doing, keeping its current pose. */
-  private interrupt(): void {
+  /**
+   * Stops whatever the cat is doing, keeping its current pose. `sound`: also
+   * stop its footsteps; a walk that goes on (`walkTo`) keeps them running.
+   */
+  private interrupt(sound = true): void {
     for (const tween of [this.poseTween, this.moveTween, this.gaitTween, this.squashTween]) {
       tween?.stop();
     }
@@ -159,6 +165,9 @@ export class CatActor {
     this.actionTimer?.remove();
     this.actionTimer = undefined;
     this.view.setSquash(1, 1);
+    if (sound) {
+      gameSound.catStopped(this.name);
+    }
   }
 
   /** Eases from the current pose into `target`. */
@@ -225,8 +234,12 @@ export class CatActor {
    * back towards a head bump); by default it faces where it walks.
    */
   walkTo(target: Point, onArrive?: () => boolean, facing?: 1 | -1): void {
-    this.interrupt();
+    // The next leg of a walk (started while the last one ends) or a new
+    // target for a walking cat: the cat walks on, and so do its footsteps.
+    const continuing = this.legEnding || this.activity === 'walking';
+    this.interrupt(false);
     this.activity = 'walking';
+    gameSound.catWalking(this.name, continuing);
     this.target = target;
     const start = this.position;
     if (facing !== undefined) {
@@ -272,10 +285,18 @@ export class CatActor {
         this.poseTween?.stop();
         this.poseTween = undefined;
         this.activity = 'reacting';
-        if (onArrive?.()) {
+        this.legEnding = true;
+        let goesOn = false;
+        try {
+          goesOn = onArrive?.() ?? false;
+        } finally {
+          this.legEnding = false;
+        }
+        if (goesOn) {
           return;
         }
         this.rest = Math.random() < 0.5 ? 'sit' : 'stand';
+        gameSound.catArrived(this.name, this.rest);
         this.settle();
       },
     });
