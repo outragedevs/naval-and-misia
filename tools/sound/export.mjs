@@ -872,6 +872,11 @@ export const GAME_CUES = Object.freeze([
   'obj-yarn',
   'obj-cup-fall',
   'obj-box-tail',
+  'obj-door',
+  'hum-steps',
+  'hum-helenka-enter',
+  'hum-helenka-puzzled',
+  'hum-helenka-tender',
 ]);
 
 /**

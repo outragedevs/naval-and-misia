@@ -46,12 +46,16 @@ describe('room placement', () => {
     expect(names.filter((name) => name === 'treat')).toHaveLength(6);
     expect(names).not.toContain('cup-fallen');
     expect(names).not.toContain('window-sash-closed');
-    // The basket uses its sunny position.
-    expect(props.find((prop) => prop.name === 'basket')).toMatchObject({ x: 1467, y: 598 });
+    // Until the glasses play, the basket blocks the gap under the dresser
+    // (its default position, not the sunny one) and only the glasses' temple
+    // arm shows.
+    expect(props.find((prop) => prop.name === 'basket')).toMatchObject({ x: 1355, y: 595 });
+    expect(names).toContain('glasses-peek');
+    expect(names).not.toContain('glasses');
     expect(props.filter((prop) => prop.front).map((prop) => prop.name)).toEqual([
       'box-front',
       'dresser-front',
-      'glasses',
+      'glasses-peek',
       'basket',
     ]);
   });

@@ -4,7 +4,7 @@
  * `engine.ts` carries the actions out. Times are in seconds.
  */
 import { CAT_NAMES, type CatName } from '../game/art';
-import { CAT_VOICE, Cue, USED_CUES } from './cues';
+import { CAT_VOICE, Cue, HELENKA_HUM, USED_CUES } from './cues';
 
 /** The pose a cat settles into after a walk. */
 export type RestPose = 'sit' | 'stand';
@@ -29,6 +29,13 @@ export type SoundEvent =
    * box; until there is art for the tail, the box itself wobbles to it.
    */
   | { readonly type: 'box-tap' }
+  /** The room door opens: Mrs Helenka is coming. */
+  | { readonly type: 'door' }
+  /** Mrs Helenka sets off walking; her steps run until she stops. */
+  | { readonly type: 'helenka-walk-start' }
+  | { readonly type: 'helenka-walk-stop' }
+  /** Mrs Helenka hums: greeting as she comes in, puzzled while searching, tender when tapped. */
+  | { readonly type: 'helenka-hum'; readonly mood: keyof typeof HELENKA_HUM }
   /** The room scene shuts down (a restart): its cats' reactions end with it. */
   | { readonly type: 'room-leave' };
 
@@ -66,7 +73,7 @@ export interface StopAction {
 
 export type SoundAction = PlayAction | StopAction;
 
-export { CAT_VOICE, Cue, USED_CUES };
+export { CAT_VOICE, Cue, HELENKA_HUM, USED_CUES };
 
 /** Chance that a cat sitting down after a walk yawns. */
 export const YAWN_CHANCE = 0.15;
@@ -107,6 +114,9 @@ export const Channel = {
   yarn: 'yarn',
   cup: 'cup',
   box: 'box',
+  door: 'door',
+  helenkaSteps: 'helenka:steps',
+  helenkaVoice: 'helenka:voice',
 } as const;
 
 function play(
@@ -215,6 +225,22 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
       return [play(Channel.cup, [Cue.cupFall])];
     case 'box-tap':
       return [play(Channel.box, [Cue.boxTail])];
+    case 'door':
+      return [play(Channel.door, [Cue.door])];
+    case 'helenka-walk-start':
+      // One run of steps for the whole walk, like the cats' footsteps.
+      return [
+        play(Channel.helenkaSteps, [Cue.helenkaSteps], {
+          fadeIn: Timing.edge,
+          fadeOut: Timing.stepsFadeOut,
+          repeat: true,
+        }),
+      ];
+    case 'helenka-walk-stop':
+      return [stop(Channel.helenkaSteps, Timing.stepsFadeOut)];
+    case 'helenka-hum':
+      // A new hum cuts the last one short: she mumbles one thing at a time.
+      return [play(Channel.helenkaVoice, [HELENKA_HUM[event.mood]], { fadeOut: Timing.voiceCut })];
     case 'room-leave':
       // Every reaction channel: what waits or is scheduled is dropped, what
       // plays fades. The ambience belongs to the room, which comes back, and
@@ -225,6 +251,9 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
         stop(Channel.yarn, Timing.leave),
         stop(Channel.cup, Timing.leave),
         stop(Channel.box, Timing.leave),
+        stop(Channel.door, Timing.leave),
+        stop(Channel.helenkaSteps, Timing.leave),
+        stop(Channel.helenkaVoice, Timing.leave),
         ...CAT_NAMES.flatMap((cat) => [
           stop(Channel.voice(cat), Timing.leave),
           stop(Channel.yawn(cat), Timing.leave),

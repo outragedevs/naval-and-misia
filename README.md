@@ -39,6 +39,13 @@ Scene 1 of the scenario, free cat play, is playable:
   there. The sill holds one cat.
 - The cardboard box wobbles with the sound of a tail swishing inside. The
   tail itself still needs art (see the scenario).
+- After three different games with the room (the yarn, the cup, the box, a
+  jump onto the sill, a head bump), or after about a minute of play at the
+  latest (while the page is hidden the whole room waits),
+  the door is heard and Mrs Helenka walks in. She stops in front of the
+  dresser and starts looking for her glasses: she touches her nose, pats the
+  dresser and mumbles, puzzled, then stands a while. A tap on her gets a
+  tender hum and a nod. The cats and the room go on answering taps.
 
 Where the finger lands on painted art, whatever is drawn in front answers, a
 cat or a prop; transparent parts of a drawing never count. Only off all art do
@@ -51,6 +58,12 @@ Landscape on small phones (about 19.5:9) and low-end Android tablets (about
 16:10). The design safe area is 1280×800 and is always fully visible; wider or
 taller screens show more of the scene instead of black bars. Canvas resolution
 is capped to keep weak GPUs smooth.
+
+The oldest browsers supported are Safari 15 (iPadOS and iOS 15) and Chrome
+94, both from autumn 2021. The build lowers newer syntax for them
+(`build.target` in `vite.config.ts`), and `src/browser-support.test.ts` keeps
+library calls they lack (such as `toSorted` or `Array.at`) out of the game's
+code.
 
 ## Installable app and offline play
 
@@ -99,7 +112,12 @@ src/
     config.ts        Phaser game configuration
     layout.ts        pure layout math (world size, safe area, render scale)
     responsive.ts    keeps canvas and layout in sync with the viewport
-  scenes/            Phaser scenes (Boot, Room)
+    play.ts          pure tap and walk rules of free play
+    props.ts         pure rules of the props that answer taps
+    helenka.ts       pure rules for Mrs Helenka: her row, entrance and spot
+    story.ts         the story as ordered beats (free play, Helenka enters, ...)
+  scenes/            Phaser scenes (Boot, Room), the actors (cats, Helenka),
+                     RigView (any rigged character) and the props' animations
   content/           scenario data, kept separate from engine code
 e2e/                 Playwright smoke tests
 docs/                design principles and scenario descriptions

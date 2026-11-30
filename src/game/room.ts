@@ -148,7 +148,10 @@ export const LIGHT_NAME = 'sunny';
 
 /**
  * Props of compose.py's "sunny" composition, in its insertion order (which
- * breaks ties between equal z).
+ * breaks ties between equal z), with one change until the glasses play
+ * exists (scene 2): the glasses are still hidden under the dresser, so only
+ * their temple arm shows (`glasses-peek`, as in compose.py's "morning"), and
+ * the basket still blocks the gap (see {@link BLOCKING_PROPS}).
  */
 export const SUNNY_PROPS = [
   'rug',
@@ -167,7 +170,7 @@ export const SUNNY_PROPS = [
   'curtain-left-open',
   'curtain-right-open',
   'window-sash-ajar',
-  'glasses',
+  'glasses-peek',
   'sun-patch',
   'bowl',
 ] as const;
@@ -181,6 +184,23 @@ const TREAT_OFFSETS: readonly (readonly [number, number])[] = [
   [15, 2],
   [36, 2],
 ];
+
+/**
+ * Props that stay at their default layout position, not their sunny one,
+ * until the glasses play moves them: the heavy basket stands in front of the
+ * gap under the dresser and hides part of the temple arm (scenario, scene 2:
+ * Naval pushes it aside). compose.py places it there for "morning".
+ */
+export const BLOCKING_PROPS: readonly string[] = ['basket'];
+
+/** Where the room puts a prop's drawing (top-left corner, art coordinates). */
+export function propPosition(layout: RoomLayout, name: string): readonly [number, number] {
+  const prop = placement(layout, name);
+  if (BLOCKING_PROPS.includes(name)) {
+    return [prop.x, prop.y];
+  }
+  return prop.positions?.[ROOM_STATE] ?? [prop.x, prop.y];
+}
 
 /** One prop image placed in art coordinates. */
 export interface PlacedProp {
@@ -208,7 +228,7 @@ export function sunnyProps(layout: RoomLayout): PlacedProp[] {
   const entries: Omit<PlacedProp, 'order'>[] = [];
   for (const name of SUNNY_PROPS) {
     const prop = placement(layout, name);
-    const [x, y] = prop.positions?.[ROOM_STATE] ?? [prop.x, prop.y];
+    const [x, y] = propPosition(layout, name);
     entries.push({ name, x, y, z: prop.z, front: prop.relative_to_cats === 'front' });
   }
   const treat = placement(layout, 'treat');

@@ -337,7 +337,11 @@ export default defineConfig({
     },
   },
   build: {
-    target: 'es2022',
+    // The oldest browsers the game supports: Safari 15 (iPadOS 15, autumn
+    // 2021) and Chrome of the same age. esbuild lowers newer syntax for them;
+    // newer library calls (such as `toSorted`) are kept out of src/ by
+    // src/browser-support.test.ts.
+    target: ['safari15', 'chrome94'],
     // Phaser alone is larger than Vite's default 500 kB warning threshold.
     chunkSizeWarningLimit: 1600,
   },

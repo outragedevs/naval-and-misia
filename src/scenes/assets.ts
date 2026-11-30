@@ -3,7 +3,7 @@
  * build emits them with hashed names under the configured base path.
  * `no-inline` keeps every file a real asset instead of a data URI.
  */
-import type { CatName } from '../game/art';
+import { EXPORT_DIR, type CharacterName } from '../game/art';
 
 const roomSvgs = import.meta.glob<string>(
   [
@@ -14,11 +14,10 @@ const roomSvgs = import.meta.glob<string>(
   { eager: true, query: '?no-inline', import: 'default' },
 );
 
-const catParts = import.meta.glob<string>('../../art/cats/export/*/parts/*.png', {
-  eager: true,
-  query: '?no-inline',
-  import: 'default',
-});
+const characterParts = import.meta.glob<string>(
+  ['../../art/cats/export/*/parts/*.png', '../../art/helenka/export/*/parts/*.png'],
+  { eager: true, query: '?no-inline', import: 'default' },
+);
 
 function lookup(table: Record<string, string>, path: string): string {
   const url = table[path];
@@ -33,7 +32,7 @@ export function roomUrl(path: string): string {
   return lookup(roomSvgs, `../../art/room/${path}`);
 }
 
-/** URL of a cat part texture, given the `image` path from rig.json. */
-export function catPartUrl(cat: CatName, image: string): string {
-  return lookup(catParts, `../../art/cats/export/${cat}/${image}`);
+/** URL of a character's part texture, given the `image` path from its rig.json. */
+export function partUrl(character: CharacterName, image: string): string {
+  return lookup(characterParts, `../../art/${EXPORT_DIR[character]}/${image}`);
 }

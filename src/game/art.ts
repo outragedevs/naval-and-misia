@@ -1,9 +1,11 @@
 /**
  * Typed access to the art data the game consumes: the room layout and the
- * exported cat rigs and poses. The JSON files are read as they are; nothing
- * here changes the art.
+ * exported rigs and poses of the characters (the cats and Mrs Helenka). The
+ * JSON files are read as they are; nothing here changes the art.
  */
 import roomLayoutJson from '../../art/room/layout.json';
+import helenkaPosesJson from '../../art/helenka/export/helenka/poses.json';
+import helenkaRigJson from '../../art/helenka/export/helenka/rig.json';
 import misiaPosesJson from '../../art/cats/export/misia/poses.json';
 import misiaRigJson from '../../art/cats/export/misia/rig.json';
 import navalPosesJson from '../../art/cats/export/naval/poses.json';
@@ -13,6 +15,19 @@ import type { Poses, Rig, Vec2 } from './rig';
 /** Names of the two cats, in the order compose.py places them. */
 export const CAT_NAMES = ['naval', 'misia'] as const;
 export type CatName = (typeof CAT_NAMES)[number];
+
+/** Every rigged character: the two cats and Mrs Helenka. */
+export type CharacterName = CatName | 'helenka';
+
+/**
+ * Where each character's export lives under `art/`: `<dir>/rig.json`,
+ * `<dir>/poses.json` and `<dir>/parts/*.png`.
+ */
+export const EXPORT_DIR: Readonly<Record<CharacterName, string>> = {
+  naval: 'cats/export/naval',
+  misia: 'cats/export/misia',
+  helenka: 'helenka/export/helenka',
+};
 
 /** Bounds and edge paint of a full-scene layer (background or light). */
 export interface LayerBounds {
@@ -192,3 +207,12 @@ export const POSES: Readonly<Record<CatName, Poses>> = {
   naval: checked(navalPosesJson, isPoses, 'naval/poses.json'),
   misia: checked(misiaPosesJson, isPoses, 'misia/poses.json'),
 };
+
+/** Mrs Helenka's exported rig and poses (art/helenka/REPORT.md). */
+export const HELENKA_RIG: Rig = checked(helenkaRigJson, isRig, 'helenka/rig.json');
+export const HELENKA_POSES: Poses = checked(helenkaPosesJson, isPoses, 'helenka/poses.json');
+
+/** The rig of any character. */
+export function rigOf(name: CharacterName): Rig {
+  return name === 'helenka' ? HELENKA_RIG : RIGS[name];
+}

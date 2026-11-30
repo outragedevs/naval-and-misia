@@ -105,6 +105,11 @@ describe('actionsFor', () => {
       { type: 'yarn-roll' },
       { type: 'cup-fall' },
       { type: 'box-tap' },
+      { type: 'door' },
+      { type: 'helenka-walk-start' },
+      { type: 'helenka-hum', mood: 'enter' },
+      { type: 'helenka-hum', mood: 'puzzled' },
+      { type: 'helenka-hum', mood: 'tender' },
     ];
     const named = new Set(
       events.flatMap((event) => plays(actionsFor(event, always)).flatMap((p) => p.pool)),
@@ -167,6 +172,27 @@ describe('actionsFor', () => {
     }
   });
 
+  it("plays Mrs Helenka's door, steps and hums, one run of steps per walk", () => {
+    expect(plays(actionsFor({ type: 'door' }, always))).toMatchObject([
+      { channel: 'door', pool: ['obj-door'], repeat: false, delay: 0 },
+    ]);
+    expect(plays(actionsFor({ type: 'helenka-walk-start' }, always))).toMatchObject([
+      { channel: 'helenka:steps', pool: ['hum-steps'], repeat: true, hold: null },
+    ]);
+    expect(stops(actionsFor({ type: 'helenka-walk-stop' }, always))).toEqual(['helenka:steps']);
+    for (const [mood, cue] of [
+      ['enter', 'hum-helenka-enter'],
+      ['puzzled', 'hum-helenka-puzzled'],
+      ['tender', 'hum-helenka-tender'],
+    ] as const) {
+      expect(plays(actionsFor({ type: 'helenka-hum', mood }, always))).toMatchObject([
+        { channel: 'helenka:voice', pool: [cue], restart: true, repeat: false },
+      ]);
+    }
+    // No narrator yet.
+    expect(USED_CUES.filter((id) => id.startsWith('n-'))).toEqual([]);
+  });
+
   it('ends the purr when either cat walks off after a head bump', () => {
     for (const cat of ['naval', 'misia'] as const) {
       const walk = actionsFor({ type: 'walk-start', cat }, never);
@@ -197,6 +223,9 @@ describe('actionsFor', () => {
         'yarn',
         'cup',
         'box',
+        'door',
+        'helenka:steps',
+        'helenka:voice',
         'jump:misia',
         'jump:naval',
         'steps:misia',

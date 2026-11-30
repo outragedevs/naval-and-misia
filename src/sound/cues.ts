@@ -17,6 +17,15 @@ export const Cue = {
   yarn: 'obj-yarn',
   cupFall: 'obj-cup-fall',
   boxTail: 'obj-box-tail',
+  door: 'obj-door',
+  helenkaSteps: 'hum-steps',
+} as const;
+
+/** Mrs Helenka's hums by mood: no words, only mumbles. */
+export const HELENKA_HUM = {
+  enter: 'hum-helenka-enter',
+  puzzled: 'hum-helenka-puzzled',
+  tender: 'hum-helenka-tender',
 } as const;
 
 /** Each cat's voice when tapped: its trills and meows. */
@@ -39,4 +48,9 @@ export const USED_CUES: readonly string[] = [
   Cue.yarn,
   Cue.cupFall,
   Cue.boxTail,
+  Cue.door,
+  Cue.helenkaSteps,
+  HELENKA_HUM.enter,
+  HELENKA_HUM.puzzled,
+  HELENKA_HUM.tender,
 ];

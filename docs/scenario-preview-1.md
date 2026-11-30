@@ -35,7 +35,57 @@ minute at the latest.
 work as described. The cup stays on the floor until the room starts again.
 The box answers with a wobble and the tail sound, because there is no art yet
 for a tail sticking out of it: the cats' own tails would show a third Naval or
-Misia while both stand in the room. Mrs Helenka's entrance is not built yet.
+Misia while both stand in the room.
+
+Mrs Helenka enters after three interactions (the yarn, the cup, the box, a
+jump onto the sill or a head bump; a burst of taps on one thing counts once)
+or after a minute of game time, whichever comes first (`src/game/story.ts`).
+Game time counts only while the page is shown: while it is hidden (a
+background tab, a locked screen) nothing in the room advances, neither the
+cats, the props, Mrs Helenka nor the story, and everything goes on from the
+same point when the page is shown again (`src/scenes/freeze.ts`). Each frame
+adds at most 100 ms to the story, so a stall adds next to nothing
+(`src/game/clock.ts`). Taps on one thing with less than two seconds between
+them form one run (runs are made of tap times, not of when a play ended), and
+a run counts once if anything in it really happened;
+every tap keeps the run of the thing the finger hit going, whatever the tap
+then does, but only a real interaction counts, once it is over (the yarn has
+stopped rolling, the cup has landed and stopped rolling, the box has stopped
+wobbling, a cat has landed on the sill, both cats have settled after a head
+bump), for the run its tap began, however long it took; a play whose tap is
+more than two seconds from every other tap on that thing always counts once.
+The count depends only on the tap times and which plays are over, never on
+the order the game learns of them; a tap learned late may join two runs into
+one. A floor tap whose walk (to the spot the walk really goes to) ends in a
+head bump counts as a tap on the head bump once that walk starts (a tap that
+finds no way records nothing); if the walk ends without the bump (the child
+sends the cat elsewhere, the other cat walks away), that tap is taken back
+again (`src/game/bump-walks.ts`). A play replaced by a newer one on the
+same thing (the rolling cup tapped again, a second tap on the sill on the
+way up, a head bump cut short) is not over either: both are reported when
+the thing has come to rest, each for its own tap's run
+(`src/game/completions.ts`). So when the cup is the third play, the door is
+heard only after the cup lies still, however often it was tapped. A tap on a cat
+sitting on the sill belongs to the sill: for the child it is the same place
+(`tappedThing` in `src/game/story.ts`).
+The door is heard, she walks in from the right edge of the screen on the row
+between the furniture and the cats, so the cats stay in front of her, and
+are drawn and tapped in front of her in the air and on the windowsill too
+(`catBodyDepth` in `src/game/play.ts`), and
+stops at the dresser's left end, inside the safe area, left of the red
+temple arm under the dresser, which stays in full view in every pose she
+takes there. There she opens scene 2 as quiet acting until the glasses play
+exists: she touches her nose, pats the dresser right beside the geranium
+where her glasses usually lie, mumbles
+puzzled, and stands still for a while before the next round. When the
+device asks for reduced motion she searches once and then stands still, as
+the cats leave out their decorative idles then. A tap on her
+gets a tender hum and a nod. Bending down by the dresser is left to scene 2
+proper. Until then the room already shows scene 2's start: only the red
+temple arm of the glasses sticks out from under the dresser (`glasses-peek`),
+and the basket stands at its default place in front of the gap, hiding the
+arm's end (`BLOCKING_PROPS` in `src/game/room.ts`); the whole glasses are not
+drawn.
 
 ## 2. Glasses (attentiveness, cooperation)
 

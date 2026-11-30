@@ -1,8 +1,8 @@
 import type Phaser from 'phaser';
-import type { CatName } from '../game/art';
+import type { CharacterName } from '../game/art';
 import { alphaMask, type AlphaMask, type PartMasks } from '../game/mask';
 import type { Rig } from '../game/rig';
-import { partTextureKey } from './CatView';
+import { partTextureKey } from './RigView';
 
 /**
  * Reads the alpha of loaded textures into masks for the tap rules, keyed by
@@ -38,14 +38,14 @@ export function readTextureMasks(
 }
 
 /**
- * Reads the alpha of all of a cat's loaded part textures into masks for the
+ * Reads the alpha of all of a character's loaded part textures into masks for the
  * tap rules (see `src/game/shape.ts`). Must run before the part textures are
  * packed into the cat's atlas, which removes them. Only reads pixels the loader
  * produced from the art files.
  */
 export function readPartMasks(
   textures: Phaser.Textures.TextureManager,
-  cat: CatName,
+  cat: CharacterName,
   rig: Rig,
 ): PartMasks {
   return readTextureMasks(

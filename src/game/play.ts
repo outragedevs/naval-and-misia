@@ -3,11 +3,11 @@
  * where a cat may walk and how cats stack against props. No Phaser imports.
  * All coordinates are art coordinates (see `room.ts`).
  */
-import type { CatName, RoomLayout } from './art';
+import type { CatName, CharacterName, RoomLayout } from './art';
 import type { Rect } from './layout';
 import type { PartMasks } from './mask';
 import type { PoseState, Rig, Vec2 } from './rig';
-import type { PropId, PropSpot, Sill } from './props';
+import type { PropId, PropPart, PropSpot, Sill } from './props';
 import { contactDistance, headEllipse, paintedAt, type DrawnPart } from './shape';
 import { artSafeArea } from './room';
 
@@ -423,10 +423,28 @@ export interface CatSpot {
 
 export type TapResult =
   | { readonly kind: 'cat'; readonly cat: CatName }
+  /** Mrs Helenka, hit on her drawing (the story answers it, see `story.ts`). */
+  | { readonly kind: 'helenka' }
   /** A prop that answers taps (see `props.ts`), hit at `point`. */
   | { readonly kind: 'prop'; readonly prop: PropId; readonly point: Point }
   | { readonly kind: 'floor'; readonly point: Point }
   | { readonly kind: 'none' };
+
+/**
+ * A tap as the scene carries it: what it hit, and the play time it was made
+ * at. Created once, where the tap is resolved; every notice of a play the tap
+ * starts (a landing, a prop's answer, a head bump), also after it waited in
+ * a queue or a walk, takes its `since` from `at`, never from the clock.
+ */
+export interface Tap {
+  readonly result: TapResult;
+  readonly at: number;
+  /**
+   * A floor tap predicted to walk its cat into a head bump: the walk that
+   * carries it out records it for the counter when it starts.
+   */
+  readonly predictsBump?: boolean;
+}
 
 /** Whether a point lies on a cat's drawn shape as it is shown now. */
 export function onDrawnShape(cat: CatSpot, point: Point): boolean {
@@ -453,14 +471,42 @@ function distanceToProp(prop: PropSpot, point: Point): number {
  * The depth of the frontmost of a prop's drawings painted at `point`, or
  * undefined where none is: transparent parts of a drawing are no hit.
  */
-export function propArtDepth(prop: PropSpot, { x, y }: Point): number | undefined {
+export function propArtDepth(prop: PropSpot, point: Point): number | undefined {
+  return artDepth(prop.art, prop.masks, point);
+}
+
+/** The same for art with a fixed answer ({@link ArtSpot}: Mrs Helenka, front furniture). */
+export function spotArtDepth(spot: ArtSpot, point: Point): number | undefined {
+  return artDepth(spot.parts, spot.masks, point);
+}
+
+/** The depth of the frontmost of the drawings painted at `point`, or undefined. */
+function artDepth(
+  parts: readonly PropPart[],
+  masks: PartMasks,
+  { x, y }: Point,
+): number | undefined {
   let depth: number | undefined;
-  for (const part of prop.art) {
-    if (paintedAt([part], prop.masks, [x, y]) && (depth === undefined || part.depth > depth)) {
+  for (const part of parts) {
+    if (paintedAt([part], masks, [x, y]) && (depth === undefined || part.depth > depth)) {
       depth = part.depth;
     }
   }
   return depth;
+}
+
+/**
+ * Art that takes part in the tap rules' visibility test with a fixed answer,
+ * hit on its painted pixels like everything else: Mrs Helenka (`helenka`),
+ * and furniture drawn in front of the cats, which answers nothing (`none`)
+ * but hides whatever is drawn behind it, so a tap on the dresser never
+ * reaches a cat behind it, not even through the cat's margin.
+ */
+export interface ArtSpot {
+  readonly result: TapResult;
+  /** Its drawings as drawn now, each with its display depth. */
+  readonly parts: readonly PropPart[];
+  readonly masks: PartMasks;
 }
 
 /** Something whose drawing lies under the finger, with the depth it is drawn at. */
@@ -475,8 +521,9 @@ interface ArtHit {
 /**
  * Decides what a tap means, from the most precise hit to the most generous:
  *
- * 1. drawn art under the finger, cats and props alike: whatever is drawn in
- *    front wins, by the depth the scene draws with (cats by
+ * 1. drawn art under the finger, cats, props, Mrs Helenka and the furniture
+ *    in front of the cats alike (`others`, see {@link ArtSpot}): whatever is
+ *    drawn in front wins, by the depth the scene draws with (cats by
  *    {@link drawDepth}, as {@link compareDrawn} orders them; props by their
  *    image's depth). So a yarn ball rolled in front of a cat takes the tap
  *    there, and a cat in front of a prop takes it. Cats and props alike are
@@ -493,6 +540,7 @@ export function resolveTap(
   point: Point,
   cats: readonly CatSpot[],
   props: readonly PropSpot[] = [],
+  others: readonly ArtSpot[] = [],
 ): TapResult {
   const art: ArtHit[] = [
     ...cats
@@ -507,6 +555,10 @@ export function resolveTap(
       return depth === undefined
         ? []
         : [{ result: { kind: 'prop', prop: prop.id, point } as const, depth, stacking: -1 }];
+    }),
+    ...others.flatMap((other) => {
+      const depth = artDepth(other.parts, other.masks, point);
+      return depth === undefined ? [] : [{ result: other.result, depth, stacking: -1 }];
     }),
   ];
   const front = art.sort((a, b) => b.depth - a.depth || b.stacking - a.stacking)[0];
@@ -550,8 +602,16 @@ const STACKING_STEP = 1e-7;
  * tap rules order the cats by it, so the cat drawn on top is the one a tap
  * hits first.
  */
-export function drawDepth(cat: CatName, depth: number): number {
-  return depth + STACKING.indexOf(cat) * STACKING_STEP;
+export function drawDepth(cat: CharacterName, depth: number): number {
+  return depth + stackingIndex(cat) * STACKING_STEP;
+}
+
+/**
+ * A character's place in {@link STACKING}; Mrs Helenka, who is not in it,
+ * goes below both cats at equal depth (-1).
+ */
+function stackingIndex(name: CharacterName): number {
+  return name === 'helenka' ? -1 : STACKING.indexOf(name);
 }
 
 /**
@@ -561,12 +621,12 @@ export function drawDepth(cat: CatName, depth: number): number {
  * depth sort keeps creation order among equal depths.
  */
 export function compareDrawn(
-  a: { readonly name: CatName; readonly depth: number },
-  b: { readonly name: CatName; readonly depth: number },
+  a: { readonly name: CharacterName; readonly depth: number },
+  b: { readonly name: CharacterName; readonly depth: number },
 ): number {
   return (
     drawDepth(a.name, a.depth) - drawDepth(b.name, b.depth) ||
-    STACKING.indexOf(a.name) - STACKING.indexOf(b.name)
+    stackingIndex(a.name) - stackingIndex(b.name)
   );
 }
 
@@ -595,6 +655,23 @@ export function catDepth(
   }
   // Ground lines stay far below 10 000, so this never reaches the next prop.
   return depth + groundY / 100_000;
+}
+
+/**
+ * The depth a cat is drawn and hit at, before its place in STACKING:
+ * {@link catDepth} by its ground line, but never further back than the
+ * floor's first row ({@link FLOOR_TOP}), also in the air and on the
+ * windowsill. Mrs Helenka walks on a row behind that (`helenkaRow`), so every
+ * cat is always drawn, and takes taps, in front of her. Off the floor a cat
+ * is thus also in front of the furniture drawn in front of the cats, which
+ * its jump to the sill and the sill itself never overlap.
+ */
+export function catBodyDepth(
+  layout: RoomLayout,
+  groundY: number,
+  fronts: readonly FrontProp[],
+): number {
+  return catDepth(layout, Math.max(groundY, FLOOR_TOP), fronts);
 }
 
 /** Walking speed in art units per second. */
@@ -709,6 +786,23 @@ export function handsOnTurn(action: TapAction | undefined, movesOn: boolean): bo
   return !(action !== undefined && holdsTurn(action) && movesOn);
 }
 
+/**
+ * Where a floor tap at `point` walks `cat` when the walk starts from `from`:
+ * the tap clamped to its walk area and kept clear of the other cat as it
+ * will stand (see {@link walkTarget}); undefined when no spot is allowed.
+ * planTap walks there; the story's counter predicts head bumps with it.
+ */
+export function floorWalkTarget(
+  point: Point,
+  cat: CatName,
+  from: Point,
+  cats: Readonly<Record<CatName, CatMotion>>,
+  areas: Readonly<Record<CatName, Rect>>,
+): Point | undefined {
+  const them = cats[otherCat(cat)];
+  return walkTarget(point, from, them.onSill === true ? undefined : them.destination, areas[cat]);
+}
+
 /** Walking or in the air: a cat whose motion the other cat waits for. */
 function moving(cat: CatMotion): boolean {
   return cat.walking || cat.airborne === true;
@@ -774,7 +868,7 @@ export function planTap(
           ? { active, action: { kind: 'descend', cat: active, landing, after: tap } }
           : none;
       }
-      const target = walkTarget(tap.point, me.position, theirFloor, areas[active]);
+      const target = floorWalkTarget(tap.point, active, me.position, cats, areas);
       // No allowed spot: an idle cat stays, a walking cat keeps its end point.
       return target ? { active, action: { kind: 'walk', cat: active, target } } : none;
     }
@@ -800,6 +894,8 @@ export function planTap(
             : { kind: 'climb', cat: active, target },
       };
     }
+    case 'helenka':
+    // The story answers taps on Mrs Helenka (see story.ts); free play does nothing.
     case 'none':
       break;
   }

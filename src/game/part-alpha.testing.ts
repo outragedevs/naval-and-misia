@@ -3,15 +3,14 @@
  * check hit shapes against the painted pixels themselves. Decodes the PNGs with
  * built-in web APIs (no dependency) and is imported by tests only.
  */
-import { RIGS, type CatName } from './art';
+import { EXPORT_DIR, rigOf, type CharacterName } from './art';
 import { alphaMask, type AlphaMask, type PartMasks } from './mask';
 
 /** Every cat part texture as a base64 data URL, keyed by its path. */
-const TEXTURES = import.meta.glob<string>('../../art/cats/export/*/parts/*.png', {
-  query: '?inline',
-  import: 'default',
-  eager: true,
-});
+const TEXTURES = import.meta.glob<string>(
+  ['../../art/cats/export/*/parts/*.png', '../../art/helenka/export/*/parts/*.png'],
+  { query: '?inline', import: 'default', eager: true },
+);
 
 /** Alpha (0–255) of every pixel of a texture, row by row. */
 export interface AlphaMap {
@@ -145,9 +144,9 @@ export async function decodeAlpha(png: Uint8Array<ArrayBuffer>): Promise<AlphaMa
   return { width, height, alpha };
 }
 
-/** The alpha of one part texture of a cat. */
-export async function partAlpha(cat: CatName, part: string): Promise<AlphaMap> {
-  const dataUrl = TEXTURES[`../../art/cats/export/${cat}/parts/${part}.png`];
+/** The alpha of one part texture of a character. */
+export async function partAlpha(cat: CharacterName, part: string): Promise<AlphaMap> {
+  const dataUrl = TEXTURES[`../../art/${EXPORT_DIR[cat]}/parts/${part}.png`];
   if (!dataUrl) {
     throw new Error(`no texture ${cat}/${part}`);
   }
@@ -155,12 +154,12 @@ export async function partAlpha(cat: CatName, part: string): Promise<AlphaMap> {
 }
 
 /**
- * The masks of all of a cat's part textures, built from the exported PNGs as
- * the room scene builds them from the loaded images.
+ * The masks of all of a character's part textures, built from the exported
+ * PNGs as the room scene builds them from the loaded images.
  */
-export async function partMasks(cat: CatName): Promise<PartMasks> {
+export async function partMasks(cat: CharacterName): Promise<PartMasks> {
   const entries = await Promise.all(
-    RIGS[cat].parts.map(async (part): Promise<[string, AlphaMask]> => {
+    rigOf(cat).parts.map(async (part): Promise<[string, AlphaMask]> => {
       const { width, height, alpha } = await partAlpha(cat, part.id);
       return [part.id, alphaMask(width, height, alpha)];
     }),

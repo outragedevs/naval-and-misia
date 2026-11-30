@@ -50,6 +50,11 @@ export interface Rig {
   readonly pixelRatio: number;
   readonly variants: { readonly eyes: readonly string[] };
   readonly parts: readonly RigPart[];
+  /**
+   * Named points to hold things by (Mrs Helenka's hands): a part and an
+   * offset from its joint, in its own units before any pose.
+   */
+  readonly anchors?: Readonly<Record<string, { readonly part: string; readonly offset: Vec2 }>>;
 }
 
 export interface PartMotion {
