@@ -79,6 +79,31 @@ const Probe = {
   /** A free spot on the floor at the left, and the box Misia fills there. */
   floorLeft: { x: 600, y: 860 },
   misiaThere: { x: 530, y: 720, width: 140, height: 130 },
+  /**
+   * The yarn ball where it lies at the start (art/room/layout.json `yarn`;
+   * ball centre 526, 716), a tap on its top, and the ball after that tap
+   * rolled it straight towards the viewer to the walk area's bottom row
+   * (yarnRoll in src/game/props.ts: centre 526, 840).
+   */
+  yarnAtStart: { x: 506, y: 698, width: 40, height: 36 },
+  yarnTop: { x: 526, y: 690 },
+  yarnRolledDown: { x: 506, y: 822, width: 40, height: 36 },
+  /** A tap on the ball's left side, the ball rolled in front of Naval, and a tap on it there. */
+  yarnLeftSide: { x: 506, y: 712 },
+  yarnBeforeNaval: { x: 712, y: 724, width: 26, height: 26 },
+  yarnOverNaval: { x: 705, y: 728 },
+  /**
+   * The cup's body on the shelf, and where the fallen cup's body lies after
+   * it fell and rolled away to the left (cupFall in src/game/props.ts: the
+   * drawing's corner at 418, 597), in front of the cardboard box.
+   */
+  cupOnShelf: { x: 545, y: 285, width: 50, height: 35 },
+  cupOnFloor: { x: 436, y: 622, width: 44, height: 50 },
+  /** The windowsill, and the window above it where a cat sits on the sill. */
+  sill: { x: 995, y: 485 },
+  /** The sill's right end, clear of a cat jumping up from below the window. */
+  sillRightEnd: { x: 1190, y: 482 },
+  onSill: { x: 905, y: 330, width: 170, height: 130 },
 } as const;
 
 /** Expected colours from the art (fur palettes, wallpaper, glass, floor). */
@@ -87,6 +112,9 @@ const Color = {
   navalFur: rgb(0x998678),
   misiaFur: rgb(0x43484e),
   floor: rgb(0xe6c49f),
+  /** The yarn ball (art/room/props/yarn.svg) and the cup's body (cup.svg). */
+  yarn: rgb(0xc98085),
+  cup: rgb(0x7fa89f),
 };
 
 /** Tolerance for colours that pass through the light overlay and scaling. */
@@ -730,6 +758,175 @@ test('lets one cat walk at a time: the other takes its turn', async ({ page }) =
   expect(await misiaWentLeft(look)).toBe(true);
 
   expect(problems).toEqual([]);
+});
+
+const isYarn = (c: Rgb): boolean => colorDistance(c, Color.yarn) < NEAR;
+const isCup = (c: Rgb): boolean => colorDistance(c, Color.cup) < NEAR;
+
+test.describe('free cat play: the room answers taps', () => {
+  const viewport = viewports[2] ?? { width: 1280, height: 800 };
+
+  test('rolls the yarn ball when it is tapped', async ({ page }) => {
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+    const [before = 0, there = 1] = await look([
+      { area: Probe.yarnAtStart, matches: isYarn },
+      { area: Probe.yarnRolledDown, matches: isYarn },
+    ]);
+    expect(before).toBeGreaterThan(10);
+    expect(there).toBe(0);
+
+    // A tap on the top of the ball swats it towards the viewer: the roll of
+    // 124 units takes about 0.5 s of game time.
+    await tapArt(page, canvas, view, Probe.yarnTop);
+    await advance(page, 1_000);
+    const [left = 1, arrived = 0] = await look([
+      { area: Probe.yarnAtStart, matches: isYarn },
+      { area: Probe.yarnRolledDown, matches: isYarn },
+    ]);
+    expect(left).toBe(0);
+    expect(arrived).toBeGreaterThan(10);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('rolls the yarn again where it lies in front of a cat (review case)', async ({ page }) => {
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+
+    // A tap on the ball's left side rolls it right and a little nearer, in
+    // front of Naval's legs (yarnRoll in src/game/props.ts: centre 725, 736,
+    // touching the floor at 769, below Naval's ground line at 761).
+    await tapArt(page, canvas, view, Probe.yarnLeftSide);
+    await advance(page, 1_500);
+    const [before = 0] = await look([{ area: Probe.yarnBeforeNaval, matches: isYarn }]);
+    expect(before).toBeGreaterThan(10);
+
+    // The ball drawn in front of Naval takes the next tap, not Naval behind it.
+    await tapArt(page, canvas, view, Probe.yarnOverNaval);
+    await advance(page, 1_500);
+    const [after = 1] = await look([{ area: Probe.yarnBeforeNaval, matches: isYarn }]);
+    expect(after).toBe(0);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('knocks the cup off the shelf; it ends lying on the floor', async ({ page }) => {
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+    const cup = () =>
+      look([
+        { area: Probe.cupOnShelf, matches: isCup },
+        { area: Probe.cupOnFloor, matches: isCup },
+      ]);
+    const [shelf = 0, floor = 1] = await cup();
+    expect(shelf).toBeGreaterThan(10);
+    expect(floor).toBe(0);
+
+    // The fall (0.52 s) and the roll away (0.7 s) are over after 1.6 s.
+    await tapArt(page, canvas, view, { x: 577, y: 303 });
+    await advance(page, 1_600);
+    const [empty = 1, lying = 0] = await cup();
+    expect(empty).toBe(0);
+    expect(lying).toBeGreaterThan(10);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('lets the box beside the fallen cup answer, not the cup (review case)', async ({ page }) => {
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+    await tapArt(page, canvas, view, { x: 577, y: 303 });
+    await advance(page, 1_600);
+    const [lying = 0] = await look([{ area: Probe.cupOnFloor, matches: isCup }]);
+    expect(lying).toBeGreaterThan(10);
+
+    // (420, 600) is inside the fallen cup's box, but on the box's art: the
+    // box wobbles and the cup stays where it lies (a nudge would roll it 70
+    // units out of this box).
+    await tapArt(page, canvas, view, { x: 420, y: 600 });
+    await advance(page, 1_000);
+    const [still = 0] = await look([{ area: Probe.cupOnFloor, matches: isCup }]);
+    expect(still).toBe(lying);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('lets the active cat jump onto the windowsill and down again', async ({ page }) => {
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+    const navalOnSill = async () => {
+      const [fur = 0] = await look([{ area: Probe.onSill, matches: isNavalFur }]);
+      return fur;
+    };
+    expect(await navalOnSill()).toBe(0);
+
+    // Naval, the active cat, walks below the window (0.45 s), jumps up
+    // (0.56 s) and sits down; nothing of him is left at his start.
+    await tapArt(page, canvas, view, Probe.sill);
+    await advance(page, WALK_DONE);
+    const [up = 0, start = 1] = await look([
+      { area: Probe.onSill, matches: isNavalFur },
+      { area: Probe.navalStart, matches: isNavalFur },
+    ]);
+    expect(up).toBeGreaterThan(10);
+    expect(start).toBe(0);
+
+    // The next floor tap: he jumps down (0.48 s) and walks to the far right,
+    // around Misia, who stays at her start.
+    await tapArt(page, canvas, view, Probe.floorRight);
+    await advance(page, WALK_DONE);
+    expect(await navalOnSill()).toBe(0);
+    expect(await navalWentRight(look)).toBe(true);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('hands the turn on after a reaction on the sill (review case)', async ({ page }) => {
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+
+    // Naval walks below the window (0.45 s) and jumps up (0.56 s). Mid-jump
+    // the sill is tapped again at its right end, clear of him: kept for his
+    // landing, where it is a tap on him (a reaction). Misia is selected and
+    // sent to the floor at the left: she waits for Naval's turn. His
+    // reaction must hand the turn on, so she walks once he has landed.
+    await tapArt(page, canvas, view, Probe.sill);
+    await advance(page, 700);
+    await tapArt(page, canvas, view, Probe.sillRightEnd);
+    await tapArt(page, canvas, view, Probe.misiaTorso);
+    await tapArt(page, canvas, view, Probe.misiaGoal);
+    await advance(page, WALK_DONE);
+    const [up = 0] = await look([{ area: Probe.onSill, matches: isNavalFur }]);
+    expect(up).toBeGreaterThan(10);
+    expect(await misiaWentLeft(look)).toBe(true);
+
+    expect(problems).toEqual([]);
+  });
 });
 
 /**

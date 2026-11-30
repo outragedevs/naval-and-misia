@@ -31,6 +31,12 @@ Everything reacts to a tap:
 Mrs Helenka enters after any two or three interactions, or after about a
 minute at the latest.
 
+**In the game today:** the yarn, the cup, the windowsill and the head bump
+work as described. The cup stays on the floor until the room starts again.
+The box answers with a wobble and the tail sound, because there is no art yet
+for a tail sticking out of it: the cats' own tails would show a third Naval or
+Misia while both stand in the room. Mrs Helenka's entrance is not built yet.
+
 ## 2. Glasses (attentiveness, cooperation)
 
 Mrs Helenka touches her nose, pats the empty spot where her glasses usually

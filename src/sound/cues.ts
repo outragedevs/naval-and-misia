@@ -13,6 +13,10 @@ export const Cue = {
   purr: 'cat-purr',
   purrTwo: 'cat-purr-two',
   yawn: 'cat-yawn',
+  jump: 'cat-jump',
+  yarn: 'obj-yarn',
+  cupFall: 'obj-cup-fall',
+  boxTail: 'obj-box-tail',
 } as const;
 
 /** Each cat's voice when tapped: its trills and meows. */
@@ -31,4 +35,8 @@ export const USED_CUES: readonly string[] = [
   Cue.purr,
   Cue.purrTwo,
   Cue.yawn,
+  Cue.jump,
+  Cue.yarn,
+  Cue.cupFall,
+  Cue.boxTail,
 ];

@@ -7,6 +7,7 @@ import type { CatName, RoomLayout } from './art';
 import type { Rect } from './layout';
 import type { PartMasks } from './mask';
 import type { PoseState, Rig, Vec2 } from './rig';
+import type { PropId, PropSpot, Sill } from './props';
 import { contactDistance, headEllipse, paintedAt, type DrawnPart } from './shape';
 import { artSafeArea } from './room';
 
@@ -143,13 +144,23 @@ function inside(rect: Rect, { x, y }: Point): boolean {
  * Where a cat walks for a floor tap, or undefined when it has nowhere to go.
  *
  * `other` is where the other cat will be: its walk's end point while it walks,
- * else where it stands. The tapped point is moved into the walker's area; if
- * that ends too close to the other cat, the walker stops beside it at the
- * minimum gap (on the side it comes from, else the far side), else a row in
- * front of or behind it. A result is never {@link tooClose} to `other`.
+ * else where it stands; undefined while it is off the floor (on the
+ * windowsill), out of the walker's way. The tapped point is moved into the
+ * walker's area; if that ends too close to the other cat, the walker stops
+ * beside it at the minimum gap (on the side it comes from, else the far
+ * side), else a row in front of or behind it. A result is never
+ * {@link tooClose} to `other`.
  */
-export function walkTarget(tap: Point, walker: Point, other: Point, area: Rect): Point | undefined {
+export function walkTarget(
+  tap: Point,
+  walker: Point,
+  other: Point | undefined,
+  area: Rect,
+): Point | undefined {
   const target = clampToRect(tap, area);
+  if (!other) {
+    return target;
+  }
   const dx = target.x - other.x;
   const side = walker.x === other.x ? Math.sign(dx) || 1 : Math.sign(walker.x - other.x);
   const candidates: Point[] = [
@@ -412,6 +423,8 @@ export interface CatSpot {
 
 export type TapResult =
   | { readonly kind: 'cat'; readonly cat: CatName }
+  /** A prop that answers taps (see `props.ts`), hit at `point`. */
+  | { readonly kind: 'prop'; readonly prop: PropId; readonly point: Point }
   | { readonly kind: 'floor'; readonly point: Point }
   | { readonly kind: 'none' };
 
@@ -428,21 +441,77 @@ function distanceToBody(cat: CatSpot, point: Point): number {
   );
 }
 
+/** Distance from a point to the middle of a prop's drawing. */
+function distanceToProp(prop: PropSpot, point: Point): number {
+  return Math.hypot(
+    prop.bounds.x + prop.bounds.width / 2 - point.x,
+    prop.bounds.y + prop.bounds.height / 2 - point.y,
+  );
+}
+
 /**
- * Decides what a tap means. First the cats' drawn shapes, the cat drawn on
- * top first (the same order the scene draws them in, see {@link compareDrawn});
- * then
- * the generous padded touch targets (see {@link catTouchTarget}), nearest cat
- * first; then the floor, where the active cat walks (see {@link planTap});
- * anything else (wall, window) means nothing for now.
+ * The depth of the frontmost of a prop's drawings painted at `point`, or
+ * undefined where none is: transparent parts of a drawing are no hit.
  */
-export function resolveTap(point: Point, cats: readonly CatSpot[]): TapResult {
-  const drawn = cats
-    .slice()
-    .sort((a, b) => compareDrawn(b, a))
-    .find((cat) => onDrawnShape(cat, point));
-  if (drawn) {
-    return { kind: 'cat', cat: drawn.name };
+export function propArtDepth(prop: PropSpot, { x, y }: Point): number | undefined {
+  let depth: number | undefined;
+  for (const part of prop.art) {
+    if (paintedAt([part], prop.masks, [x, y]) && (depth === undefined || part.depth > depth)) {
+      depth = part.depth;
+    }
+  }
+  return depth;
+}
+
+/** Something whose drawing lies under the finger, with the depth it is drawn at. */
+interface ArtHit {
+  readonly result: TapResult;
+  /** The depth the scene draws it at (cats: {@link drawDepth}). */
+  readonly depth: number;
+  /** Tie-break at equal depth: a cat's place in {@link STACKING}; props -1. */
+  readonly stacking: number;
+}
+
+/**
+ * Decides what a tap means, from the most precise hit to the most generous:
+ *
+ * 1. drawn art under the finger, cats and props alike: whatever is drawn in
+ *    front wins, by the depth the scene draws with (cats by
+ *    {@link drawDepth}, as {@link compareDrawn} orders them; props by their
+ *    image's depth). So a yarn ball rolled in front of a cat takes the tap
+ *    there, and a cat in front of a prop takes it. Cats and props alike are
+ *    hit on their painted pixels only (alpha masks, see `shape.ts`): the
+ *    transparent parts of a drawing never shadow what is drawn behind;
+ * 2. the cats' generous padded touch targets (see {@link catTouchTarget}),
+ *    nearest cat first;
+ * 3. the props' generous touch targets (boxes, never hits by themselves),
+ *    the prop whose middle is nearest first;
+ * 4. the floor, where the active cat walks (see {@link planTap}); anything
+ *    else (wall) means nothing.
+ */
+export function resolveTap(
+  point: Point,
+  cats: readonly CatSpot[],
+  props: readonly PropSpot[] = [],
+): TapResult {
+  const art: ArtHit[] = [
+    ...cats
+      .filter((cat) => onDrawnShape(cat, point))
+      .map((cat) => ({
+        result: { kind: 'cat', cat: cat.name } as const,
+        depth: drawDepth(cat.name, cat.depth),
+        stacking: STACKING.indexOf(cat.name),
+      })),
+    ...props.flatMap((prop) => {
+      const depth = propArtDepth(prop, point);
+      return depth === undefined
+        ? []
+        : [{ result: { kind: 'prop', prop: prop.id, point } as const, depth, stacking: -1 }];
+    }),
+  ];
+  const front = art.sort((a, b) => b.depth - a.depth || b.stacking - a.stacking)[0];
+  if (front) {
+    return front.result;
   }
   const padded = cats
     .filter((cat) => inside(catTouchTarget(cat.position, cat.name, cat.rig), point))
@@ -450,6 +519,13 @@ export function resolveTap(point: Point, cats: readonly CatSpot[]): TapResult {
     .sort((a, b) => distanceToBody(a, point) - distanceToBody(b, point))[0];
   if (padded) {
     return { kind: 'cat', cat: padded.name };
+  }
+  const nearProp = props
+    .filter((prop) => inside(prop.target, point))
+    .slice()
+    .sort((a, b) => distanceToProp(a, point) - distanceToProp(b, point))[0];
+  if (nearProp) {
+    return { kind: 'prop', prop: nearProp.id, point };
   }
   return point.y < FLOOR_LINE ? { kind: 'none' } : { kind: 'floor', point };
 }
@@ -551,9 +627,16 @@ export function headContact(left: BumpingCat, right: BumpingCat, dy: number): nu
 /** What the game knows about a cat when deciding what a tap does. */
 export interface CatMotion {
   readonly position: Point;
-  /** Its walk's end point while walking, else its position. */
+  /** Its walk's or jump's end point while it moves, else its position. */
   readonly destination: Point;
   readonly walking: boolean;
+  /** In the middle of a jump onto the windowsill or down from it. */
+  readonly airborne?: boolean;
+  /**
+   * On the windowsill: sitting there, or on the jump up. Such a cat is off
+   * the floor and out of the other cat's way.
+   */
+  readonly onSill?: boolean;
 }
 
 export type TapAction =
@@ -561,11 +644,32 @@ export type TapAction =
   | { readonly kind: 'react'; readonly cat: CatName; readonly whileWalking: boolean }
   /** The cat walks (or re-targets) from where it is now to `target`. */
   | { readonly kind: 'walk'; readonly cat: CatName; readonly target: Point }
+  /** The cat walks to `target` below the window, then jumps onto the windowsill. */
+  | { readonly kind: 'climb'; readonly cat: CatName; readonly target: Point }
   /**
-   * The other cat is walking: the cat remembers the tapped floor point (a
-   * newer one replaces it) and walks there once the other cat has arrived.
+   * The cat jumps down from the windowsill to `landing`, then the tap `after`
+   * is planned again from there (a floor tap: it walks on to the tapped point).
    */
-  | { readonly kind: 'wait'; readonly cat: CatName; readonly point: Point }
+  | {
+      readonly kind: 'descend';
+      readonly cat: CatName;
+      readonly landing: Point;
+      readonly after: TapResult;
+    }
+  /** A prop answers a tap at `point` (see `propReaction` in `props.ts`); no cat moves. */
+  | { readonly kind: 'prop'; readonly prop: Exclude<PropId, 'windowsill'>; readonly point: Point }
+  /**
+   * The cat cannot start now (the other cat is walking or jumping, or it is
+   * in the air itself): it remembers the tap (a newer one replaces it) and
+   * the scene plans it again once the motion in the way has ended. `point`
+   * is where the tap sends it, for turning towards it at once.
+   */
+  | {
+      readonly kind: 'wait';
+      readonly cat: CatName;
+      readonly point: Point;
+      readonly tap: TapResult;
+    }
   | { readonly kind: 'none' };
 
 /**
@@ -583,6 +687,31 @@ export function otherCat(cat: CatName): CatName {
 export interface TapPlan {
   readonly active: CatName;
   readonly action: TapAction;
+}
+
+/**
+ * Whether carrying out `action` keeps the cat's turn: only a walk or a jump
+ * does (`walk`, `climb`, `descend`). A reaction, a prop's answer, a kept tap
+ * or nothing ends it.
+ */
+export function holdsTurn(action: TapAction): boolean {
+  return action.kind === 'walk' || action.kind === 'climb' || action.kind === 'descend';
+}
+
+/**
+ * When a cat's walk or jump has ended and the tap it kept (if any) has been
+ * carried out as `action`: whether the other cat's kept tap gets its turn
+ * now. It does unless the cat walks or jumps on (`movesOn`: what the scene
+ * sees after carrying the action out, since a walk with no lawful route does
+ * not start). So a turn never ends without handing the queue on.
+ */
+export function handsOnTurn(action: TapAction | undefined, movesOn: boolean): boolean {
+  return !(action !== undefined && holdsTurn(action) && movesOn);
+}
+
+/** Walking or in the air: a cat whose motion the other cat waits for. */
+function moving(cat: CatMotion): boolean {
+  return cat.walking || cat.airborne === true;
 }
 
 /**
@@ -604,34 +733,75 @@ export interface TapPlan {
  * other cat arrives. Tapping a cat, the waiting one included, only selects it
  * and never cancels a waiting walk; a waiting walk ends only by starting or by
  * a newer floor tap for that cat.
+ *
+ * Scene 1's props: a tap on the yarn, the cup or the box lets that prop
+ * answer and moves no cat. A tap on the windowsill (`sill`) sends the active
+ * cat below the window and up onto the sill; the next floor tap makes it jump
+ * down and walk there. The sill holds one cat: with the other cat up there,
+ * the active cat only comes below the window. A cat on the sill is off the
+ * floor, so the floor rules ignore it, and a tap on the sill while it sits
+ * there is a tap on it. Jumps follow the same turn-taking as walks: while one
+ * cat walks or jumps the other waits, and a tap for a cat in the air waits
+ * until it has landed. Nothing a tap does is ever lost or left half done.
  */
 export function planTap(
   tap: TapResult,
   active: CatName,
   cats: Readonly<Record<CatName, CatMotion>>,
   areas: Readonly<Record<CatName, Rect>>,
+  sill: Sill,
 ): TapPlan {
+  const me = cats[active];
+  const them = cats[otherCat(active)];
+  /** Where the other cat will be on the floor; undefined while it is on the sill. */
+  const theirFloor = them.onSill === true ? undefined : them.destination;
+  /** The active cat must wait: it is in the air, or the other cat moves. */
+  const mustWait = me.airborne === true || (!moving(me) && moving(them));
+  const none: TapPlan = { active, action: { kind: 'none' } };
   switch (tap.kind) {
     case 'cat':
       return {
         active: tap.cat,
-        action: { kind: 'react', cat: tap.cat, whileWalking: cats[tap.cat].walking },
+        action: { kind: 'react', cat: tap.cat, whileWalking: moving(cats[tap.cat]) },
       };
     case 'floor': {
-      if (!cats[active].walking && cats[otherCat(active)].walking) {
-        return { active, action: { kind: 'wait', cat: active, point: tap.point } };
+      if (mustWait) {
+        return { active, action: { kind: 'wait', cat: active, point: tap.point, tap } };
       }
-      const target = walkTarget(
-        tap.point,
-        cats[active].position,
-        cats[otherCat(active)].destination,
-        areas[active],
-      );
+      if (me.onSill === true) {
+        const landing = walkTarget(sill.floor, me.position, theirFloor, areas[active]);
+        return landing
+          ? { active, action: { kind: 'descend', cat: active, landing, after: tap } }
+          : none;
+      }
+      const target = walkTarget(tap.point, me.position, theirFloor, areas[active]);
       // No allowed spot: an idle cat stays, a walking cat keeps its end point.
-      return { active, action: target ? { kind: 'walk', cat: active, target } : { kind: 'none' } };
+      return target ? { active, action: { kind: 'walk', cat: active, target } } : none;
+    }
+    case 'prop': {
+      if (tap.prop !== 'windowsill') {
+        return { active, action: { kind: 'prop', prop: tap.prop, point: tap.point } };
+      }
+      if (me.onSill === true && me.airborne !== true) {
+        return { active, action: { kind: 'react', cat: active, whileWalking: false } };
+      }
+      if (mustWait) {
+        return { active, action: { kind: 'wait', cat: active, point: sill.floor, tap } };
+      }
+      const target = walkTarget(sill.floor, me.position, theirFloor, areas[active]);
+      if (!target) {
+        return none;
+      }
+      return {
+        active,
+        action:
+          them.onSill === true
+            ? { kind: 'walk', cat: active, target }
+            : { kind: 'climb', cat: active, target },
+      };
     }
     case 'none':
       break;
   }
-  return { active, action: { kind: 'none' } };
+  return none;
 }

@@ -99,8 +99,12 @@ describe('actionsFor', () => {
         { type: 'walk-start', cat },
         { type: 'walk-stop', cat },
         { type: 'arrive', cat, rest: 'sit' },
+        { type: 'jump', cat },
       ]),
       { type: 'headbump', cats: [...CAT_NAMES] },
+      { type: 'yarn-roll' },
+      { type: 'cup-fall' },
+      { type: 'box-tap' },
     ];
     const named = new Set(
       events.flatMap((event) => plays(actionsFor(event, always)).flatMap((p) => p.pool)),
@@ -111,6 +115,55 @@ describe('actionsFor', () => {
     // The loops used for long sounds really are loops in the cue list.
     for (const id of ['amb-day', 'cat-purr', 'cat-purr-two']) {
       expect(listed.get(id)).toMatchObject({ loop: true });
+    }
+  });
+
+  it("plays each cat's jump on its own channel, cutting a yawn", () => {
+    for (const cat of CAT_NAMES) {
+      const actions = actionsFor({ type: 'jump', cat }, always);
+      expect(plays(actions)).toMatchObject([
+        { channel: `jump:${cat}`, pool: ['cat-jump'], delay: 0, repeat: false, hold: null },
+      ]);
+      expect(stops(actions)).toEqual([`yawn:${cat}`, 'purr']);
+    }
+  });
+
+  it('ends the purr when either cat jumps, as when it walks off', () => {
+    for (const cat of CAT_NAMES) {
+      const purrStop = actionsFor({ type: 'jump', cat }, never).find(
+        (action) => action.op === 'stop' && action.channel === 'purr',
+      );
+      expect(purrStop?.fadeOut).toBeGreaterThan(0);
+      expect(purrStop?.fadeOut).toBeLessThan(1);
+    }
+    // A purr still waiting for its start is cancelled by a jump too.
+    let queue = enqueuePending(
+      [],
+      actionsFor({ type: 'headbump', cats: ['naval', 'misia'] }, never),
+      0,
+    );
+    queue = enqueuePending(queue, actionsFor({ type: 'jump', cat: 'naval' }, never), 300);
+    expect(queue.map(({ action }) => action.channel)).toEqual(['headbump', 'jump:naval']);
+  });
+
+  it('answers the props of free play with their own cues, once each', () => {
+    const cases = [
+      [{ type: 'yarn-roll' }, 'yarn', 'obj-yarn'],
+      [{ type: 'cup-fall' }, 'cup', 'obj-cup-fall'],
+      [{ type: 'box-tap' }, 'box', 'obj-box-tail'],
+    ] as const;
+    for (const [event, channel, cue] of cases) {
+      const actions = actionsFor(event, always);
+      expect(stops(actions)).toEqual([]);
+      // restart: a new tap replaces the sound of the last one instead of piling up.
+      expect(plays(actions)).toMatchObject([
+        { channel, pool: [cue], delay: 0, repeat: false, restart: true, hold: null },
+      ]);
+    }
+    // One-shots in the cue list, never loops.
+    const listed = new Map(cueList.cues.map((item) => [item.id, item]));
+    for (const id of ['obj-yarn', 'obj-cup-fall', 'obj-box-tail', 'cat-jump']) {
+      expect(listed.get(id)?.loop ?? false).toBe(false);
     }
   });
 
@@ -141,6 +194,11 @@ describe('actionsFor', () => {
       [
         'headbump',
         'purr',
+        'yarn',
+        'cup',
+        'box',
+        'jump:misia',
+        'jump:naval',
         'steps:misia',
         'steps:naval',
         'voice:misia',

@@ -5,6 +5,7 @@ import { MAX_RENDER_SCALE } from '../game/layout';
 import {
   canHeadbump,
   FIRST_ACTIVE_CAT,
+  handsOnTurn,
   headbumpSpot,
   headContact,
   planTap,
@@ -13,12 +14,14 @@ import {
   walkArea,
   afterWalk,
   walkRoute,
-  walkTarget,
   type BumpingCat,
   type CatMotion,
   type FrontProp,
   type Point,
+  type TapAction,
+  type TapResult,
 } from '../game/play';
+import { TAPPABLE_DRAWINGS, windowsill } from '../game/props';
 import {
   backgroundEdges,
   edgeFill,
@@ -36,8 +39,9 @@ import { LAYOUT_KEY, readLayout } from '../game/responsive';
 import { fitTextureScale, textureColumn, textureLimit } from '../game/texture';
 import { catPartUrl, roomUrl } from './assets';
 import { CatActor } from './CatActor';
+import { RoomProps } from './RoomProps';
 import { buildAtlas } from './atlas';
-import { readPartMasks } from './masks';
+import { readPartMasks, readTextureMasks } from './masks';
 import { catAtlasKey, catViewOf, partTextureKey } from './CatView';
 import { SceneKey } from './keys';
 import { gameSound } from '../sound/sound';
@@ -46,8 +50,23 @@ const LAYOUT_EVENT = `changedata-${LAYOUT_KEY}`;
 
 /** What the tap rules need to know about a cat. */
 function motion(cat: CatActor): CatMotion {
-  return { position: cat.getPosition(), destination: cat.destination(), walking: cat.isWalking() };
+  return {
+    position: cat.getPosition(),
+    destination: cat.destination(),
+    walking: cat.isWalking(),
+    airborne: cat.isJumping(),
+    onSill: cat.getPerch() === 'sill',
+  };
 }
+
+/** The windowsill of the room (src/game/props.ts). */
+const SILL = windowsill(ROOM_LAYOUT);
+
+/** Each cat's walk area. */
+const AREAS: Readonly<Record<CatName, ReturnType<typeof walkArea>>> = {
+  naval: walkArea(ROOM_LAYOUT, 'naval', RIGS.naval),
+  misia: walkArea(ROOM_LAYOUT, 'misia', RIGS.misia),
+};
 
 /** A cat as one side of a head bump. */
 function bumping(cat: CatActor): BumpingCat {
@@ -115,10 +134,15 @@ export class RoomScene extends Phaser.Scene {
   /** The cat floor taps walk; set again on every entry (see create()). */
   private active: CatName = FIRST_ACTIVE_CAT;
   /**
-   * Floor points cats wait to walk to while the other cat walks (one per cat,
-   * the latest tap wins; see planTap in src/game/play.ts).
+   * Taps cats wait to carry out until the motion in their way has ended: the
+   * other cat's walk or jump, or their own jump (one per cat, the latest tap
+   * wins; see planTap in src/game/play.ts).
    */
-  private waiting: Partial<Record<CatName, Point>> = {};
+  private waiting: Partial<Record<CatName, TapResult>> = {};
+  /** Cats on their way to the windowsill: they jump up when their walk gets there. */
+  private climbing = new Set<CatName>();
+  /** Scene 1's props that answer taps; set in create(). */
+  private props: RoomProps | undefined;
   /** Alpha masks of each cat's part textures for the tap rules; set in create(). */
   private masks: Record<CatName, PartMasks> = { naval: {}, misia: {} };
   /**
@@ -195,6 +219,11 @@ export class RoomScene extends Phaser.Scene {
       naval: readPartMasks(this.textures, 'naval', RIGS.naval),
       misia: readPartMasks(this.textures, 'misia', RIGS.misia),
     };
+    // The same for the drawings of the props that answer taps.
+    const propMasks = readTextureMasks(
+      this.textures,
+      Object.fromEntries(TAPPABLE_DRAWINGS.map((name) => [name, Key.prop(name)])),
+    );
 
     // A handful of atlases instead of dozens of small textures.
     buildAtlas(this.textures, Key.propAtlas, sunnyPropFiles().map(Key.prop), this.maxTextureSide);
@@ -208,6 +237,7 @@ export class RoomScene extends Phaser.Scene {
     }
 
     const fronts: FrontProp[] = [];
+    const images = new Map<string, Phaser.GameObjects.Image>();
     for (const prop of sunnyProps(ROOM_LAYOUT)) {
       const image = this.add.image(prop.x, prop.y, Key.propAtlas, Key.prop(prop.name));
       image.setOrigin(0, 0).setScale(1 / this.textureScale);
@@ -216,9 +246,32 @@ export class RoomScene extends Phaser.Scene {
       if (prop.front) {
         fronts.push({ z: prop.z, bottom: prop.y + image.displayHeight });
       }
+      images.set(prop.name, image);
     }
+    const image = (name: string): Phaser.GameObjects.Image => {
+      const found = images.get(name);
+      if (!found) {
+        throw new Error(`the room has no ${name}`);
+      }
+      return found;
+    };
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.props = new RoomProps(
+      this,
+      {
+        yarn: image('yarn'),
+        cup: image('cup'),
+        box: image('box'),
+        boxFront: image('box-front'),
+        windowsill: image('windowsill'),
+      },
+      ROOM_LAYOUT,
+      fronts,
+      { key: Key.propAtlas, frame: Key.prop('cup-fallen') },
+      propMasks,
+      reducedMotion,
+    );
     this.cats = CAT_NAMES.map(
       (name) =>
         new CatActor(
@@ -236,6 +289,7 @@ export class RoomScene extends Phaser.Scene {
     // The scene object outlives a restart, so the play state starts afresh here.
     this.active = FIRST_ACTIVE_CAT;
     this.waiting = {};
+    this.climbing = new Set();
     // New views: nothing of a previous entry may be handed out.
     this.drawn.frameDrawn();
     this.events.on(Phaser.Scenes.Events.RENDER, this.onRender);
@@ -254,6 +308,7 @@ export class RoomScene extends Phaser.Scene {
       for (const cat of this.cats) {
         cat.destroy();
       }
+      this.props?.destroy();
       // A purr or yawn still waiting belongs to this room, not the next one.
       gameSound.roomLeft();
     });
@@ -377,17 +432,22 @@ export class RoomScene extends Phaser.Scene {
         parts: drawn[cat.name],
         masks: this.masks[cat.name],
       })),
+      this.props?.spots() ?? [],
     );
-    const { active, action } = planTap(
-      tap,
-      this.active,
-      { naval: motion(this.actor('naval')), misia: motion(this.actor('misia')) },
-      {
-        naval: walkArea(ROOM_LAYOUT, 'naval', RIGS.naval),
-        misia: walkArea(ROOM_LAYOUT, 'misia', RIGS.misia),
-      },
-    );
+    const { active, action } = planTap(tap, this.active, this.motions(), AREAS, SILL);
     this.active = active;
+    this.execute(action);
+  };
+
+  private motions(): Record<CatName, CatMotion> {
+    return { naval: motion(this.actor('naval')), misia: motion(this.actor('misia')) };
+  }
+
+  /**
+   * Carries out a planned tap. Returns whether the cat it concerns now does
+   * something (walks, jumps or reacts), so a landing does not also settle it.
+   */
+  private execute(action: TapAction): boolean {
     switch (action.kind) {
       case 'react':
         if (action.whileWalking) {
@@ -396,26 +456,94 @@ export class RoomScene extends Phaser.Scene {
           this.actor(action.cat).react();
         }
         gameSound.catTapped(action.cat);
-        break;
+        return true;
       case 'walk':
-        this.walk(this.actor(action.cat), action.target);
-        break;
+        // A floor tap ends a way to the windowsill.
+        this.climbing.delete(action.cat);
+        return this.walk(this.actor(action.cat), action.target);
+      case 'climb': {
+        const cat = this.actor(action.cat);
+        const here = cat.getPosition();
+        if (
+          Math.hypot(action.target.x - here.x, action.target.y - here.y) < 1 &&
+          !cat.isWalking()
+        ) {
+          // Already below the window: straight up.
+          this.climbing.delete(action.cat);
+          this.jumpUp(cat);
+          return true;
+        }
+        if (this.walk(cat, action.target)) {
+          this.climbing.add(action.cat);
+          return true;
+        }
+        return false;
+      }
+      case 'descend': {
+        const cat = this.actor(action.cat);
+        const after = action.after;
+        cat.jumpTo(action.landing, 'floor', () => this.landed(cat, after));
+        return true;
+      }
+      case 'prop':
+        this.props?.tap(action.prop, action.point);
+        return false;
       case 'wait': {
-        // Heard: the waiting cat turns towards the tapped point at once and
-        // answers with its voice, as a tapped cat does; its footsteps start
-        // only when its walk does.
+        // Heard: the waiting cat answers with its voice, as a tapped cat
+        // does, and (on the ground) turns towards where the tap sends it; it
+        // moves only when its turn comes.
         const cat = this.actor(action.cat);
         gameSound.catTapped(action.cat);
-        this.waiting[action.cat] = action.point;
-        if (action.point.x !== cat.getPosition().x) {
+        this.waiting[action.cat] = action.tap;
+        if (!cat.isJumping() && action.point.x !== cat.getPosition().x) {
           cat.face(action.point.x < cat.getPosition().x ? -1 : 1);
         }
-        break;
+        return false;
       }
       case 'none':
-        break;
+        return false;
     }
-  };
+    return false;
+  }
+
+  /** Plans a remembered tap of `cat` again, now that its turn has come. */
+  private replay(cat: CatActor, tap: TapResult): { action: TapAction; started: boolean } {
+    const { action } = planTap(tap, cat.name, this.motions(), AREAS, SILL);
+    return { action, started: this.execute(action) };
+  }
+
+  /** Hands the turn to the other cat's remembered tap, if it has one. */
+  private release(cat: CatActor): void {
+    const tap = this.waiting[cat.name];
+    if (tap) {
+      delete this.waiting[cat.name];
+      this.replay(cat, tap);
+    }
+  }
+
+  /** Jumps a cat standing below the window onto the windowsill. */
+  private jumpUp(cat: CatActor): void {
+    cat.jumpTo(SILL.seat, 'sill', () => this.landed(cat));
+  }
+
+  /**
+   * A jump has ended. A tap the cat got while in the air comes first (it
+   * replaces `after`, the floor tap a jump down was for); if the cat does not
+   * go on with anything, the other cat's remembered tap gets its turn.
+   * Returns whether the cat goes on with something.
+   */
+  private landed(cat: CatActor, after?: TapResult): boolean {
+    const tap = this.waiting[cat.name] ?? after;
+    delete this.waiting[cat.name];
+    const replayed = tap ? this.replay(cat, tap) : undefined;
+    // Only a walk or jump that really started keeps the turn; a reaction, an
+    // empty route or a tap that came to nothing hands it on (handsOnTurn).
+    const other = this.other(cat);
+    if (other && handsOnTurn(replayed?.action, cat.isWalking() || cat.isJumping())) {
+      this.release(other);
+    }
+    return replayed?.started ?? false;
+  }
 
   private other(cat: CatActor): CatActor | undefined {
     return this.cats.find((candidate) => candidate !== cat);
@@ -424,15 +552,16 @@ export class RoomScene extends Phaser.Scene {
   /**
    * Walks a cat to an end point the spacing rule already approved, around the
    * other, standing cat if the straight way would pass through it (see
-   * walkRoute), one leg after the other.
+   * walkRoute), one leg after the other. A cat on the windowsill is out of
+   * the way. Returns whether a walk started.
    */
-  private walk(walker: CatActor, target: Point): void {
+  private walk(walker: CatActor, target: Point): boolean {
     const other = this.other(walker);
     if (!other) {
-      return;
+      return false;
     }
-    const area = walkArea(ROOM_LAYOUT, walker.name, walker.rig);
-    const route = walkRoute(walker.getPosition(), target, [other.getPosition()], area);
+    const obstacles = other.getPerch() === 'sill' ? [] : [other.getPosition()];
+    const route = walkRoute(walker.getPosition(), target, obstacles, AREAS[walker.name]);
     if (route.points.length === 0) {
       // Nowhere to go without coming too close: no walk at all (not even a
       // march on the spot). A resting cat turns towards the tap; a walking cat
@@ -440,9 +569,10 @@ export class RoomScene extends Phaser.Scene {
       if (!walker.isWalking() && target.x !== walker.getPosition().x) {
         walker.face(target.x < walker.getPosition().x ? -1 : 1);
       }
-      return;
+      return false;
     }
     this.walkLegs(walker, other, route.points, route.reached);
+    return true;
   }
 
   private walkLegs(
@@ -464,28 +594,24 @@ export class RoomScene extends Phaser.Scene {
   }
 
   /**
-   * A walk has ended (see afterWalk in src/game/play.ts): a walk the other
-   * cat was waiting for starts now; else, if the walk reached its target, the
-   * walker may go on to a head bump; a walk cut short just stops. Returns
-   * whether the walker goes on with something.
+   * A walk has ended. A cat on its way to the windowsill that got there
+   * jumps up (its turn goes on until it lands). Otherwise (see afterWalk in
+   * src/game/play.ts): a tap the other cat was waiting with is carried out
+   * now; else, if the walk reached its target, the walker may go on to a head
+   * bump; a walk cut short just stops. Returns whether the walker goes on
+   * with something.
    */
   private arrived(walker: CatActor, other: CatActor, reached: boolean): boolean {
-    const point = this.waiting[other.name];
-    const next = afterWalk(reached, point !== undefined);
+    if (this.climbing.delete(walker.name) && reached) {
+      this.jumpUp(walker);
+      return true;
+    }
+    const next = afterWalk(reached, this.waiting[other.name] !== undefined);
     if (next === 'greet') {
       return this.approachForHeadbump(walker, other);
     }
-    if (next === 'release' && point) {
-      delete this.waiting[other.name];
-      const target = walkTarget(
-        point,
-        other.getPosition(),
-        walker.getPosition(),
-        walkArea(ROOM_LAYOUT, other.name, other.rig),
-      );
-      if (target) {
-        this.walk(other, target);
-      }
+    if (next === 'release') {
+      this.release(other);
     }
     return false;
   }

@@ -14,10 +14,13 @@ import { CatView } from './CatView';
 import { gameSound } from '../sound/sound';
 
 /** `fidgeting`: a small idle motion, which any action may interrupt. */
-type Activity = 'idle' | 'fidgeting' | 'walking' | 'reacting';
+type Activity = 'idle' | 'fidgeting' | 'walking' | 'jumping' | 'reacting';
 
 /** Pose a cat rests in between actions. */
 type RestPose = 'stand' | 'sit';
+
+/** Where a cat is: on the floor or up on the windowsill. */
+export type Perch = 'floor' | 'sill';
 
 /** Timing of the cat's motions in milliseconds. */
 const Timing = {
@@ -31,7 +34,15 @@ const Timing = {
   idleMin: 1600,
   idleMax: 4200,
   wiggle: 260,
+  /** A jump up onto the windowsill and one down from it. */
+  jumpUp: 560,
+  jumpDown: 480,
+  /** Crouch before the jump and squash at the landing, each way. */
+  jumpSquash: 110,
 } as const;
+
+/** How far a jump rises above the straight line between its ends, in art units. */
+const JUMP_LIFT = { up: 70, down: 36 } as const;
 
 /**
  * One cat's behaviour: shows poses through a {@link CatView} and animates
@@ -44,6 +55,7 @@ export class CatActor {
   private current: PoseState;
   private rest: RestPose = 'stand';
   private activity: Activity = 'idle';
+  private perch: Perch = 'floor';
   private position: Point;
   /** End point of the current walk, if the cat is walking. */
   private target: Point | undefined;
@@ -130,6 +142,19 @@ export class CatActor {
     return this.activity === 'walking';
   }
 
+  /** In the middle of a jump onto the windowsill or down from it. */
+  isJumping(): boolean {
+    return this.activity === 'jumping';
+  }
+
+  /**
+   * Where the cat is: `sill` from the moment it jumps up until it jumps down
+   * again, so the floor rules leave it alone while it is up there.
+   */
+  getPerch(): Perch {
+    return this.perch;
+  }
+
   /** Resting (small idle motions included), so free for a head bump. */
   isIdle(): boolean {
     return this.activity === 'idle' || this.activity === 'fidgeting';
@@ -165,6 +190,7 @@ export class CatActor {
     this.actionTimer?.remove();
     this.actionTimer = undefined;
     this.view.setSquash(1, 1);
+    this.view.setShadowVisible(true);
     if (sound) {
       gameSound.catStopped(this.name);
     }
@@ -199,11 +225,14 @@ export class CatActor {
     this.view.setFacing(facing);
   }
 
-  /** A tap on the cat: a happy look with a small hop, then back to rest. */
+  /**
+   * A tap on the cat: a happy look with a small hop, then back to rest:
+   * standing on the floor, sitting on the windowsill.
+   */
   react(): void {
     this.interrupt();
     this.activity = 'reacting';
-    this.rest = 'stand';
+    this.rest = this.perch === 'sill' ? 'sit' : 'stand';
     this.animateTo(this.pose('happy'), Timing.poseChange);
     if (!this.reducedMotion) {
       const squash = { t: 0 };
@@ -298,6 +327,90 @@ export class CatActor {
         this.rest = Math.random() < 0.5 ? 'sit' : 'stand';
         gameSound.catArrived(this.name, this.rest);
         this.settle();
+      },
+    });
+  }
+
+  /**
+   * Jumps in an arc to `target`: onto the windowsill (`to` sill), where it
+   * sits, or down to the floor (`to` floor). On landing `onLand` may start
+   * the next action and return true; otherwise the cat settles. A jump is
+   * never cut short by a tap: the scene keeps taps for a cat in the air until
+   * it has landed (see planTap in src/game/play.ts).
+   */
+  jumpTo(target: Point, to: Perch, onLand?: () => boolean): void {
+    this.interrupt();
+    this.activity = 'jumping';
+    this.perch = to;
+    this.target = target;
+    gameSound.catJumped(this.name);
+    const start = this.position;
+    if (target.x !== start.x) {
+      this.face(target.x < start.x ? -1 : 1);
+    }
+    // Legs stretched out in the air; its shadow stays on the ground it left.
+    this.animateTo(this.pose('walk-a'), Timing.jumpSquash);
+    this.view.setShadowVisible(false);
+    const up = to === 'sill';
+    const lift = up ? JUMP_LIFT.up : JUMP_LIFT.down;
+    const travel = { t: 0 };
+    this.moveTween = this.scene.tweens.add({
+      targets: travel,
+      t: 1,
+      duration: up ? Timing.jumpUp : Timing.jumpDown,
+      ease: 'Linear',
+      onUpdate: () => {
+        const t = travel.t;
+        this.position = {
+          x: start.x + (target.x - start.x) * t,
+          y: start.y + (target.y - start.y) * t - lift * 4 * t * (1 - t),
+        };
+        this.view.place(this.position, this.depth());
+        if (!this.reducedMotion) {
+          // Stretched in the middle of the flight, plain at both ends.
+          const stretch = 0.06 * Math.sin(Math.PI * t);
+          this.view.setSquash(1 - stretch, 1 + stretch);
+        }
+      },
+      onComplete: () => {
+        this.moveTween = undefined;
+        this.position = target;
+        this.target = undefined;
+        this.view.place(target, this.depth());
+        this.view.setSquash(1, 1);
+        this.view.setShadowVisible(true);
+        this.landingSquash();
+        this.activity = 'reacting';
+        // Not a leg of a walk: a walk started now is a fresh one, with its
+        // own footsteps (the jump stopped the last ones).
+        if (onLand?.()) {
+          return;
+        }
+        this.rest = up ? 'sit' : 'stand';
+        gameSound.catArrived(this.name, this.rest);
+        this.settle();
+      },
+    });
+  }
+
+  /** A soft squash as the paws meet the sill or the floor. */
+  private landingSquash(): void {
+    if (this.reducedMotion) {
+      return;
+    }
+    const squash = { t: 0 };
+    this.squashTween = this.scene.tweens.add({
+      targets: squash,
+      t: 1,
+      duration: Timing.jumpSquash,
+      ease: 'Sine.easeOut',
+      yoyo: true,
+      onUpdate: () => {
+        this.view.setSquash(1 + 0.06 * squash.t, 1 - 0.06 * squash.t);
+      },
+      onComplete: () => {
+        this.squashTween = undefined;
+        this.view.setSquash(1, 1);
       },
     });
   }
