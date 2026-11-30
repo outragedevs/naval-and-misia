@@ -15,6 +15,8 @@ import {
   clampToRect,
   FLOOR_TOP,
   FIRST_ACTIVE_CAT,
+  handsOnTurn,
+  holdsTurn,
   HEADBUMP_PRESS,
   headbumpSpot,
   headContact,
@@ -30,6 +32,7 @@ import {
   walkArea,
   walkRoute,
   walkTarget,
+  propArtDepth,
   type CatSpot,
   type Point,
 } from './play';
@@ -47,6 +50,25 @@ import { PAINTED_ALPHA, type PartMasks } from './mask';
 import { drawnParts } from './shape';
 import type { Rect } from './layout';
 import { artSafeArea } from './room';
+import {
+  boxSpot,
+  cupContact,
+  cupFall,
+  cupSpot,
+  floorDepth,
+  frontProps,
+  sillSpot,
+  windowsill,
+  yarnCentre,
+  yarnContact,
+  yarnSpot,
+  yarnStart,
+} from './props';
+import { STAND_IN_MASKS } from './prop-masks.testing';
+import type { PropSpot } from './props';
+
+/** The windowsill of the sunny room, for planTap. */
+const SILL = windowsill(ROOM_LAYOUT);
 
 const safe = artSafeArea(ROOM_LAYOUT);
 
@@ -243,6 +265,7 @@ function floorTap(
     active,
     { naval: motion('naval'), misia: motion('misia') },
     { naval: areaOf('naval'), misia: areaOf('misia') },
+    SILL,
   );
   return {
     walker: active,
@@ -321,10 +344,11 @@ describe('spacing between walking cats', () => {
     // Misia waits for her turn.
     const walking = { naval: motionOf(START.naval, first.target), misia: motionOf(START.misia) };
     const tap = { kind: 'floor', point: { x: 920, y: 872 } } as const;
-    expect(planTap(tap, 'misia', walking, areas).action).toEqual({
+    expect(planTap(tap, 'misia', walking, areas, SILL).action).toEqual({
       kind: 'wait',
       cat: 'misia',
       point: tap.point,
+      tap,
     });
     // Her turn comes when Naval stands at his end point; her target keeps the
     // spacing from there.
@@ -483,21 +507,26 @@ describe('one cat walks at a time', () => {
   };
 
   it('lets the active cat wait while the other one walks', () => {
-    expect(planTap(floorAt(600, 850), 'misia', navalWalks, areas)).toEqual({
+    expect(planTap(floorAt(600, 850), 'misia', navalWalks, areas, SILL)).toEqual({
       active: 'misia',
-      action: { kind: 'wait', cat: 'misia', point: { x: 600, y: 850 } },
+      action: {
+        kind: 'wait',
+        cat: 'misia',
+        point: { x: 600, y: 850 },
+        tap: floorAt(600, 850),
+      },
     });
   });
 
   it('re-targets the walking cat at once', () => {
-    expect(planTap(floorAt(1400, 860), 'naval', navalWalks, areas).action).toMatchObject({
+    expect(planTap(floorAt(1400, 860), 'naval', navalWalks, areas, SILL).action).toMatchObject({
       kind: 'walk',
       cat: 'naval',
     });
   });
 
   it('selects a cat at once, also the waiting one, while the other walks', () => {
-    expect(planTap({ kind: 'cat', cat: 'misia' }, 'naval', navalWalks, areas)).toEqual({
+    expect(planTap({ kind: 'cat', cat: 'misia' }, 'naval', navalWalks, areas, SILL)).toEqual({
       active: 'misia',
       action: { kind: 'react', cat: 'misia', whileWalking: false },
     });
@@ -513,7 +542,7 @@ describe('one cat walks at a time', () => {
     const navalRoute = walkRoute(START.naval, navalTarget, [START.misia], areas.naval).points;
     const navalEnd = navalRoute.at(-1) ?? START.naval;
     const waiting = { naval: motionOf(START.naval, navalEnd), misia: motionOf(START.misia) };
-    expect(planTap(floorAt(600, 850), 'misia', waiting, areas).action.kind).toBe('wait');
+    expect(planTap(floorAt(600, 850), 'misia', waiting, areas, SILL).action.kind).toBe('wait');
     const misiaTarget = walkTarget({ x: 600, y: 850 }, START.misia, navalEnd, areas.misia);
     if (!misiaTarget) {
       throw new Error('no target');
@@ -1039,7 +1068,7 @@ describe('taps on walking cats', () => {
   };
 
   it('lets a walking cat react without changing its end point', () => {
-    const { action } = planTap({ kind: 'cat', cat: 'naval' }, 'naval', cats, areas);
+    const { action } = planTap({ kind: 'cat', cat: 'naval' }, 'naval', cats, areas, SILL);
     expect(action).toEqual({ kind: 'react', cat: 'naval', whileWalking: true });
     // A reaction carries no new target: the walk still ends where it was checked.
     expect('target' in action).toBe(false);
@@ -1047,7 +1076,13 @@ describe('taps on walking cats', () => {
 
   it('re-targets a walking cat only through the spacing rule', () => {
     // A floor tap right next to Misia walks the active, walking Naval.
-    const { action } = planTap({ kind: 'floor', point: { x: 1060, y: 740 } }, 'naval', cats, areas);
+    const { action } = planTap(
+      { kind: 'floor', point: { x: 1060, y: 740 } },
+      'naval',
+      cats,
+      areas,
+      SILL,
+    );
     if (action.kind !== 'walk') {
       throw new Error(`expected a walk, got ${action.kind}`);
     }
@@ -1068,6 +1103,7 @@ describe('taps on walking cats', () => {
           'naval',
           both,
           areas,
+          SILL,
         );
         if (action.kind === 'walk' && tooClose(action.target, both.misia.destination)) {
           problems.push(JSON.stringify(action.target));
@@ -1082,10 +1118,16 @@ describe('taps on walking cats', () => {
       naval: { position: { x: 1000, y: 800 }, destination: { x: 1300, y: 820 }, walking: true },
       misia: { position: { x: 1000, y: 800 }, destination: { x: 1000, y: 800 }, walking: false },
     };
-    const plan = planTap({ kind: 'floor', point: { x: 1000, y: 800 } }, 'naval', cornered, {
-      ...areas,
-      naval: { x: 950, y: 790, width: 100, height: 20 },
-    });
+    const plan = planTap(
+      { kind: 'floor', point: { x: 1000, y: 800 } },
+      'naval',
+      cornered,
+      {
+        ...areas,
+        naval: { x: 950, y: 790, width: 100, height: 20 },
+      },
+      SILL,
+    );
     expect(plan).toEqual({ active: 'naval', action: { kind: 'none' } });
   });
 });
@@ -1104,7 +1146,7 @@ describe('the active cat', () => {
 
   /** Resolves and plans a tap on the cats at their start, as RoomScene does. */
   function tapAt(point: Point, active: CatName, cats = atStart) {
-    return planTap(resolveTap(point, startSpots), active, cats, areas);
+    return planTap(resolveTap(point, startSpots), active, cats, areas, SILL);
   }
 
   it('is Naval before any cat was tapped', () => {
@@ -1147,7 +1189,7 @@ describe('the active cat', () => {
           if (tap.kind !== 'floor') {
             continue;
           }
-          const plan = planTap(tap, active, atStart, areas);
+          const plan = planTap(tap, active, atStart, areas, SILL);
           if (plan.active !== active || plan.action.kind !== 'walk' || plan.action.cat !== active) {
             problems.push(JSON.stringify({ active, x, y, plan }));
           }
@@ -1171,7 +1213,13 @@ describe('the active cat', () => {
       naval: { position: { x: 900, y: 800 }, destination: { x: 1400, y: 860 }, walking: true },
       misia: resting(START.misia),
     };
-    const plan = planTap({ kind: 'floor', point: { x: 600, y: 850 } }, 'naval', walking, areas);
+    const plan = planTap(
+      { kind: 'floor', point: { x: 600, y: 850 } },
+      'naval',
+      walking,
+      areas,
+      SILL,
+    );
     expect(plan).toEqual({
       active: 'naval',
       action: { kind: 'walk', cat: 'naval', target: { x: 600, y: 850 } },
@@ -1200,6 +1248,351 @@ describe('the active cat', () => {
     expect(tapAt({ x: 1000, y: 150 }, 'misia')).toEqual({
       active: 'misia',
       action: { kind: 'none' },
+    });
+  });
+});
+
+/** The yarn ball at its corner `at`, at the depth the scene draws it with (same fronts as `spot`). */
+const yarnAt = (at: Point) =>
+  yarnSpot(at, floorDepth(ROOM_LAYOUT, yarnContact(at).y, []), STAND_IN_MASKS);
+
+/** The frontmost depth of a prop's drawings. */
+const depthOf = (prop: PropSpot): number => Math.max(...prop.art.map((part) => part.depth));
+
+describe('scene 1: props and the windowsill', () => {
+  const atStart = { naval: resting(START.naval), misia: resting(START.misia) };
+  const naval = spot('naval', START.naval.x, START.naval.y);
+  const misia = spot('misia', START.misia.x, START.misia.y);
+  const yarnBall = yarnCentre(yarnStart(ROOM_LAYOUT));
+  const props = [
+    yarnAt(yarnStart(ROOM_LAYOUT)),
+    cupSpot(cupFall(ROOM_LAYOUT).from, 'shelf', 16, STAND_IN_MASKS),
+    boxSpot(ROOM_LAYOUT, STAND_IN_MASKS),
+    sillSpot(ROOM_LAYOUT, STAND_IN_MASKS),
+  ];
+  const tap = (point: Point, cats: CatSpot[] = [naval, misia]) => resolveTap(point, cats, props);
+
+  it('gives a floor tap near the yarn to the yarn: a prop wins over the floor', () => {
+    expect(tap({ x: yarnBall.x + 70, y: yarnBall.y + 40 })).toMatchObject({
+      kind: 'prop',
+      prop: 'yarn',
+    });
+    // Further away it is the floor again.
+    expect(tap({ x: yarnBall.x + 200, y: yarnBall.y + 120 }).kind).toBe('floor');
+  });
+
+  it('gives a tap on a cat drawn in front of the yarn to the cat', () => {
+    // Naval standing so that his torso covers the ball, a row nearer.
+    const over = spot('naval', yarnBall.x + 30, yarnBall.y + 61);
+    expect(onDrawnShape(over, yarnBall)).toBe(true);
+    expect(drawDepth('naval', over.depth)).toBeGreaterThan(props[0] ? depthOf(props[0]) : Infinity);
+    expect(tap(yarnBall, [over, misia])).toEqual({ kind: 'cat', cat: 'naval' });
+  });
+
+  it('gives a tap on the yarn rolled in front of a cat to the yarn (review case)', () => {
+    // From the room start, a tap at (506, 712) rolls the ball to its corner
+    // (691.4, 702.1): contact 769, nearer than Naval's ground line (761).
+    const rolled = { x: 691.4, y: 702.1 };
+    const yarn = yarnAt(rolled);
+    const point = { x: 705, y: 728 };
+    expect(onDrawnShape(naval, point)).toBe(true);
+    expect(depthOf(yarn)).toBeGreaterThan(drawDepth('naval', naval.depth));
+    expect(resolveTap(point, [naval, misia], [yarn])).toMatchObject({ kind: 'prop', prop: 'yarn' });
+    // The same ball a little further back is drawn behind Naval: his tap.
+    const behind = yarnAt({ x: rolled.x, y: rolled.y - 20 });
+    expect(depthOf(behind)).toBeLessThan(drawDepth('naval', naval.depth));
+    const point2 = { x: point.x, y: point.y - 20 };
+    expect(onDrawnShape(naval, point2)).toBe(true);
+    expect(resolveTap(point2, [naval, misia], [behind])).toEqual({ kind: 'cat', cat: 'naval' });
+  });
+
+  it("uses margins only where no art is hit: a cat's art in a prop's margin is the cat", () => {
+    const yarn = yarnAt({ x: 691.4, y: 702.1 });
+    const point = { x: 705, y: 670 };
+    expect(onDrawnShape(naval, point)).toBe(true);
+    expect(inside(yarn.target, point)).toBe(true);
+    expect(resolveTap(point, [naval, misia], [yarn])).toEqual({ kind: 'cat', cat: 'naval' });
+    // A corner of the ball's box off Naval's art is no art at all: there the
+    // margins decide. Naval's margin ends above the ball (at his legs), so the
+    // ball's margin takes it. (Cat margin before prop margin: see the box
+    // case above.)
+    const corner = [
+      { x: yarn.bounds.x + 2, y: yarn.bounds.y + 2 },
+      { x: yarn.bounds.x + yarn.bounds.width - 2, y: yarn.bounds.y + 2 },
+      { x: yarn.bounds.x + 2, y: yarn.bounds.y + yarn.bounds.height - 2 },
+      { x: yarn.bounds.x + yarn.bounds.width - 2, y: yarn.bounds.y + yarn.bounds.height - 2 },
+    ].find((candidate) => !onDrawnShape(naval, candidate));
+    if (!corner) {
+      throw new Error('every corner is on Naval');
+    }
+    expect(inside(catTouchTarget(naval.position, 'naval', RIGS.naval), corner)).toBe(false);
+    expect(resolveTap(corner, [naval, misia], [yarn])).toMatchObject({
+      kind: 'prop',
+      prop: 'yarn',
+    });
+  });
+
+  it('gives a cat on the sill its own art, and the sill the rest of the board', () => {
+    const up = spot('naval', SILL.seat.x, SILL.seat.y, { pose: 'sit' });
+    const sill = sillSpot(ROOM_LAYOUT, STAND_IN_MASKS, 12.01);
+    expect(drawDepth('naval', up.depth)).toBeGreaterThan(depthOf(sill));
+    // A paw on the board, drawn in front of the sill.
+    const paw = drawnLimbPixels(up).find(({ point }) => inside(sill.bounds, point))?.point;
+    if (!paw) {
+      throw new Error('no paw on the sill');
+    }
+    expect(resolveTap(paw, [up, misia], [sill])).toEqual({ kind: 'cat', cat: 'naval' });
+    // The board's far end, away from the cat.
+    const end = { x: sill.bounds.x + 6, y: sill.bounds.y + 10 };
+    expect(onDrawnShape(up, end)).toBe(false);
+    expect(resolveTap(end, [up, misia], [sill])).toMatchObject({
+      kind: 'prop',
+      prop: 'windowsill',
+    });
+  });
+
+  it('gives the box beside the fallen cup its own art: the cup is hit only where painted (review case)', () => {
+    const fall = cupFall(ROOM_LAYOUT);
+    const cup = cupSpot(
+      fall.rest,
+      'floor',
+      // As the scene draws it: in front of the box's front edge it overlaps.
+      floorDepth(ROOM_LAYOUT, cupContact(fall.rest).y, frontProps(ROOM_LAYOUT)),
+      STAND_IN_MASKS,
+    );
+    const room = [props[0], cup, props[2], props[3]].filter((prop) => prop !== undefined);
+    const at = (point: Point) => resolveTap(point, [naval, misia], room);
+    // Inside the fallen cup's box, but on its transparent corner: the box.
+    expect(inside(cup.bounds, { x: 420, y: 600 })).toBe(true);
+    expect(propArtDepth(cup, { x: 420, y: 600 })).toBeUndefined();
+    expect(at({ x: 420, y: 600 })).toMatchObject({ kind: 'prop', prop: 'box' });
+    // On the cup's painted middle (in front of the box): the cup.
+    expect(at({ x: fall.rest.x + 43, y: fall.rest.y + 49 })).toMatchObject({
+      kind: 'prop',
+      prop: 'cup',
+    });
+    // In the cup's margin, where no art is: the cup.
+    expect(at({ x: 400, y: 715 })).toMatchObject({ kind: 'prop', prop: 'cup' });
+    // In the margins of both cup and yarn: the prop whose middle is nearest.
+    expect(at({ x: 500, y: 690 })).toMatchObject({ kind: 'prop', prop: 'yarn' });
+    expect(at({ x: 470, y: 700 })).toMatchObject({ kind: 'prop', prop: 'cup' });
+  });
+
+  it("gives a tap on the box's drawing to the box, though it is inside a cat's margin", () => {
+    const point = { x: 600, y: 520 };
+    expect(onDrawnShape(naval, point)).toBe(false);
+    expect(inside(catTouchTarget(naval.position, 'naval', RIGS.naval), point)).toBe(true);
+    expect(tap(point)).toMatchObject({ kind: 'prop', prop: 'box' });
+  });
+
+  it("gives a tap in both margins to the cat: a cat's margin wins over a prop's", () => {
+    const point = { x: 640, y: 530 };
+    const box = boxSpot(ROOM_LAYOUT, STAND_IN_MASKS);
+    expect(onDrawnShape(naval, point)).toBe(false);
+    expect(inside(box.bounds, point)).toBe(false);
+    expect(inside(box.target, point)).toBe(true);
+    expect(inside(catTouchTarget(naval.position, 'naval', RIGS.naval), point)).toBe(true);
+    expect(tap(point)).toEqual({ kind: 'cat', cat: 'naval' });
+  });
+
+  it('gives the windowsill and the window above it to the sill, and leaves props without a scene-1 role as they were', () => {
+    expect(tap({ x: SILL.seat.x, y: SILL.rect.y + 5 })).toMatchObject({
+      kind: 'prop',
+      prop: 'windowsill',
+    });
+    expect(tap({ x: SILL.seat.x, y: 380 })).toMatchObject({ kind: 'prop', prop: 'windowsill' });
+    // The rug and the basket are floor; the dresser, the shelf and the
+    // pear print are wall, as before.
+    expect(tap({ x: 900, y: 800 }).kind).toBe('floor');
+    expect(tap({ x: 1550, y: 680 }).kind).toBe('floor');
+    expect(tap({ x: 1400, y: 380 }).kind).toBe('none');
+    expect(tap({ x: 450, y: 360 }).kind).toBe('none');
+    expect(tap({ x: 1490, y: 200 }).kind).toBe('none');
+  });
+
+  it('lets the yarn, the cup and the box answer without moving a cat or changing the active one', () => {
+    const navalWalks = {
+      ...atStart,
+      naval: { ...atStart.naval, walking: true, destination: { x: 1300, y: 800 } },
+    };
+    for (const prop of ['yarn', 'cup', 'box'] as const) {
+      for (const cats of [atStart, navalWalks]) {
+        const point = { x: 500, y: 500 };
+        expect(planTap({ kind: 'prop', prop, point }, 'misia', cats, areas, SILL)).toEqual({
+          active: 'misia',
+          action: { kind: 'prop', prop, point },
+        });
+      }
+    }
+  });
+
+  const sillTap = { kind: 'prop', prop: 'windowsill', point: { x: 1000, y: 470 } } as const;
+
+  it('sends the active cat below the window and up onto the sill', () => {
+    const { action } = planTap(sillTap, 'naval', atStart, areas, SILL);
+    if (action.kind !== 'climb') {
+      throw new Error(`expected a climb, got ${action.kind}`);
+    }
+    expect(action.cat).toBe('naval');
+    expect(action.target).toEqual(
+      walkTarget(SILL.floor, START.naval, START.misia, areaOf('naval')),
+    );
+    expect(tooClose(action.target, START.misia)).toBe(false);
+  });
+
+  it('lets a cat wait with a windowsill tap while the other cat walks or jumps', () => {
+    for (const other of [
+      { ...atStart.misia, walking: true },
+      { ...atStart.misia, airborne: true, onSill: true },
+    ]) {
+      expect(planTap(sillTap, 'naval', { ...atStart, misia: other }, areas, SILL).action).toEqual({
+        kind: 'wait',
+        cat: 'naval',
+        point: SILL.floor,
+        tap: sillTap,
+      });
+    }
+  });
+
+  it('brings the active cat only below the window while the other cat sits on the sill', () => {
+    const misiaUp = { naval: resting(START.naval), misia: { ...resting(SILL.seat), onSill: true } };
+    expect(planTap(sillTap, 'naval', misiaUp, areas, SILL).action).toEqual({
+      kind: 'walk',
+      cat: 'naval',
+      // The cat up there is out of the way: no spacing against it.
+      target: clampToRect(SILL.floor, areaOf('naval')),
+    });
+  });
+
+  it('treats a tap on the sill under a sitting cat as a tap on that cat', () => {
+    const navalUp = { naval: { ...resting(SILL.seat), onSill: true }, misia: resting(START.misia) };
+    expect(planTap(sillTap, 'naval', navalUp, areas, SILL)).toEqual({
+      active: 'naval',
+      action: { kind: 'react', cat: 'naval', whileWalking: false },
+    });
+  });
+
+  it('makes the cat on the sill jump down for the next floor tap, then walk on', () => {
+    const navalUp = { naval: { ...resting(SILL.seat), onSill: true }, misia: resting(START.misia) };
+    const floor = { kind: 'floor', point: { x: 600, y: 850 } } as const;
+    const { action } = planTap(floor, 'naval', navalUp, areas, SILL);
+    if (action.kind !== 'descend') {
+      throw new Error(`expected a descend, got ${action.kind}`);
+    }
+    expect(action.after).toEqual(floor);
+    expect(inside(areaOf('naval'), action.landing)).toBe(true);
+    expect(tooClose(action.landing, START.misia)).toBe(false);
+    // Once down, the same tap walks it there.
+    const down = { naval: resting(action.landing), misia: resting(START.misia) };
+    expect(planTap(action.after, 'naval', down, areas, SILL).action).toEqual({
+      kind: 'walk',
+      cat: 'naval',
+      target: { x: 600, y: 850 },
+    });
+  });
+
+  it('keeps every tap for a cat in the air until it has landed', () => {
+    const jumping = {
+      naval: {
+        position: { x: 990, y: 600 },
+        destination: SILL.seat,
+        walking: false,
+        airborne: true,
+        onSill: true,
+      },
+      misia: resting(START.misia),
+    };
+    const floor = { kind: 'floor', point: { x: 600, y: 850 } } as const;
+    expect(planTap(floor, 'naval', jumping, areas, SILL).action).toEqual({
+      kind: 'wait',
+      cat: 'naval',
+      point: floor.point,
+      tap: floor,
+    });
+    // A tap on the jumping cat cheers it on; it keeps jumping.
+    expect(planTap({ kind: 'cat', cat: 'naval' }, 'misia', jumping, areas, SILL)).toEqual({
+      active: 'naval',
+      action: { kind: 'react', cat: 'naval', whileWalking: true },
+    });
+    // The other cat waits for the jump like for a walk.
+    expect(planTap(floor, 'misia', jumping, areas, SILL).action.kind).toBe('wait');
+  });
+
+  it('lets the other cat walk anywhere on the floor while one sits on the sill', () => {
+    const navalUp = { naval: { ...resting(SILL.seat), onSill: true }, misia: resting(START.misia) };
+    const below = { kind: 'floor', point: { x: SILL.seat.x, y: FLOOR_TOP } } as const;
+    expect(planTap(below, 'misia', navalUp, areas, SILL).action).toEqual({
+      kind: 'walk',
+      cat: 'misia',
+      target: clampToRect(below.point, areaOf('misia')),
+    });
+    expect(walkTarget(below.point, START.misia, undefined, areaOf('misia'))).toEqual(
+      clampToRect(below.point, areaOf('misia')),
+    );
+  });
+
+  describe('handing the turn on when a walk or jump ends', () => {
+    const navalUp = { naval: { ...resting(SILL.seat), onSill: true }, misia: resting(START.misia) };
+    const misiaUp = { naval: resting(START.naval), misia: { ...resting(SILL.seat), onSill: true } };
+    const floorFar = { kind: 'floor', point: { x: 1400, y: 860 } } as const;
+    const wall = { kind: 'none' } as const;
+
+    it('hands it on after a reaction: a sill tap kept during the jump up (review case)', () => {
+      // Naval landed on the sill with a second sill tap kept from the air.
+      const { action } = planTap(sillTap, 'naval', navalUp, areas, SILL);
+      expect(action.kind).toBe('react');
+      expect(handsOnTurn(action, false)).toBe(true);
+    });
+
+    it('hands it on whenever the turn ends in anything but a walk or jump', () => {
+      const cases = [
+        // A reaction (above), a prop's answer, nothing at all.
+        planTap(sillTap, 'naval', navalUp, areas, SILL).action,
+        planTap(
+          { kind: 'prop', prop: 'box', point: { x: 500, y: 560 } },
+          'naval',
+          atStart,
+          areas,
+          SILL,
+        ).action,
+        planTap(wall, 'naval', atStart, areas, SILL).action,
+        // No allowed spot at all: no walk.
+        planTap(
+          floorFar,
+          'naval',
+          atStart,
+          { ...areas, naval: { x: START.misia.x, y: START.misia.y, width: 0, height: 0 } },
+          SILL,
+        ).action,
+      ];
+      expect(cases.map((action) => action.kind)).toEqual(['react', 'prop', 'none', 'none']);
+      for (const action of cases) {
+        expect(holdsTurn(action)).toBe(false);
+        expect(handsOnTurn(action, false)).toBe(true);
+      }
+      // No kept tap at all.
+      expect(handsOnTurn(undefined, false)).toBe(true);
+    });
+
+    it('hands it on after a walk that could not start (an empty route)', () => {
+      const { action } = planTap(floorFar, 'naval', atStart, areas, SILL);
+      expect(action.kind).toBe('walk');
+      expect(handsOnTurn(action, false)).toBe(true);
+    });
+
+    it('keeps it while the cat walks or jumps on, the sill occupied or not', () => {
+      const moves = [
+        planTap(floorFar, 'naval', atStart, areas, SILL).action,
+        planTap(sillTap, 'naval', atStart, areas, SILL).action,
+        planTap(floorFar, 'naval', navalUp, areas, SILL).action,
+        // The other cat sits up there: the active cat only walks below the window.
+        planTap(sillTap, 'naval', misiaUp, areas, SILL).action,
+      ];
+      expect(moves.map((action) => action.kind)).toEqual(['walk', 'climb', 'descend', 'walk']);
+      for (const action of moves) {
+        expect(holdsTurn(action)).toBe(true);
+        expect(handsOnTurn(action, true)).toBe(false);
+      }
     });
   });
 });

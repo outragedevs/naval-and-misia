@@ -868,6 +868,10 @@ export const GAME_CUES = Object.freeze([
   'cat-purr',
   'cat-purr-two',
   'cat-yawn',
+  'cat-jump',
+  'obj-yarn',
+  'obj-cup-fall',
+  'obj-box-tail',
 ]);
 
 /**

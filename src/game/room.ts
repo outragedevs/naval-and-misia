@@ -229,7 +229,13 @@ export function sunnyProps(layout: RoomLayout): PlacedProp[] {
   return sorted.map(({ entry }, order): PlacedProp => Object.assign({ order }, entry));
 }
 
-/** Prop file names the sunny room needs (each loaded once). */
+/**
+ * Drawings of a prop's other state that free play switches to: the cup lies
+ * on the floor as `cup-fallen` after it fell off the shelf.
+ */
+export const STATE_DRAWINGS = ['cup-fallen'] as const;
+
+/** Prop file names the sunny room needs, state drawings included (each loaded once). */
 export function sunnyPropFiles(): string[] {
-  return [...SUNNY_PROPS, 'treat'];
+  return [...SUNNY_PROPS, 'treat', ...STATE_DRAWINGS];
 }

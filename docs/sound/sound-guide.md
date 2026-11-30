@@ -168,7 +168,7 @@ The export writes:
   Android Chrome alike. A stereo master is averaged to mono, which never makes
   a sample louder; the levels of the masters are otherwise kept. All 73 files
   together are about 3 MB; the game downloads only the cues it uses
-  (about 1 MB for free play today).
+  (about 1.2 MB for free play today).
 - `index.json`, listing each cue with its kind, loop flag and files, and for
   each file the SHA-256 of its master (`source`) and of the encoded file
   itself (`fileSha256`). The game takes the file names from it and ignores
@@ -361,7 +361,8 @@ still runs, and it is dropped if it would start more than half a second
 after that moment, already while it waits. Later, a one-shot whose file
 arrives more than half a second late is skipped, and so is the purr after a
 head bump (a loop that fades out by itself after a hold), so it never plays
-long after the cats parted. When either cat walks off, the purr ends: one
+long after the cats parted. When either cat walks off or jumps (onto the
+windowsill or down from it), the purr ends: one
 that has not started yet is cancelled, one already playing fades out within
 half a second. When the room scene shuts down (a restart), every reaction of
 its cats ends with it: a purr, yawn, meow, head bump or footsteps still
@@ -401,8 +402,13 @@ purr whose tab was hidden for 0.7 s just after it was scheduled 0.8 s ahead
 still starts on time, a yawn whose file decoded while the page was hidden
 starts when the page comes back if its moment passed less than half a second
 ago, and a sound hidden for minutes does not start at all. A sound that had already started
-resumes where it was. Which game event plays which cue is written down in
-`src/sound/events.ts`.
+resumes where it was. In free play the props answer with their own cues: a
+rolling yarn ball (`obj-yarn`, restarted by every new tap), the cup tipping
+off the shelf (`obj-cup-fall`, which holds the clink and the roll that
+follow), the box (`obj-box-tail`) and a cat jumping onto the windowsill or
+down from it (`cat-jump`). A fallen cup nudged again rolls silently: no cue
+fits it, and the game adds no sounds of its own. Which game event plays
+which cue is written down in `src/sound/events.ts`.
 
 ## Tools
 

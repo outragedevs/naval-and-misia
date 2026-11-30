@@ -18,6 +18,17 @@ export type SoundEvent =
   | { readonly type: 'walk-stop'; readonly cat: CatName }
   | { readonly type: 'arrive'; readonly cat: CatName; readonly rest: RestPose }
   | { readonly type: 'headbump'; readonly cats: readonly CatName[] }
+  /** A cat jumps onto the windowsill or down from it. */
+  | { readonly type: 'jump'; readonly cat: CatName }
+  /** The yarn ball rolls after a tap. */
+  | { readonly type: 'yarn-roll' }
+  /** The cup tips off the shelf (its cue holds the clink and the roll that follow). */
+  | { readonly type: 'cup-fall' }
+  /**
+   * The cardboard box answers a tap. Its cue is the tail swishing inside the
+   * box; until there is art for the tail, the box itself wobbles to it.
+   */
+  | { readonly type: 'box-tap' }
   /** The room scene shuts down (a restart): its cats' reactions end with it. */
   | { readonly type: 'room-leave' };
 
@@ -92,6 +103,10 @@ export const Channel = {
   voice: (cat: CatName) => `voice:${cat}`,
   steps: (cat: CatName) => `steps:${cat}`,
   yawn: (cat: CatName) => `yawn:${cat}`,
+  jump: (cat: CatName) => `jump:${cat}`,
+  yarn: 'yarn',
+  cup: 'cup',
+  box: 'box',
 } as const;
 
 function play(
@@ -186,6 +201,20 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
           fadeOut: Timing.purrFadeOut,
         }),
       ];
+    case 'jump':
+      return [
+        stop(Channel.yawn(event.cat), Timing.edge),
+        // A jump parts a head bump like walking off does (see walk-start).
+        stop(Channel.purr, Timing.purrPart),
+        play(Channel.jump(event.cat), [Cue.jump]),
+      ];
+    case 'yarn-roll':
+      // A new swat restarts the roll, and its sound with it.
+      return [play(Channel.yarn, [Cue.yarn])];
+    case 'cup-fall':
+      return [play(Channel.cup, [Cue.cupFall])];
+    case 'box-tap':
+      return [play(Channel.box, [Cue.boxTail])];
     case 'room-leave':
       // Every reaction channel: what waits or is scheduled is dropped, what
       // plays fades. The ambience belongs to the room, which comes back, and
@@ -193,10 +222,14 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
       return [
         stop(Channel.headbump, Timing.leave),
         stop(Channel.purr, Timing.leave),
+        stop(Channel.yarn, Timing.leave),
+        stop(Channel.cup, Timing.leave),
+        stop(Channel.box, Timing.leave),
         ...CAT_NAMES.flatMap((cat) => [
           stop(Channel.voice(cat), Timing.leave),
           stop(Channel.yawn(cat), Timing.leave),
           stop(Channel.steps(cat), Timing.leave),
+          stop(Channel.jump(cat), Timing.leave),
         ]),
       ];
   }

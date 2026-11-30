@@ -23,6 +23,28 @@ Status: early prototype. The first planned scenario is described in
 
 The full list is in [`docs/design-principles.md`](docs/design-principles.md).
 
+## What the room does today
+
+Scene 1 of the scenario, free cat play, is playable:
+
+- Tapping a cat makes it the active cat; it looks happy and answers with its
+  voice. A floor tap walks the active cat there, around the other cat. Only
+  one cat walks at a time; the other waits for its turn. A walk that ends
+  next to the other cat leads to a head bump and a purr.
+- The yarn ball rolls away from the finger, as often as it is tapped.
+- The cup falls off the shelf with a clink and rolls away; it never breaks.
+  Tapped on the floor, it rolls a little again.
+- A tap on the windowsill sends the active cat below the window and up onto
+  the sill, where it sits; the next floor tap makes it jump down and walk
+  there. The sill holds one cat.
+- The cardboard box wobbles with the sound of a tail swishing inside. The
+  tail itself still needs art (see the scenario).
+
+Where the finger lands on painted art, whatever is drawn in front answers, a
+cat or a prop; transparent parts of a drawing never count. Only off all art do
+the generous margins around cats, then props, apply, and then the floor. Taps
+during a reaction are kept or pass softly; nothing can get stuck.
+
 ## Target devices
 
 Landscape on small phones (about 19.5:9) and low-end Android tablets (about

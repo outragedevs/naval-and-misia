@@ -125,6 +125,11 @@ export class CatView {
     this.shadow.setDepth(depth - 0.25);
   }
 
+  /** Shows or hides the ground shadow (hidden while the cat is in the air). */
+  setShadowVisible(visible: boolean): void {
+    this.shadow.setVisible(visible);
+  }
+
   /** 1 faces right (as drawn), -1 faces left. */
   setFacing(facing: 1 | -1): void {
     this.facing = facing;

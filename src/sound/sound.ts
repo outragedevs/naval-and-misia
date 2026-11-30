@@ -82,6 +82,23 @@ export const gameSound = {
     dispatch({ type: 'headbump', cats });
   },
 
+  /** A cat jumps onto the windowsill or down from it. */
+  catJumped(cat: CatName): void {
+    dispatch({ type: 'jump', cat });
+  },
+
+  yarnRolled(): void {
+    dispatch({ type: 'yarn-roll' });
+  },
+
+  cupFell(): void {
+    dispatch({ type: 'cup-fall' });
+  },
+
+  boxTapped(): void {
+    dispatch({ type: 'box-tap' });
+  },
+
   /** The room scene shuts down: the cats' reactions end with it. */
   roomLeft(): void {
     dispatch({ type: 'room-leave' });
