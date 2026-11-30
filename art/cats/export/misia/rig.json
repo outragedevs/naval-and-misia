@@ -15,6 +15,15 @@
       "eyes-half"
     ]
   },
+  "anchors": {
+    "mouth": {
+      "part": "mouth",
+      "offset": [
+        0.9648622152440841,
+        4.770164483953316
+      ]
+    }
+  },
   "parts": [
     {
       "id": "body",

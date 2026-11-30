@@ -1,6 +1,7 @@
 """Export trimmed 2x textures and a nested, joint-relative game rig."""
 import copy
 import json
+import math
 import re
 import subprocess
 import tempfile
@@ -84,8 +85,12 @@ def export(cat):
     shown = [p["id"] for p in parts if p["id"] in eyes and p["visible"]]
     if len(shown) != 1:
         raise SystemExit(f"{cat}.svg must show exactly one eye variant, found {shown}")
+    # Lip contact is (236,116) in the unbaked face, relative to mouth pivot (234,110).
+    a = math.radians(7)
+    lip = (2*1.06, 6*.99) if cat == "naval" else (2*math.cos(a)-6*math.sin(a), 2*math.sin(a)+6*math.cos(a))
+    anchors = {"mouth":{"part":"mouth","offset":[d*scale for d in lip]}}
     write_json(dest/"rig.json", dict(size=[w,h], ground=ground, standingHeight=ground-top,
-                                     pixelRatio=2, variants={"eyes":eyes}, parts=parts))
+                                     pixelRatio=2, variants={"eyes":eyes}, anchors=anchors, parts=parts))
     result = {}
     for path in sorted(Path("poses").glob(f"{cat}-*.json")):
         recipe = json.loads(path.read_text())

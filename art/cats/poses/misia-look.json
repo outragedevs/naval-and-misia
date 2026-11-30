@@ -1,0 +1,63 @@
+{
+  "head": {
+    "rotate": 22,
+    "translate": [
+      11,
+      21
+    ],
+    "scale": [
+      0.87,
+      0.98
+    ]
+  },
+  "ear-l": {
+    "rotate": 20,
+    "translate": [
+      0,
+      0
+    ],
+    "scale": [
+      1,
+      1
+    ]
+  },
+  "ear-r": {
+    "rotate": 13,
+    "translate": [
+      0,
+      0
+    ],
+    "scale": [
+      1,
+      1
+    ]
+  },
+  "eyes-wide": {
+    "translate": [
+      5,
+      2
+    ],
+    "visible": true
+  },
+  "muzzle": {
+    "translate": [
+      5,
+      2
+    ]
+  },
+  "mouth": {
+    "translate": [
+      5,
+      2
+    ]
+  },
+  "whiskers": {
+    "translate": [
+      2,
+      1
+    ]
+  },
+  "eyes-open": {
+    "visible": false
+  }
+}

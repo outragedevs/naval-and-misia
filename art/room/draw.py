@@ -180,6 +180,12 @@ prop('basket',162,125,1355,595,58,basket)
 arms=line('M12 41L50 7Q56 1 63 6M96 43L135 12Q144 4 151 12','#d74638',10)
 lens=line('M3 37Q17 26 44 34Q51 38 46 51Q40 67 23 63Q9 61 3 37ZM54 38Q73 28 96 35Q99 53 85 62Q63 71 54 38ZM46 39Q51 33 57 39','#7b554a',5)
 prop('glasses',158,71,1262,647,54,group(arms+lens,'translate(0 3)'))
+# Suspended from the near earpiece. The distant lens turns away from us.
+held_grip=[5,7]
+held=line('M4 8Q7 2 12 7Q19 16 32 34','#d74638',5)
+held+=line('M76 45Q66 34 59 29Q56 27 53 30','#b44c40',3.6)
+held+=line('M32 34Q44 32 55 40Q54 55 44 55Q33 53 32 34ZM63 43Q69 41 77 45Q76 58 69 58Q63 57 63 43ZM54 44Q58 39 63 46','#735049',3.8)
+save('props','glasses-held',81,62,held)
 peek=path('M4 35Q7 23 21 20L95 5Q104 3 105 10Q106 16 98 18L26 32Q20 33 17 41Q14 48 8 46Q1 44 4 35Z','#ee4836')
 prop('glasses-peek',110,50,1284,640,54,peek)
 # Side-opening carton and its lower lip.
@@ -248,4 +254,4 @@ def sample_edges(filename):
 
 bg_edge={side:paint['color'] for side,paint in sample_edges('bg/room-bg.svg').items()}
 light_edge={name:sample_edges(f'light/light-{name}.svg') for name in ('dim','sunny','evening')}
-Path('layout.json').write_text(json.dumps(dict(canvas=[2000,1000],background=dict(**bounds,side_margin=SIDE_MARGIN,edge=bg_edge),light=dict(**bounds,side_margin=SIDE_MARGIN,edge=light_edge),anchor='top-left',cat_z=50,props=layers),indent=2)+'\n')
+Path('layout.json').write_text(json.dumps(dict(canvas=[2000,1000],background=dict(**bounds,side_margin=SIDE_MARGIN,edge=bg_edge),light=dict(**bounds,side_margin=SIDE_MARGIN,edge=light_edge),anchor='top-left',cat_z=50,props=layers,held={'glasses-held':dict(grip=held_grip)}),indent=2)+'\n')
