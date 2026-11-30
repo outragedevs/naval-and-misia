@@ -14,7 +14,7 @@ def load(folder):
     return rig, poses, textures
 
 
-def compose(rig, pose, textures, only=None, drawn=None):
+def compose(rig, pose, textures, only=None, drawn=None, marker=None):
     """Build one pose as SVG; with `only`, draw just that part's texture but keep every transform.
     Visible part ids are appended to `drawn` in drawing order."""
     w,h = rig["size"]
@@ -45,6 +45,9 @@ def compose(rig, pose, textures, only=None, drawn=None):
                 ox,oy = p["origin"]
                 ET.SubElement(group,"image",x=str(-ox*iw),y=str(-oy*ih),width=str(iw),height=str(ih),
                               attrib={"xlink:href":"data:image/png;base64,"+textures[key]})
+            if marker and key == marker["part"]:
+                x, y = marker["offset"]
+                ET.SubElement(group, "circle", cx=str(x), cy=str(y), r="3", fill="#e34053")
             draw(key, group)
     draw(None,root)
     return root

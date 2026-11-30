@@ -41,6 +41,7 @@ art/helenka/posed/
 art/helenka/export/*/verify/
 art/helenka/review/
 art/room/comp/
+art/cats/review/*.png
 
 # Python bytecode from the art scripts
 __pycache__/

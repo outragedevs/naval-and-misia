@@ -1,4 +1,349 @@
 {
+  "carry-walk-a": {
+    "parts": {
+      "body": {
+        "rotate": 2,
+        "translate": [
+          0.0,
+          2.3085106382978724
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "head": {
+        "rotate": -19,
+        "translate": [
+          5.386524822695035,
+          -3.078014184397163
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "tail": {
+        "rotate": 18,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-fl": {
+        "rotate": -28,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-fl": {
+        "rotate": 18,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-fr": {
+        "rotate": 13,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-fr": {
+        "rotate": 24,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-bl": {
+        "rotate": 24,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-bl": {
+        "rotate": -13,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-br": {
+        "rotate": -33,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-br": {
+        "rotate": 33,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "tail-2": {
+        "rotate": -12,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "ear-l": {
+        "rotate": 6,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      }
+    },
+    "eyes": "eyes-open"
+  },
+  "carry-walk-b": {
+    "parts": {
+      "body": {
+        "rotate": -2,
+        "translate": [
+          0.0,
+          -0.7695035460992907
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "head": {
+        "rotate": -15,
+        "translate": [
+          5.386524822695035,
+          -3.078014184397163
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "tail": {
+        "rotate": 18,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-fl": {
+        "rotate": 13,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-fl": {
+        "rotate": 24,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-fr": {
+        "rotate": -28,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-fr": {
+        "rotate": 18,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-bl": {
+        "rotate": -33,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-bl": {
+        "rotate": 33,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "leg-br": {
+        "rotate": 24,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-br": {
+        "rotate": -13,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "tail-2": {
+        "rotate": -12,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "ear-l": {
+        "rotate": 6,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      }
+    },
+    "eyes": "eyes-open"
+  },
+  "carry": {
+    "parts": {
+      "head": {
+        "rotate": -17,
+        "translate": [
+          5.386524822695035,
+          -3.078014184397163
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "tail": {
+        "rotate": 18,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "tail-2": {
+        "rotate": -12,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "ear-l": {
+        "rotate": 6,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      }
+    },
+    "eyes": "eyes-open"
+  },
   "eat": {
     "parts": {
       "body": {
@@ -146,6 +491,68 @@
     },
     "eyes": "eyes-happy"
   },
+  "look": {
+    "parts": {
+      "head": {
+        "rotate": 22,
+        "translate": [
+          8.464539007092197,
+          16.159574468085104
+        ],
+        "scale": [
+          0.87,
+          0.98
+        ]
+      },
+      "ear-l": {
+        "rotate": 20,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "ear-r": {
+        "rotate": 13,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "eyes-wide": {
+        "translate": [
+          3.8475177304964534,
+          1.5390070921985815
+        ]
+      },
+      "muzzle": {
+        "translate": [
+          3.8475177304964534,
+          1.5390070921985815
+        ]
+      },
+      "mouth": {
+        "translate": [
+          3.8475177304964534,
+          1.5390070921985815
+        ]
+      },
+      "whiskers": {
+        "translate": [
+          1.5390070921985815,
+          0.7695035460992907
+        ]
+      }
+    },
+    "eyes": "eyes-wide"
+  },
   "push": {
     "parts": {
       "body": {
@@ -267,6 +674,110 @@
         "scale": [
           1,
           1
+        ]
+      }
+    },
+    "eyes": "eyes-open"
+  },
+  "reach-under": {
+    "parts": {
+      "body": {
+        "rotate": 0,
+        "translate": [
+          -6.156028368794326,
+          -1.5390070921985815
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "torso": {
+        "rotate": 27,
+        "translate": [
+          0.0,
+          18.46808510638298
+        ],
+        "scale": [
+          1,
+          0.84
+        ]
+      },
+      "head": {
+        "rotate": 9,
+        "translate": [
+          10.77304964539007,
+          60.02127659574467
+        ],
+        "scale": [
+          0.86,
+          0.83
+        ]
+      },
+      "leg-fl": {
+        "rotate": -80,
+        "translate": [
+          18.46808510638298,
+          40.78368794326241
+        ],
+        "scale": [
+          1,
+          1.16
+        ]
+      },
+      "paw-fl": {
+        "rotate": 65,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          0.77
+        ]
+      },
+      "leg-fr": {
+        "rotate": 18,
+        "translate": [
+          -3.8475177304964534,
+          29.241134751773046
+        ],
+        "scale": [
+          1,
+          0.64
+        ]
+      },
+      "leg-bl": {
+        "rotate": 12,
+        "translate": [
+          0.0,
+          2.3085106382978724
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "paw-bl": {
+        "rotate": -18,
+        "translate": [
+          0.0,
+          0.0
+        ],
+        "scale": [
+          1,
+          1
+        ]
+      },
+      "tail": {
+        "rotate": -31,
+        "translate": [
+          2.3085106382978724,
+          9.23404255319149
+        ],
+        "scale": [
+          0.9,
+          0.68
         ]
       }
     },

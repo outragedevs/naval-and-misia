@@ -8,6 +8,7 @@
 # failed build leaves the committed export untouched. Starting from an empty
 # copy also means renamed or deleted poses leave nothing behind.
 set -eu
+CDPATH='' cd -- "$(dirname -- "$0")"
 # Only one build may run in this folder at a time; otherwise two runs could
 # interleave their installs. mkdir is atomic, so the lock is a directory that
 # records the owner's PID. A lock whose owner is gone may be taken over; the
@@ -48,15 +49,17 @@ echo $$ >"$lock/pid"
 stage=$(mktemp -d "$PWD/.build.XXXXXX")
 work=$stage/work
 mkdir "$work" "$stage/old"
-cp design.py pose.py export.py verify.py compare.py render.sh "$work/"
+cp design.py pose.py export.py verify.py compare.py anchors.py render.sh "$work/"
 (
   cd "$work"
-  mkdir -p poses posed
+  mkdir -p poses posed tmp
+  export TMPDIR="$PWD/tmp" MAGICK_TEMPORARY_PATH="$PWD/tmp"
   python3 design.py
   python3 export.py
   python3 verify.py
   ./render.sh
   python3 compare.py
+  python3 anchors.py
 )
 # The review renders in out/ are installed with the other outputs, so nothing
 # runs after the install that could fail the build. Files in the old out/

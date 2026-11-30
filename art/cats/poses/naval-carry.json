@@ -1,0 +1,46 @@
+{
+  "head": {
+    "rotate": -13,
+    "translate": [
+      7,
+      -4
+    ],
+    "scale": [
+      1,
+      1
+    ]
+  },
+  "tail": {
+    "rotate": 29,
+    "translate": [
+      0,
+      0
+    ],
+    "scale": [
+      1,
+      1
+    ]
+  },
+  "tail-2": {
+    "rotate": -9,
+    "translate": [
+      0,
+      0
+    ],
+    "scale": [
+      1,
+      1
+    ]
+  },
+  "ear-l": {
+    "rotate": 6,
+    "translate": [
+      0,
+      0
+    ],
+    "scale": [
+      1,
+      1
+    ]
+  }
+}
