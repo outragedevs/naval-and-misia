@@ -129,7 +129,19 @@ def make(n):
     scared.update({'leg-fl':rot(14,0,0,(1,.81)),'paw-fl':rot(-30),'leg-fr':rot(13,0,0,(1,.8)),'paw-fr':rot(-27),'leg-bl':rot(-17,0,1,(1,.69)),'paw-bl':rot(39),'leg-br':rot(-19,0,0,(1,.68)),'paw-br':rot(36)})
     bump={'body':rot(5,0,-3.5),'head':rot(24,4,19) if naval else rot(6,5,-3),'tail':rot(6),**expression('happy')}
     push={'body':rot(9,-10,11),'head':rot(-9,14,5),'leg-fl':rot(-71,0,23),'paw-fl':rot(-14),'leg-fr':rot(-65,0,9),'paw-fr':rot(-21),'leg-bl':rot(20),'paw-bl':rot(-32),'leg-br':rot(26),'paw-br':rot(-29),'tail':rot(-12)}
-    for name,pose in {'stand':{},'sit':sit,'walk-a':walk(1),'walk-b':walk(-1),'sleep':sleep,'happy':{**expression('happy'),'head':rot(-6),'tail':rot(24)},'scared':scared,'eat':eat,'headbump':bump,'push':push}.items():
+    # Scene 2: open eyes and one long probing foreleg distinguish reach from eat.
+    reach={'body':rot(0,-8,-2),'torso':rot(27,0,24,(1,.84)),'head':rot(9,14,78,(.86,.83)),
+           'leg-fl':rot(-80,24,53,(1,1.16)),'paw-fl':rot(65,0,0,(1,.77)),'leg-fr':rot(18,-5,38,(1,.64)),
+           'leg-bl':rot(12,0,3),'paw-bl':rot(-18),'tail':rot(-31,3,12,(.90,.68))}
+    carry={'head':rot(-13 if naval else -17,7,-4),'tail':rot(29 if naval else 18),'tail-2':rot(-9 if naval else -12),'ear-l':rot(6)}
+    def stride(sign):
+        return {**walk(sign), **carry, 'head':{**carry['head'],'rotate':carry['head']['rotate']-sign*2}}
+    look={'head':rot(22,11,21,(.87,.98)),'ear-l':rot(20),'ear-r':rot(13),
+          **{part:{'translate':[5,2]} for part in ('eyes-wide','muzzle','mouth','whiskers')},'eyes-open':{'visible':False}}
+    look['eyes-wide']['visible']=True
+    look['whiskers']={'translate':[2,1]}
+    scene={'reach-under':reach,'carry':carry,'carry-walk-a':stride(1),'carry-walk-b':stride(-1),'look':look}
+    for name,pose in {**scene,'stand':{},'sit':sit,'walk-a':walk(1),'walk-b':walk(-1),'sleep':sleep,'happy':{**expression('happy'),'head':rot(-6),'tail':rot(24)},'scared':scared,'eat':eat,'headbump':bump,'push':push}.items():
         Path(f'poses/{n}-{name}.json').write_text(json.dumps(pose,indent=2)+'\n')
         ET.ElementTree(apply(n+'.svg',pose)).write(f'posed/{n}-{name}.svg',encoding='unicode')
 

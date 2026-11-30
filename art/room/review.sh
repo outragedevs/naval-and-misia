@@ -63,6 +63,8 @@ for crop in tall extreme ultrawide; do
   magick montage "out/comp-morning-$crop.png" "out/comp-sunny-$crop.png" "out/comp-evening-$crop.png" -tile "$tile" -geometry +2+0 "out/review-$crop.png"
 done
 
+python3 "$room/review-held.py"
+
 mkdir "$stage/old"
 # Roll back earlier renames if a later installation fails.
 trap '' HUP INT TERM
