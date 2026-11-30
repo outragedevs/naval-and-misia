@@ -69,6 +69,12 @@ export interface RoomLayout {
   };
   readonly cat_z: number;
   readonly props: Readonly<Record<string, PropPlacement>>;
+  /**
+   * Props drawn only while someone holds them (not placed in the room, not
+   * tappable): `grip` is where the hand or mouth holds the drawing, in the
+   * prop's own units from its top-left corner, for a right-facing holder.
+   */
+  readonly held?: Readonly<Record<string, { readonly grip: Vec2 }>>;
 }
 
 type Json = Readonly<Record<string, unknown>>;
@@ -130,7 +136,10 @@ function isRoomLayout(value: unknown): value is RoomLayout {
       (edge) => isRecord(edge) && isEdgePaint(edge.top) && isEdgePaint(edge.bottom),
     ) &&
     isRecord(props) &&
-    Object.values(props).every(isProp)
+    Object.values(props).every(isProp) &&
+    (value.held === undefined ||
+      (isRecord(value.held) &&
+        Object.values(value.held).every((held) => isRecord(held) && isVec2(held.grip))))
   );
 }
 

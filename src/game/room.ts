@@ -202,6 +202,15 @@ export function propPosition(layout: RoomLayout, name: string): readonly [number
   return prop.positions?.[ROOM_STATE] ?? [prop.x, prop.y];
 }
 
+/**
+ * Where a blocking prop goes once it is moved aside (scene 2: Naval pushes
+ * the basket): its sunny position in the layout, as compose.py places it.
+ */
+export function asidePosition(layout: RoomLayout, name: string): readonly [number, number] {
+  const prop = placement(layout, name);
+  return prop.positions?.[ROOM_STATE] ?? [prop.x, prop.y];
+}
+
 /** One prop image placed in art coordinates. */
 export interface PlacedProp {
   /** Prop file name without `.svg`. */
@@ -250,12 +259,20 @@ export function sunnyProps(layout: RoomLayout): PlacedProp[] {
 }
 
 /**
- * Drawings of a prop's other state that free play switches to: the cup lies
- * on the floor as `cup-fallen` after it fell off the shelf.
+ * Drawings of a prop's other state that the game switches to: the cup lies
+ * on the floor as `cup-fallen` after it fell off the shelf, and the whole
+ * `glasses` lie in view once Naval has pushed the basket aside (scene 2).
  */
-export const STATE_DRAWINGS = ['cup-fallen'] as const;
+export const STATE_DRAWINGS = ['cup-fallen', 'glasses'] as const;
 
-/** Prop file names the sunny room needs, state drawings included (each loaded once). */
+/**
+ * Drawings of props only drawn while someone holds them (layout.json
+ * `held`): the glasses as Misia carries them and hands them over. Not room
+ * props: never placed, never tappable, no hit mask.
+ */
+export const HELD_DRAWINGS = ['glasses-held'] as const;
+
+/** Prop file names the sunny room needs, state and held drawings included (each loaded once). */
 export function sunnyPropFiles(): string[] {
-  return [...SUNNY_PROPS, 'treat', ...STATE_DRAWINGS];
+  return [...SUNNY_PROPS, 'treat', ...STATE_DRAWINGS, ...HELD_DRAWINGS];
 }

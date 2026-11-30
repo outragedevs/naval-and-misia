@@ -27,6 +27,8 @@ import type { PlayAction, SoundAction, StopAction } from './events';
 import { GESTURE_EVENTS, startsAudio } from './gesture';
 import {
   chainedStart,
+  arrivedFileStarts,
+  dropsLateFile,
   ongoing,
   shortenedFade,
   startLimit,
@@ -66,6 +68,8 @@ interface VariantRef {
 interface VoiceTiming {
   readonly traits: StartTraits;
   readonly due: Due;
+  /** The channel's token when the sound was asked for: a stop since then cancels it. */
+  readonly token: number;
   readonly options: VoiceOptions;
   readonly variant: VariantRef;
 }
@@ -98,6 +102,8 @@ interface ChannelState {
   /** Changes whenever the channel is stopped or restarted; stale callbacks compare it. */
   token: number;
   busy: boolean;
+  /** How many voices have been started on the channel so far (never reset). */
+  starts: number;
   readonly voices: Set<Voice>;
   /**
    * Voices fading out after a stop, with the time each fade ends, kept until
@@ -182,6 +188,32 @@ export class SoundEngine {
     this.startWhenReady();
   }
 
+  /**
+   * Whether a cue on `channel` could start right now: audio exists in this
+   * browser, a first gesture has unlocked it, it runs (page shown) with the
+   * catalog known, the cue is in it, and nothing plays on the channel.
+   */
+  lineStatus(
+    channel: string,
+    pool: readonly string[],
+  ): {
+    audio: boolean;
+    unlocked: boolean;
+    running: boolean;
+    known: boolean;
+    busy: boolean;
+    starts: number;
+  } {
+    return {
+      audio: audioContextConstructor() !== null,
+      unlocked: this.unlocked,
+      running: this.ready && this.context?.state === 'running',
+      known: poolEntries(this.catalog, pool).length > 0,
+      busy: this.channels.get(channel)?.busy ?? false,
+      starts: this.channels.get(channel)?.starts ?? 0,
+    };
+  }
+
   run(actions: readonly SoundAction[]): void {
     if (!this.context || !this.ready) {
       this.pending = enqueuePending(this.pending, actions, performance.now());
@@ -257,6 +289,8 @@ export class SoundEngine {
         this.forgetIfUnheard(context, voice);
         const end = this.schedule(context, state, voice.entry, voice.buffer, voice.action, {
           traits: voice.traits,
+          // A voice still on its channel: not cancelled.
+          token: state.token,
           due: voice.due,
           options: voice.options,
           variant: voice.variant,
@@ -391,7 +425,7 @@ export class SoundEngine {
   private channel(name: string): ChannelState {
     let state = this.channels.get(name);
     if (!state) {
-      state = { token: 0, busy: false, voices: new Set(), fading: new Map() };
+      state = { token: 0, busy: false, starts: 0, voices: new Set(), fading: new Map() };
       this.channels.set(name, state);
     }
     return state;
@@ -479,7 +513,32 @@ export class SoundEngine {
         }
         return;
       }
+      // A narrator's line whose file never arrives (a hung download) must
+      // not hold its channel: after its fileWait the channel is free again
+      // and the late file, should it still come, is dropped. Every other
+      // sound (the ambience above all) waits for its file as long as it
+      // takes (dropsLateFile).
+      let arrived = false;
+      const fileWait = action.fileWait;
+      const guard =
+        fileWait === null
+          ? undefined
+          : window.setTimeout(() => {
+              if (
+                !arrived &&
+                state.token === token &&
+                state.voices.size === 0 &&
+                dropsLateFile(action, fileWait)
+              ) {
+                state.token++;
+                state.busy = false;
+              }
+            }, fileWait);
       void this.buffer(entry.variant.url).then((buffer) => {
+        arrived = true;
+        if (guard !== undefined) {
+          window.clearTimeout(guard);
+        }
         if (state.token !== token) {
           return;
         }
@@ -535,7 +594,11 @@ export class SoundEngine {
       };
       const timing = {
         traits,
-        due: { at: due, limit: startLimit({ ...traits, queued, delay: action.delay }) },
+        token,
+        due: {
+          at: due,
+          limit: startLimit({ ...traits, queued, delay: action.delay, fileWait: action.fileWait }),
+        },
         options,
         variant: { key, index },
       };
@@ -574,8 +637,14 @@ export class SoundEngine {
     action: PlayAction,
     timing: VoiceTiming,
   ): number | null {
-    const plan = startPlan({ due: timing.due.at, now: wallNow(), limit: timing.due.limit });
-    if (plan.action === 'drop') {
+    const moment = { due: timing.due.at, now: wallNow(), limit: timing.due.limit };
+    const starts = arrivedFileStarts({
+      requestToken: timing.token,
+      channelToken: state.token,
+      ...moment,
+    });
+    const plan = startPlan(moment);
+    if (!starts || plan.action === 'drop') {
       return null;
     }
     return this.startVoice(
@@ -658,6 +727,7 @@ export class SoundEngine {
     }
 
     state.voices.add(voice);
+    state.starts++;
     // Counts as the last variant heard once its start has passed, not before:
     // a file scheduled ahead is not yet what anyone heard last. A cancel
     // before it is heard forgets it (`forgetIfUnheard`).

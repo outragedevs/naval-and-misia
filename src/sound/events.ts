@@ -4,7 +4,8 @@
  * `engine.ts` carries the actions out. Times are in seconds.
  */
 import { CAT_NAMES, type CatName } from '../game/art';
-import { CAT_VOICE, Cue, HELENKA_HUM, USED_CUES } from './cues';
+import { CAT_VOICE, Cue, HELENKA_HUM, NARRATOR, USED_CUES } from './cues';
+import { NARRATOR_FILE_WAIT } from './narrator-wait';
 
 /** The pose a cat settles into after a walk. */
 export type RestPose = 'sit' | 'stand';
@@ -36,6 +37,19 @@ export type SoundEvent =
   | { readonly type: 'helenka-walk-stop' }
   /** Mrs Helenka hums: greeting as she comes in, puzzled while searching, tender when tapped. */
   | { readonly type: 'helenka-hum'; readonly mood: keyof typeof HELENKA_HUM }
+  /** Scene 2: Naval pushes the heavy basket aside. */
+  | { readonly type: 'basket-push' }
+  /** Scene 2: the glasses' temple arm wiggles (a hint). */
+  | { readonly type: 'glasses-wiggle' }
+  /** Scene 2: a cat wriggles under the dresser for the glasses. */
+  | { readonly type: 'crawl'; readonly cat: CatName }
+  /** Scene 2: the glasses are picked up, and later put on. */
+  | { readonly type: 'glasses-pick' }
+  | { readonly type: 'glasses-on' }
+  /** The narrator speaks a hint line. */
+  | { readonly type: 'narrator'; readonly line: keyof typeof NARRATOR }
+  /** A narrator's line asked for and not started yet is dropped. */
+  | { readonly type: 'narrator-cancel' }
   /** The room scene shuts down (a restart): its cats' reactions end with it. */
   | { readonly type: 'room-leave' };
 
@@ -62,7 +76,18 @@ export interface PlayAction {
    * channel is left alone.
    */
   readonly restart: boolean;
+  /**
+   * Milliseconds the sound may wait for its file before it is dropped and
+   * its channel freed; null waits as long as it takes. Only the narrator's
+   * one-shot line gives up (a hung download must not hold its channel);
+   * the ambience and every ongoing sound start whenever their file arrives.
+   */
+  readonly fileWait: number | null;
 }
+
+// How long the narrator's line waits for its file (see PlayAction.fileWait);
+// in a module of its own so the story can use it without the sound tables.
+export { NARRATOR_FILE_WAIT };
 
 /** Fades the channel out and stops it, including a sound that has not started yet. */
 export interface StopAction {
@@ -73,7 +98,7 @@ export interface StopAction {
 
 export type SoundAction = PlayAction | StopAction;
 
-export { CAT_VOICE, Cue, HELENKA_HUM, USED_CUES };
+export { CAT_VOICE, Cue, HELENKA_HUM, NARRATOR, USED_CUES };
 
 /** Chance that a cat sitting down after a walk yawns. */
 export const YAWN_CHANCE = 0.15;
@@ -117,6 +142,10 @@ export const Channel = {
   door: 'door',
   helenkaSteps: 'helenka:steps',
   helenkaVoice: 'helenka:voice',
+  basket: 'basket',
+  glasses: 'glasses',
+  crawl: (cat: CatName) => `crawl:${cat}`,
+  narrator: 'narrator',
 } as const;
 
 function play(
@@ -135,6 +164,7 @@ function play(
     fadeOut: Timing.edge,
     repeat: false,
     restart: true,
+    fileWait: null,
     ...options,
   };
 }
@@ -241,6 +271,26 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
     case 'helenka-hum':
       // A new hum cuts the last one short: she mumbles one thing at a time.
       return [play(Channel.helenkaVoice, [HELENKA_HUM[event.mood]], { fadeOut: Timing.voiceCut })];
+    case 'basket-push':
+      return [play(Channel.basket, [Cue.basketPush])];
+    case 'glasses-wiggle':
+      return [play(Channel.glasses, [Cue.glassesWiggle])];
+    case 'glasses-pick':
+      return [play(Channel.glasses, [Cue.glassesPick])];
+    case 'glasses-on':
+      return [play(Channel.glasses, [Cue.glassesOn])];
+    case 'crawl':
+      return [play(Channel.crawl(event.cat), [Cue.crawl])];
+    case 'narrator':
+      // A line is never cut short by the next: it plays to its end.
+      return [
+        play(Channel.narrator, [NARRATOR[event.line]], {
+          restart: false,
+          fileWait: NARRATOR_FILE_WAIT,
+        }),
+      ];
+    case 'narrator-cancel':
+      return [stop(Channel.narrator, Timing.edge)];
     case 'room-leave':
       // Every reaction channel: what waits or is scheduled is dropped, what
       // plays fades. The ambience belongs to the room, which comes back, and
@@ -254,11 +304,15 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
         stop(Channel.door, Timing.leave),
         stop(Channel.helenkaSteps, Timing.leave),
         stop(Channel.helenkaVoice, Timing.leave),
+        stop(Channel.basket, Timing.leave),
+        stop(Channel.glasses, Timing.leave),
+        stop(Channel.narrator, Timing.leave),
         ...CAT_NAMES.flatMap((cat) => [
           stop(Channel.voice(cat), Timing.leave),
           stop(Channel.yawn(cat), Timing.leave),
           stop(Channel.steps(cat), Timing.leave),
           stop(Channel.jump(cat), Timing.leave),
+          stop(Channel.crawl(cat), Timing.leave),
         ]),
       ];
   }

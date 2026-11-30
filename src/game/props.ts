@@ -17,7 +17,7 @@ import {
   type FrontProp,
   type Point,
 } from './play';
-import { artSafeArea, propPosition, sunnyProps } from './room';
+import { artSafeArea, asidePosition, propPosition, sunnyProps } from './room';
 import type { DrawnPart } from './shape';
 
 /** The props that answer a tap in scene 1. */
@@ -71,6 +71,12 @@ export function propRect(layout: RoomLayout, name: string): Rect {
   return { x, y, ...sizeOf(name) };
 }
 
+/** Where a blocking prop's drawing lies once moved aside (see `asidePosition`). */
+export function asideRect(layout: RoomLayout, name: string): Rect {
+  const [x, y] = asidePosition(layout, name);
+  return { x, y, ...sizeOf(name) };
+}
+
 /** A rectangle grown by `margin` on every side. */
 export function padded(rect: Rect, margin: number): Rect {
   return {
@@ -85,7 +91,8 @@ export function insideRect(rect: Rect, { x, y }: Point): boolean {
   return x >= rect.x && x <= rect.x + rect.width && y >= rect.y && y <= rect.y + rect.height;
 }
 
-function overlaps(a: Rect, b: Rect): boolean {
+/** Whether two rectangles share any area (touching edges do not count). */
+export function overlaps(a: Rect, b: Rect): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 }
 
@@ -610,7 +617,27 @@ export const TAPPABLE_DRAWINGS = [
  * Every drawing the tap rules hit-test, whose masks the scene reads: the
  * props of scene 1 and the furniture in front of the cats.
  */
-export const HIT_DRAWINGS = [...TAPPABLE_DRAWINGS, ...FRONT_FURNITURE] as const;
+export const HIT_DRAWINGS = [...TAPPABLE_DRAWINGS, ...FRONT_FURNITURE, 'glasses'] as const;
+
+/**
+ * How far scene 2 has changed the furniture by the dresser: the basket in
+ * front of the gap or pushed aside, and the glasses showing only their
+ * temple arm (`peek`), lying in view (`out`), or picked up (`gone`).
+ */
+export interface DresserStaging {
+  /**
+   * Where the basket's drawing is now (top-left corner): in front of the
+   * gap, on its way aside while Naval pushes it, or aside.
+   */
+  readonly basket: Point;
+  readonly glasses: 'peek' | 'out' | 'gone';
+}
+
+/** The furniture by the dresser before scene 2 has changed anything (`layout`: the room's). */
+export function dresserAtStart(layout: RoomLayout): DresserStaging {
+  const basket = propRect(layout, 'basket');
+  return { basket: { x: basket.x, y: basket.y }, glasses: 'peek' };
+}
 
 /**
  * The furniture in front of the cats as the tap rules see it (`ArtSpot` in
@@ -621,9 +648,13 @@ export function frontFurniture(
   layout: RoomLayout,
   masks: PartMasks,
   depths: Readonly<Record<string, number>> = {},
+  staging: DresserStaging = dresserAtStart(layout),
 ): ArtSpot[] {
-  return FRONT_FURNITURE.map((name) => {
-    const rect = propRect(layout, name);
+  const glasses = { peek: ['glasses-peek'], out: ['glasses'], gone: [] }[staging.glasses];
+  return ['dresser-front', 'basket', ...glasses].map((name) => {
+    // The basket where it is drawn now, also while it slides.
+    const rect =
+      name === 'basket' ? { ...propRect(layout, name), ...staging.basket } : propRect(layout, name);
     const depth = depths[name] ?? layout.props[name]?.z ?? 0;
     return {
       result: { kind: 'none' },

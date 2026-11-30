@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { RendererMetadata } from '../playwright.config';
+import { longestWait } from '../src/game/glasses';
 import { computeLayout, SAFE_HEIGHT, SAFE_WIDTH } from '../src/game/layout';
 import { TEST_HOOK_PARAM } from '../src/test-hook';
 import { colorDistance, rgb, samplePixels, type Rgb } from './pixels';
@@ -415,9 +417,44 @@ async function expectRoomDrawn(page: Page, canvas: Locator, view: View): Promise
  * The part of a Phaser game the tests drive. The game is not exposed by the
  * production code; `captureGame` picks it up from the page instead.
  */
+/** A game object as e2e reads it from the display list (containers have a `list`). */
+interface Shown {
+  readonly name: string;
+  readonly visible: boolean;
+  readonly x: number;
+  readonly y: number;
+  readonly angle: number;
+  readonly scaleX: number;
+  readonly depth: number;
+  readonly list?: readonly Shown[];
+  getWorldTransformMatrix(): { transformPoint(x: number, y: number): { x: number; y: number } };
+  getBounds(): { x: number; y: number; width: number; height: number };
+}
+
+/** A CatActor's state as the story-turn tests read it. */
+interface CapturedCat {
+  readonly name: string;
+  readonly activity: string;
+  readonly perch: string;
+  readonly target?: { readonly x: number; readonly y: number };
+}
+
 interface CapturedGame {
   readonly scene: {
-    getScene(key: string): { readonly scene: { restart(): void; isActive(): boolean } } | null;
+    getScene(key: string): {
+      readonly scene: { restart(): void; isActive(): boolean };
+      readonly children: { getByName(name: string): Shown | null };
+      // RoomScene's own state, read by the story-turn tests (TS-private
+      // fields are plain properties at run time).
+      readonly cats?: readonly CapturedCat[];
+      readonly waiting?: { readonly intents: ReadonlyMap<string, { readonly seq: number }> };
+      readonly tapSeq?: number;
+      readonly storyTurn?: boolean;
+      readonly active?: string;
+      readonly helenka?: { readonly wearing: boolean };
+      readonly dresser?: { readonly jiggling: boolean };
+      hint?(hint: string, attempt: number, final: boolean): boolean;
+    } | null;
   };
   readonly textures: {
     exists(key: string): boolean;
@@ -1497,4 +1534,1518 @@ test.describe('on a touch screen', () => {
 
     expect(problems).toEqual([]);
   });
+});
+
+/** The red of the glasses' frame and temple arm (art/room/props/glasses.svg, glasses-peek.svg). */
+const isGlassesRed = (c: Rgb): boolean => colorDistance(c, rgb(0xd74638)) < NEAR + 12;
+/** Misia's amber eyes. */
+const isMisiaEye = (c: Rgb): boolean =>
+  c.r > 220 && c.g > 150 && c.g < 215 && c.b > 60 && c.b < 145 && c.r - c.b > 100;
+/** The basket's weave (art/room/props/basket.svg). */
+const isBasket = (c: Rgb): boolean => colorDistance(c, rgb(0xc99c63)) < NEAR;
+
+const GlassesProbe = {
+  /** A tap near the dresser: its drawers, right of Mrs Helenka. */
+  dresser: { x: 1450, y: 430 },
+  /** The gap under the dresser where the glasses lie (layout.json `glasses`). */
+  gap: { x: 1262, y: 647, width: 158, height: 71 },
+  /** The part of the gap the basket hides until Naval pushes it aside. */
+  behindBasket: { x: 1360, y: 650, width: 58, height: 66 },
+  /** Where only the pushed-aside basket stands (layout.json `basket`, sunny position). */
+  basketAside: { x: 1525, y: 620, width: 90, height: 90 },
+  /**
+   * The free end of the temple arm peeking out (layout.json `glasses-peek`
+   * starts at x 1284; its other end goes behind the basket), clear of Mrs
+   * Helenka in every pose of her search.
+   */
+  peekEnd: { x: 1276, y: 636, width: 28, height: 56 },
+  /** Mrs Helenka's face where she stands at the dresser. */
+  face: { x: 1150, y: 200, width: 200, height: 160 },
+  /**
+   * Floor left of the cats, clear of the yarn ball where playThree's tap
+   * rolled it (526, 840), and Naval around there.
+   */
+  floorLeft: { x: 620, y: 770 },
+  navalLeft: { x: 400, y: 560, width: 460, height: 260 },
+  /** A floor tap onto Naval's push stance (pushStance: 1269, 736), and a cat there. */
+  pushStance: { x: 1269, y: 736 },
+  atPushStance: { x: 1240, y: 640, width: 60, height: 60 },
+  /** Misia's head where she stands at her start, facing the dresser. */
+  misiaHead: { x: 1060, y: 570, width: 90, height: 60 },
+  /** Misia's head where she sits on the windowsill. */
+  onSill: { x: 780, y: 260, width: 360, height: 200 },
+  /** The floor right below a cat parked on the push stance: bare until it steps a row forward. */
+  belowPushStance: { x: 1220, y: 750, width: 100, height: 40 },
+  /**
+   * Naval between his push stance (1269, 736) and where he steps away to
+   * (about 989, 848): his fur there while he walks.
+   */
+  navalStepping: { x: 980, y: 620, width: 320, height: 230 },
+  /** The floor band Naval walks along from his start towards the basket. */
+  navalBand: { x: 560, y: 600, width: 900, height: 200 },
+  /** Misia's body where she stands on the push stance. */
+  misiaOnPushStance: { x: 1270, y: 680 },
+  /** A floor tap right in front of the glasses, below the dresser zone (y 743). */
+  inFrontOfGlasses: { x: 1290, y: 760 },
+  /** Floor between the cats' starts, clear of the yarn ball, and Misia there. */
+  floorMiddle: { x: 850, y: 850 },
+  misiaMiddle: { x: 790, y: 770, width: 120, height: 60 },
+  /** Misia where she hands the glasses over, right of Mrs Helenka's hand. */
+  misiaHandOver: { x: 1345, y: 650, width: 90, height: 70 },
+} as const;
+
+/** Game time from a tap near the dresser until Naval has pushed the basket aside. */
+const PUSH_DONE = 7_000;
+
+/** Game time from the second tap until Mrs Helenka wears her glasses. */
+const GLASSES_ON = 8_000;
+
+/** Red of the glasses under the dresser, behind the basket and on her face, from one screenshot. */
+async function glassesState(look: ReturnType<typeof framed>) {
+  const [gap = 0, behindBasket = 0, face = 0, basketAside = 0] = await look([
+    { area: GlassesProbe.gap, matches: isGlassesRed },
+    { area: GlassesProbe.behindBasket, matches: isGlassesRed },
+    { area: GlassesProbe.face, matches: isGlassesRed },
+    { area: GlassesProbe.basketAside, matches: isBasket },
+  ]);
+  return { gap, behindBasket, face, basketAside };
+}
+
+/** Where the temple arm's free end is: its leftmost red, sampled every art unit. */
+async function peekEndAt(page: Page, canvas: Locator, view: View): Promise<number> {
+  const area = GlassesProbe.peekEnd;
+  const points: { x: number; y: number }[] = [];
+  for (let y = area.y; y < area.y + area.height; y += 1) {
+    for (let x = area.x; x < area.x + area.width; x += 1) {
+      points.push({ x, y });
+    }
+  }
+  const colors = await colorsAt(page, canvas, view, points);
+  const red = points.filter((_, index) => isGlassesRed(colors[index] ?? CLEAR));
+  return Math.min(...red.map(({ x }) => x));
+}
+
+/** How many art points (every unit) of `area` pass `matches`, from one screenshot. */
+async function countEvery(
+  page: Page,
+  canvas: Locator,
+  view: View,
+  area: View,
+  matches: (color: Rgb) => boolean,
+): Promise<number> {
+  const points: { x: number; y: number }[] = [];
+  for (let y = area.y; y < area.y + area.height; y += 1) {
+    for (let x = area.x; x < area.x + area.width; x += 1) {
+      points.push({ x, y });
+    }
+  }
+  const colors = await colorsAt(page, canvas, view, points);
+  return colors.filter(matches).length;
+}
+
+/** Misia's exported rig and poses, read as plain data (Node cannot import the JSON). */
+const MISIA_DIR = new URL('../art/cats/export/misia/', import.meta.url);
+const misiaJson = (file: string): unknown =>
+  JSON.parse(readFileSync(new URL(file, MISIA_DIR), 'utf8'));
+/** A member of a parsed JSON object, if there is one. */
+function member(value: unknown, key: string): unknown {
+  return typeof value === 'object' && value !== null ? Reflect.get(value, key) : undefined;
+}
+
+/** Misia's mouth anchor (rig.json `anchors.mouth`): its part and offset from that part's joint. */
+const MOUTH = (() => {
+  const anchor = member(member(misiaJson('rig.json'), 'anchors'), 'mouth');
+  const part = member(anchor, 'part');
+  const offset = member(anchor, 'offset');
+  const [x, y] = Array.isArray(offset) ? offset : [];
+  if (typeof part !== 'string' || typeof x !== 'number' || typeof y !== 'number') {
+    throw new Error('misia has no mouth anchor');
+  }
+  return { part, offset: [x, y] as const };
+})();
+
+/** Misia's head angle in one of her poses (poses.json `rotate`, 0 when it does not turn). */
+const MISIA_POSES = misiaJson('poses.json');
+function misiaHeadIn(pose: string): number {
+  const rotate = member(member(member(member(MISIA_POSES, pose), 'parts'), 'head'), 'rotate');
+  return typeof rotate === 'number' ? rotate : 0;
+}
+
+/** The range of Misia's head angle over her carry poses (standing and both gait frames). */
+const CARRY_HEAD = (() => {
+  const angles = ['carry', 'carry-walk-a', 'carry-walk-b'].map(misiaHeadIn);
+  return { min: Math.min(...angles), max: Math.max(...angles) };
+})();
+
+/** Misia's head angle as drawn now (RigView names her container `rig:misia`, its parts by id). */
+async function misiaHeadAngle(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const find = (root: Shown, name: string): Shown | undefined => {
+      for (const child of root.list ?? []) {
+        const found = child.name === name ? child : find(child, name);
+        if (found) {
+          return found;
+        }
+      }
+      return undefined;
+    };
+    const misia = window.capturedGame?.scene.getScene('Room')?.children.getByName('rig:misia');
+    const head = misia && find(misia, 'head');
+    if (!head) {
+      throw new Error('no Misia head');
+    }
+    return head.angle;
+  });
+}
+
+/**
+ * The held glasses and Misia as drawn now, read from the scene's display list
+ * (RigView names its containers `rig:<name>` and its parts by id).
+ */
+async function carryState(page: Page) {
+  return page.evaluate(({ part, offset }) => {
+    const room = window.capturedGame?.scene.getScene('Room');
+    const find = (root: Shown, name: string): Shown | undefined => {
+      for (const child of root.list ?? []) {
+        const found = child.name === name ? child : find(child, name);
+        if (found) {
+          return found;
+        }
+      }
+      return undefined;
+    };
+    const held = room?.children.getByName('glasses-held');
+    const floor = room?.children.getByName('glasses');
+    const misia = room?.children.getByName('rig:misia');
+    const head = misia && find(misia, 'head');
+    const anchorPart = misia && find(misia, part);
+    if (!held || !floor || !misia || !head || !anchorPart) {
+      throw new Error('scene 2 objects missing');
+    }
+    return {
+      held: held.visible,
+      floorGlasses: floor.visible,
+      grip: { x: held.x, y: held.y },
+      heldScaleX: held.scaleX,
+      heldDepth: held.depth,
+      mouth: anchorPart.getWorldTransformMatrix().transformPoint(offset[0], offset[1]),
+      headAngle: head.angle,
+      misiaScaleX: misia.scaleX,
+      misiaDepth: misia.depth,
+    };
+  }, MOUTH);
+}
+
+/**
+ * Misia carries the held glasses: shown, the floor ones gone, she is in a
+ * carry pose and their grip lies on her mouth anchor, mirrored with her and
+ * drawn in front of her.
+ */
+async function expectCarried(page: Page): Promise<void> {
+  const state = await carryState(page);
+  expect(state.held).toBe(true);
+  expect(state.floorGlasses).toBe(false);
+  expect(state.headAngle).toBeGreaterThanOrEqual(CARRY_HEAD.min - 0.5);
+  expect(state.headAngle).toBeLessThanOrEqual(CARRY_HEAD.max + 0.5);
+  expect(Math.hypot(state.grip.x - state.mouth.x, state.grip.y - state.mouth.y)).toBeLessThan(0.5);
+  expect(Math.sign(state.heldScaleX)).toBe(Math.sign(state.misiaScaleX));
+  expect(state.heldDepth).toBeGreaterThan(state.misiaDepth);
+}
+
+/** The held glasses' bounds and Misia's drawn bounds, as the renderer has them now. */
+async function handState(page: Page) {
+  return page.evaluate(() => {
+    const room = window.capturedGame?.scene.getScene('Room');
+    const held = room?.children.getByName('glasses-held');
+    const misia = room?.children.getByName('rig:misia');
+    if (!held || !misia) {
+      throw new Error('scene 2 objects missing');
+    }
+    const g = held.getBounds();
+    const m = misia.getBounds();
+    return {
+      held: held.visible,
+      glasses: { x: g.x, y: g.y, width: g.width, height: g.height },
+      misia: { x: m.x, y: m.y, width: m.width, height: m.height },
+    };
+  });
+}
+
+/** A cat's ground point as drawn now (RigView names its container `rig:<name>`). */
+async function groundOf(page: Page, name: 'naval' | 'misia') {
+  return page.evaluate((cat) => {
+    const rig = window.capturedGame?.scene.getScene('Room')?.children.getByName(`rig:${cat}`);
+    return rig ? { x: rig.x, y: rig.y } : { x: NaN, y: NaN };
+  }, name);
+}
+
+/** A cat's state, its kept movement tap's number and the scene's last tap number. */
+async function turnState(page: Page, name: 'naval' | 'misia') {
+  return page.evaluate((cat) => {
+    const scene = window.capturedGame?.scene.getScene('Room');
+    const actor = scene?.cats?.find((candidate) => candidate.name === cat);
+    return {
+      activity: actor?.activity,
+      perch: actor?.perch,
+      target: actor?.target ? { x: actor.target.x, y: actor.target.y } : undefined,
+      queued: scene?.waiting?.intents.get(cat)?.seq,
+      tapSeq: scene?.tapSeq ?? -1,
+      storyTurn: scene?.storyTurn === true,
+    };
+  }, name);
+}
+
+type TurnState = Awaited<ReturnType<typeof turnState>>;
+
+/** Steps the stopped clock frame by frame until `check` passes (at most `frames` frames). */
+async function untilState(
+  page: Page,
+  name: 'naval' | 'misia',
+  check: (state: TurnState) => boolean,
+  frames = 600,
+): Promise<TurnState> {
+  let state = await turnState(page, name);
+  for (let frame = 0; frame < frames && !check(state); frame++) {
+    // oxlint-disable-next-line no-await-in-loop -- frame by frame on the stopped clock
+    await advance(page, 16);
+    // oxlint-disable-next-line no-await-in-loop -- read after each frame
+    state = await turnState(page, name);
+  }
+  expect(check(state)).toBe(true);
+  return state;
+}
+
+/** Whether Mrs Helenka wears her glasses now. */
+async function wears(page: Page): Promise<boolean> {
+  return page.evaluate(
+    () => window.capturedGame?.scene.getScene('Room')?.helenka?.wearing === true,
+  );
+}
+
+/** The sound events the game dispatched so far (the test hook's record). */
+async function soundEvents(page: Page): Promise<{ type: string; cat: string | undefined }[]> {
+  return page.evaluate(() => {
+    const events: unknown = Reflect.get(window, 'e2eSoundEvents');
+    return Array.isArray(events)
+      ? events.map((event: unknown) => ({
+          type: String(Reflect.get(Object(event), 'type')),
+          cat: (() => {
+            const cat: unknown = Reflect.get(Object(event), 'cat');
+            return typeof cat === 'string' ? cat : undefined;
+          })(),
+        }))
+      : [];
+  });
+}
+
+/** Lets time pass until the temple arm wiggles (the first hint). */
+async function waitForWiggle(page: Page, canvas: Locator, view: View, resting: number) {
+  await pollOnStoppedClock(page, async () => (await peekEndAt(page, canvas, view)) !== resting);
+}
+
+/** Opens the room on the stepped clock and lets Mrs Helenka in: scene 2 is on. */
+async function openAtGlasses(page: Page, viewport: { width: number; height: number }) {
+  const canvas = await openGame(page, viewport, { stepped: true });
+  const view = artView(viewport);
+  await expectRoomDrawn(page, canvas, view);
+  await pauseClock(page);
+  await playThree(page, canvas, view);
+  await advance(page, HELENKA_IN);
+  return { canvas, view, look: framed(page, canvas, view) };
+}
+
+test.describe('scene 2: the glasses', () => {
+  const viewport = viewports[2] ?? { width: 1280, height: 800 };
+
+  test('two taps near the dresser bring Mrs Helenka her glasses', async ({ page }) => {
+    const problems = watchErrors(page);
+    const { canvas, view, look } = await openAtGlasses(page, viewport);
+    // The basket blocks the gap; only the temple arm peeks out.
+    const blocked = await glassesState(look);
+    const [misiaNotThere = 1] = await look([{ area: GlassesProbe.misiaHandOver, matches: isDark }]);
+    expect(blocked.gap).toBeGreaterThan(50);
+    expect(blocked.behindBasket).toBeLessThan(20);
+    expect(blocked.face).toBe(0);
+
+    // First tap: Naval walks over and pushes the basket aside.
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, 3_200);
+    await advance(page, PUSH_DONE - 3_200);
+    const open = await glassesState(look);
+    expect(open.behindBasket).toBeGreaterThan(blocked.behindBasket + 20);
+    expect(open.basketAside).toBeGreaterThan(blocked.basketAside * 3);
+    expect(open.face).toBe(0);
+
+    // Second tap: Misia reaches under, comes out with them and carries them
+    // to her; she takes them and puts them on.
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, 1_500);
+    await advance(page, 1_600);
+    await advance(page, 900);
+    await advance(page, GLASSES_ON - 4_000);
+    const wearing = await glassesState(look);
+    expect(wearing.gap).toBe(0);
+    expect(wearing.face).toBeGreaterThan(30);
+    // Misia brought them, though the child plays Naval: she stands where she
+    // handed them over.
+    const [misiaThere = 0] = await look([{ area: GlassesProbe.misiaHandOver, matches: isDark }]);
+    expect(misiaThere).toBeGreaterThan(misiaNotThere + 20);
+
+    // Free play goes on: Naval walks to the far right in front of her.
+    await tapArt(page, canvas, view, Probe.floorRight);
+    await advance(page, WALK_DONE);
+    const [navalThere = 0] = await look([{ area: Probe.navalThere, matches: isNavalFur }]);
+    expect(navalThere).toBeGreaterThan(10);
+    expect((await glassesState(look)).face).toBeGreaterThan(30);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('each cat does its own part when the child plays Misia', async ({ page }) => {
+    const problems = watchErrors(page);
+    const { canvas, view, look } = await openAtGlasses(page, viewport);
+    // Misia is chosen, and sent away to the left.
+    await tapArt(page, canvas, view, Probe.misiaTorso);
+    await advance(page, 1_200);
+    await tapArt(page, canvas, view, GlassesProbe.floorMiddle);
+    await advance(page, WALK_DONE);
+    const [atStart = 1] = await look([{ area: Probe.misiaStart, matches: isDark }]);
+    expect(atStart).toBe(0);
+
+    // Naval still pushes, though the child plays Misia; she stays where she is...
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, PUSH_DONE);
+    expect((await glassesState(look)).behindBasket).toBeGreaterThan(30);
+    const [misiaStayed = 0] = await look([{ area: GlassesProbe.misiaMiddle, matches: isDark }]);
+    expect(misiaStayed).toBeGreaterThan(20);
+    // ...and Misia, from the far left, fetches the glasses.
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, GLASSES_ON + 2_000);
+    const end = await glassesState(look);
+    expect(end.gap).toBe(0);
+    expect(end.face).toBeGreaterThan(30);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('brings the glasses under reduced motion too', async ({ page }) => {
+    const problems = watchErrors(page);
+    // No decorative loops then, but every step of the story still happens.
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const { canvas, view, look } = await openAtGlasses(page, viewport);
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, PUSH_DONE);
+    expect((await glassesState(look)).behindBasket).toBeGreaterThan(30);
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, GLASSES_ON);
+    const end = await glassesState(look);
+    expect(end.gap).toBe(0);
+    expect(end.face).toBeGreaterThan(30);
+
+    expect(problems).toEqual([]);
+  });
+
+  for (const reduced of [false, true]) {
+    test(`Misia carries the held glasses in her mouth${reduced ? ' under reduced motion' : ''}`, async ({
+      page,
+    }) => {
+      const problems = watchErrors(page);
+      if (reduced) {
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+      }
+      await captureGame(page);
+      const { canvas, view } = await openAtGlasses(page, viewport);
+      await tapArt(page, canvas, view, GlassesProbe.dresser);
+      await advance(page, PUSH_DONE);
+      await tapArt(page, canvas, view, GlassesProbe.dresser);
+      // She takes them in her mouth under the dresser...
+      await pollOnStoppedClock(page, async () => (await carryState(page)).held);
+      // ...comes up into `carry` (one pose change), then goes on her way in
+      // the carry gait.
+      await advance(page, 300);
+      await expectCarried(page);
+      await advance(page, 400);
+      await expectCarried(page);
+      await advance(page, 400);
+      await expectCarried(page);
+      // Mrs Helenka takes them; Misia steps clear, and up to the moment she
+      // puts them on, the glasses in her hand are uncovered.
+      let last: Awaited<ReturnType<typeof handState>> | undefined;
+      await expect
+        .poll(async () => {
+          const state = await handState(page);
+          if (!state.held) {
+            return true;
+          }
+          last = state;
+          await advance(page, 50);
+          return false;
+        }, SAMPLE_BUDGET)
+        .toBe(true);
+      expect(last).toBeDefined();
+      if (last) {
+        const { glasses, misia } = last;
+        const apart =
+          glasses.x >= misia.x + misia.width ||
+          misia.x >= glasses.x + glasses.width ||
+          glasses.y >= misia.y + misia.height ||
+          misia.y >= glasses.y + glasses.height;
+        expect(apart, JSON.stringify(last)).toBe(true);
+      }
+
+      expect(problems).toEqual([]);
+    });
+  }
+
+  test('hands the glasses over on her hand side when the second tap finds her bent down', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    await captureGame(page);
+    const { canvas, view, look } = await openAtGlasses(page, viewport);
+    const helenkaFacing = async () =>
+      page.evaluate(
+        () =>
+          window.capturedGame?.scene.getScene('Room')?.children.getByName('rig:helenka')?.scaleX ??
+          0,
+      );
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, PUSH_DONE);
+    // Her search turns her to the room to bend down: the second tap comes then.
+    await pollOnStoppedClock(page, async () => (await helenkaFacing()) < 0);
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    // The hand-over begins (the glasses leave Misia's mouth): Misia stands on
+    // the side of the hand they go to.
+    await pollOnStoppedClock(page, async () => {
+      const state = await carryState(page);
+      return (
+        state.held && Math.hypot(state.grip.x - state.mouth.x, state.grip.y - state.mouth.y) > 3
+      );
+    });
+    const misiaX = await page.evaluate(
+      () => window.capturedGame?.scene.getScene('Room')?.children.getByName('rig:misia')?.x ?? 0,
+    );
+    expect(await helenkaFacing()).toBeGreaterThan(0);
+    await advance(page, 600);
+    const inHand = await carryState(page);
+    expect(inHand.held).toBe(true);
+    expect(misiaX).toBeGreaterThan(inHand.grip.x);
+    await advance(page, GLASSES_ON);
+    expect((await glassesState(look)).face).toBeGreaterThan(30);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('answers taps during a step and skips nothing', async ({ page }) => {
+    const problems = watchErrors(page);
+    await captureGame(page);
+    const { canvas, view, look } = await openAtGlasses(page, viewport);
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, 600);
+    // While Naval is on his way: two more taps near the dresser, and a floor
+    // tap to the left for him (he is the cat the child plays).
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, 300);
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, 300);
+    await tapArt(page, canvas, view, GlassesProbe.floorLeft);
+    await advance(page, PUSH_DONE);
+    // He pushed the basket, nothing more: the glasses still lie there. The
+    // floor tap waited for his step to end and then sent him to the left.
+    await advance(page, 20_000);
+    const open = await glassesState(look);
+    expect(open.behindBasket).toBeGreaterThan(30);
+    expect(open.face).toBe(0);
+    const navalEnd = await page.evaluate(() => {
+      const naval = window.capturedGame?.scene.getScene('Room')?.children.getByName('rig:naval');
+      return naval ? { x: naval.x, y: naval.y } : undefined;
+    });
+    expect(
+      Math.hypot(
+        (navalEnd?.x ?? 0) - GlassesProbe.floorLeft.x,
+        (navalEnd?.y ?? 0) - GlassesProbe.floorLeft.y,
+      ),
+    ).toBeLessThan(1);
+
+    // The second step, with taps near the dresser while Misia is at it and
+    // a floor tap that sends Naval, free again, to the far right meanwhile:
+    // she still brings the glasses.
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, 800);
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, 400);
+    await tapArt(page, canvas, view, Probe.floorRight);
+    await advance(page, 400);
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, GLASSES_ON + WALK_DONE);
+    const end = await glassesState(look);
+    expect(end.gap).toBe(0);
+    expect(end.face).toBeGreaterThan(30);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('asks the other cat to make room on a stance, and the step goes on', async ({ page }) => {
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+    // Before Mrs Helenka comes, Misia is parked where Naval will push from.
+    await tapArt(page, canvas, view, Probe.misiaTorso);
+    await advance(page, 1_200);
+    await tapArt(page, canvas, view, GlassesProbe.pushStance);
+    await advance(page, WALK_DONE);
+    const [parked = 0, below = 1] = await look([
+      { area: GlassesProbe.atPushStance, matches: isDark },
+      { area: GlassesProbe.belowPushStance, matches: isDark },
+    ]);
+    expect(parked).toBeGreaterThan(20);
+    expect(below).toBe(0);
+    await playThree(page, canvas, view);
+    await advance(page, HELENKA_IN);
+
+    // Naval's step: Misia walks out of the way first, then he pushes.
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, PUSH_DONE + 3_000);
+    expect((await glassesState(look)).behindBasket).toBeGreaterThan(30);
+    // She stepped a row forward to make room (one row is the spacing rule).
+    const [stepped = 0] = await look([{ area: GlassesProbe.belowPushStance, matches: isDark }]);
+    expect(stepped).toBeGreaterThan(20);
+
+    // Naval is parked in front of the glasses; Misia's step moves him too.
+    await tapArt(page, canvas, view, Probe.misiaTorso);
+    await advance(page, 300);
+    await tapArt(page, canvas, view, Probe.navalTorso);
+    await advance(page, 300);
+    await tapArt(page, canvas, view, GlassesProbe.inFrontOfGlasses);
+    await advance(page, WALK_DONE);
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, GLASSES_ON + 4_000);
+    const end = await glassesState(look);
+    expect(end.gap).toBe(0);
+    expect(end.face).toBeGreaterThan(30);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('begins a step from rest: a walking Naval stops first, then Misia makes room', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+    // Misia is parked where Naval will push from; Naval is chosen again.
+    await tapArt(page, canvas, view, Probe.misiaTorso);
+    await advance(page, 1_200);
+    await tapArt(page, canvas, view, GlassesProbe.pushStance);
+    await advance(page, WALK_DONE);
+    await tapArt(page, canvas, view, Probe.navalTorso);
+    await advance(page, 1_200);
+    await playThree(page, canvas, view);
+    await advance(page, HELENKA_IN);
+
+    // Naval is sent to the far right, and on his way the dresser is tapped.
+    await tapArt(page, canvas, view, Probe.floorRight);
+    await advance(page, 500);
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, PUSH_DONE + 4_000);
+    const state = await glassesState(look);
+    expect(state.behindBasket).toBeGreaterThan(30);
+    // Misia stepped a row forward to make room.
+    const [stepped = 0] = await look([{ area: GlassesProbe.belowPushStance, matches: isDark }]);
+    expect(stepped).toBeGreaterThan(20);
+
+    expect(problems).toEqual([]);
+  });
+
+  /**
+   * Where Misia is sent while Naval walks: left, near the viewer, clear of
+   * where Naval stops for his step (about 795, 768), of his watch stance
+   * (about 989, 848) and of the yarn ball (526, 840).
+   */
+  const MISIA_SENT = { x: 680, y: 860 };
+
+  /** Where Misia is first sent while Naval walks, before a newer tap sends her elsewhere. */
+  const OLDER_SPOT = { x: 1480, y: 860 };
+
+  /** Where the newer tap sends her: near the viewer, her way there clear of where Naval stops. */
+  const NEWER_SPOT = { x: 1180, y: 872 };
+
+  /**
+   * Round 12, case 2: where Misia is sent back to, right in front of the push
+   * stance (too close for Naval to push while she stands there), below her
+   * touch box as she stands on the stance, so it is a floor tap.
+   */
+  const BACK_ONTO_STANCE = { x: 1269, y: 800 };
+
+  /** Where Naval is sent down from the windowsill: left, near the viewer, clear of his watch stance. */
+  const NAVAL_SENT = { x: 640, y: 860 };
+
+  test("keeps the helper cat's waiting tap: Misia makes room, then walks where she was sent", async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    await captureGame(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+    // Misia is parked where Naval will push from; Naval is chosen again.
+    await tapArt(page, canvas, view, Probe.misiaTorso);
+    await advance(page, 1_200);
+    await tapArt(page, canvas, view, GlassesProbe.pushStance);
+    await advance(page, WALK_DONE);
+    await tapArt(page, canvas, view, Probe.navalTorso);
+    await advance(page, 1_200);
+    await playThree(page, canvas, view);
+    await advance(page, HELENKA_IN);
+
+    // Naval is sent to the far right. On his way Misia is chosen and sent
+    // to the left: she waits for her turn (one cat moves at a time)...
+    await tapArt(page, canvas, view, Probe.floorRight);
+    await advance(page, 300);
+    await tapArt(page, canvas, view, GlassesProbe.misiaOnPushStance);
+    await advance(page, 100);
+    await tapArt(page, canvas, view, MISIA_SENT);
+    await advance(page, 100);
+    // ...and then the dresser is tapped: Naval stops for his step and Misia
+    // makes room for it.
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, PUSH_DONE + 6_000);
+    expect((await glassesState(framed(page, canvas, view))).behindBasket).toBeGreaterThan(30);
+    // Her tap did not vanish: she ends where it sent her.
+    const at = await page.evaluate(() => {
+      const misia = window.capturedGame?.scene.getScene('Room')?.children.getByName('rig:misia');
+      return misia ? { x: misia.x, y: misia.y } : undefined;
+    });
+    expect(at).toBeDefined();
+    expect(Math.hypot((at?.x ?? 0) - MISIA_SENT.x, (at?.y ?? 0) - MISIA_SENT.y)).toBeLessThan(1);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('keeps the tap a cat jumped down for when its step comes mid-jump: it walks there after the step', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    await captureGame(page);
+    const { canvas, view, look } = await openAtGlasses(page, viewport);
+    const navalAt = async () =>
+      page.evaluate(() => {
+        const naval = window.capturedGame?.scene.getScene('Room')?.children.getByName('rig:naval');
+        return naval ? { x: naval.x, y: naval.y } : undefined;
+      });
+    // Naval (the cat the child plays) goes up onto the windowsill.
+    await tapArt(page, canvas, view, Probe.sill);
+    await advance(page, WALK_DONE);
+    const onSill = await navalAt();
+    // A floor tap sends him down; mid-jump the dresser is tapped: his step
+    // comes while he is in the air.
+    await tapArt(page, canvas, view, NAVAL_SENT);
+    await advance(page, 200);
+    expect(await navalAt()).not.toEqual(onSill);
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, PUSH_DONE + 6_000);
+    // He pushed the basket aside, stepped away, and then the tap he jumped
+    // down for got its turn: he ends where it sent him.
+    expect((await glassesState(look)).behindBasket).toBeGreaterThan(30);
+    const at = await navalAt();
+    expect(Math.hypot((at?.x ?? 0) - NAVAL_SENT.x, (at?.y ?? 0) - NAVAL_SENT.y)).toBeLessThan(1);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('a tap on the cat at work keeps its waiting destination: Naval walks there after the push', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    await captureGame(page);
+    const { canvas, view, look } = await openAtGlasses(page, viewport);
+    // Naval (the cat the child plays) sets off for his step...
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, 600);
+    // ...a floor tap sends him to the left for afterwards...
+    await tapArt(page, canvas, view, NAVAL_SENT);
+    await advance(page, 300);
+    // ...and a tap on Naval himself is only answered (voice, happy look).
+    const naval = await groundOf(page, 'naval');
+    await tapArt(page, canvas, view, { x: naval.x, y: naval.y - 70 });
+    await advance(page, PUSH_DONE + 8_000);
+    expect((await glassesState(look)).behindBasket).toBeGreaterThan(30);
+    const at = await groundOf(page, 'naval');
+    expect(Math.hypot(at.x - NAVAL_SENT.x, at.y - NAVAL_SENT.y)).toBeLessThan(1);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('a newer floor tap replaces a waiting one: after the turn Misia walks only to the newer spot', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    await captureGame(page);
+    const { canvas, view, look } = await openAtGlasses(page, viewport);
+    // Naval is sent to the far right; on his way Misia is chosen and sent
+    // right too: she waits for her turn.
+    await tapArt(page, canvas, view, Probe.floorRight);
+    await advance(page, 300);
+    await tapArt(page, canvas, view, Probe.misiaTorso);
+    await advance(page, 100);
+    await tapArt(page, canvas, view, OLDER_SPOT);
+    await advance(page, 100);
+    // The dresser tap gives the story the turn: Naval stops for his step.
+    // Misia is sent left meanwhile: heard, but kept until the turn is over.
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, 100);
+    const before = await groundOf(page, 'misia');
+    await tapArt(page, canvas, view, NEWER_SPOT);
+    await advance(page, 1_500);
+    const kept = await groundOf(page, 'misia');
+    expect(Math.hypot(kept.x - before.x, kept.y - before.y)).toBeLessThan(1);
+    await advance(page, PUSH_DONE + 8_000);
+    expect((await glassesState(look)).behindBasket).toBeGreaterThan(30);
+    // After the turn only the newest tap ran: she is by the newer spot (it
+    // may stop her beside Naval, who stepped away nearby), nowhere near the
+    // older one.
+    const at = await groundOf(page, 'misia');
+    expect(Math.hypot(at.x - NEWER_SPOT.x, at.y - NEWER_SPOT.y)).toBeLessThan(60);
+    expect(Math.hypot(at.x - OLDER_SPOT.x, at.y - OLDER_SPOT.y)).toBeGreaterThan(200);
+
+    expect(problems).toEqual([]);
+  });
+
+  /**
+   * Every moving state a cat can be in when a story turn begins, set up from
+   * the room after Mrs Helenka's entrance (Naval is the child's cat, Misia
+   * stands to his right): it returns the cat and the number of the tap whose
+   * movement the turn interrupts, or undefined where that movement completes
+   * by design (`settle`: frames to wait before checking). Free play has no
+   * make-room walk (only a step asks for one), so it is not a state here.
+   */
+  const MOVING: readonly {
+    readonly state: string;
+    readonly setup: (
+      page: Page,
+      canvas: Locator,
+      view: View,
+    ) => Promise<{
+      cat: 'naval' | 'misia';
+      seq: number | undefined;
+      settle?: number;
+    }>;
+  }[] = [
+    {
+      state: 'a floor walk',
+      setup: async (page, canvas, view) => {
+        await tapArt(page, canvas, view, NAVAL_SENT);
+        const { tapSeq } = await untilState(page, 'naval', (s) => s.activity === 'walking');
+        return { cat: 'naval', seq: tapSeq };
+      },
+    },
+    {
+      state: 'a later leg of a walk round the other cat',
+      setup: async (page, canvas, view) => {
+        await tapArt(page, canvas, view, Probe.floorRight);
+        const first = await untilState(page, 'naval', (s) => s.activity === 'walking');
+        await untilState(
+          page,
+          'naval',
+          (s) => s.activity === 'walking' && s.target?.x !== first.target?.x,
+        );
+        return { cat: 'naval', seq: first.tapSeq };
+      },
+    },
+    {
+      state: 'the walk to the windowsill',
+      setup: async (page, canvas, view) => {
+        await tapArt(page, canvas, view, Probe.sill);
+        const { tapSeq } = await untilState(page, 'naval', (s) => s.activity === 'walking');
+        return { cat: 'naval', seq: tapSeq };
+      },
+    },
+    {
+      state: 'the jump up (it lands; nothing remains)',
+      setup: async (page, canvas, view) => {
+        await tapArt(page, canvas, view, Probe.sill);
+        await untilState(page, 'naval', (s) => s.activity === 'jumping');
+        return { cat: 'naval', seq: undefined, settle: 60 };
+      },
+    },
+    {
+      state: 'the jump down (it lands; the walk on is kept)',
+      setup: async (page, canvas, view) => {
+        await tapArt(page, canvas, view, Probe.sill);
+        await advance(page, WALK_DONE);
+        await tapArt(page, canvas, view, NAVAL_SENT);
+        const { tapSeq } = await untilState(page, 'naval', (s) => s.activity === 'jumping');
+        return { cat: 'naval', seq: tapSeq, settle: 60 };
+      },
+    },
+    {
+      state: 'the walk after a jump down',
+      setup: async (page, canvas, view) => {
+        await tapArt(page, canvas, view, Probe.sill);
+        await advance(page, WALK_DONE);
+        await tapArt(page, canvas, view, NAVAL_SENT);
+        const { tapSeq } = await untilState(
+          page,
+          'naval',
+          (s) => s.activity === 'walking' && s.perch === 'floor',
+        );
+        return { cat: 'naval', seq: tapSeq };
+      },
+    },
+    {
+      state: 'the step to a head bump',
+      setup: async (page, canvas, view) => {
+        const misia = await groundOf(page, 'misia');
+        const goal = { x: misia.x - 240, y: misia.y };
+        await tapArt(page, canvas, view, goal);
+        const { tapSeq } = await untilState(
+          page,
+          'naval',
+          (s) => s.activity === 'walking' && Math.abs((s.target?.x ?? goal.x) - goal.x) > 1,
+        );
+        return { cat: 'naval', seq: tapSeq };
+      },
+    },
+    {
+      state: 'the head bump itself (it ends; nothing remains)',
+      setup: async (page, canvas, view) => {
+        const misia = await groundOf(page, 'misia');
+        const goal = { x: misia.x - 240, y: misia.y };
+        await tapArt(page, canvas, view, goal);
+        await untilState(
+          page,
+          'naval',
+          (s) => s.activity === 'walking' && Math.abs((s.target?.x ?? goal.x) - goal.x) > 1,
+        );
+        await untilState(page, 'naval', (s) => s.activity !== 'walking');
+        return { cat: 'naval', seq: undefined, settle: 90 };
+      },
+    },
+    {
+      state: 'a kept tap whose walk has just started',
+      setup: async (page, canvas, view) => {
+        // Naval walks far; Misia is chosen and sent left meanwhile: her tap
+        // waits, and her walk starts the moment his ends.
+        await tapArt(page, canvas, view, Probe.floorRight);
+        await advance(page, 300);
+        await tapArt(page, canvas, view, Probe.misiaTorso);
+        await advance(page, 100);
+        await tapArt(page, canvas, view, MISIA_SENT);
+        await advance(page, 16);
+        const { tapSeq } = await turnState(page, 'misia');
+        await untilState(page, 'misia', (s) => s.activity === 'walking', 400);
+        return { cat: 'misia', seq: tapSeq };
+      },
+    },
+  ];
+
+  for (const { state, setup } of MOVING) {
+    test(`a story turn beginning during ${state} keeps its tap for after the turn`, async ({
+      page,
+    }) => {
+      const problems = watchErrors(page);
+      await captureGame(page);
+      const { canvas, view } = await openAtGlasses(page, viewport);
+      const { cat, seq, settle = 1 } = await setup(page, canvas, view);
+      await tapArt(page, canvas, view, GlassesProbe.dresser);
+      await advance(page, 16 * settle);
+      const after = await turnState(page, cat);
+      expect(after.storyTurn).toBe(true);
+      // The interrupted movement's tap (or its remaining part) is kept with
+      // its own number; a movement that completes by design leaves nothing.
+      expect(after.queued).toBe(seq);
+
+      expect(problems).toEqual([]);
+    });
+  }
+
+  test('round 13: a turn beginning on the step to a head bump; after it Naval goes back to his goal', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    await captureGame(page);
+    const { canvas, view, look } = await openAtGlasses(page, viewport);
+    const misia = await groundOf(page, 'misia');
+    const goal = { x: misia.x - 240, y: misia.y };
+    await tapArt(page, canvas, view, goal);
+    await untilState(
+      page,
+      'naval',
+      (s) => s.activity === 'walking' && Math.abs((s.target?.x ?? goal.x) - goal.x) > 1,
+    );
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, PUSH_DONE + 8_000);
+    expect((await glassesState(look)).behindBasket).toBeGreaterThan(30);
+    // His tap ran again after the turn: he is at his goal (or stepped on
+    // from it to a head bump), not where his step left him.
+    const at = await groundOf(page, 'naval');
+    expect(Math.hypot(at.x - goal.x, at.y - goal.y)).toBeLessThan(60);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('round 13: the walk of a tap kept for after a turn starts its own footsteps', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    await captureGame(page);
+    const { canvas, view } = await openAtGlasses(page, viewport);
+    // The dresser is tapped and Naval is sent left during his turn: his step
+    // ends inside the arrival of his stepping-away walk, and his kept tap's
+    // walk starts right there.
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, 300);
+    await tapArt(page, canvas, view, NAVAL_SENT);
+    await advance(page, 16);
+    let before = (await soundEvents(page)).length;
+    let state = await turnState(page, 'naval');
+    for (let frame = 0; frame < 2_000 && state.storyTurn; frame++) {
+      // oxlint-disable-next-line no-await-in-loop -- the record just before each frame
+      before = (await soundEvents(page)).length;
+      // oxlint-disable-next-line no-await-in-loop -- frame by frame on the stopped clock
+      await advance(page, 16);
+      // oxlint-disable-next-line no-await-in-loop -- read after each frame
+      state = await turnState(page, 'naval');
+    }
+    expect(state.storyTurn).toBe(false);
+    // In the frame the turn ended his walk started, with fresh footsteps.
+    const fresh = (await soundEvents(page)).slice(before);
+    expect(fresh).toContainEqual({ type: 'walk-start', cat: 'naval' });
+    await advance(page, WALK_DONE);
+    const at = await groundOf(page, 'naval');
+    expect(Math.hypot(at.x - NAVAL_SENT.x, at.y - NAVAL_SENT.y)).toBeLessThan(1);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('round 14: a tap in front of the dresser during the fetch waits until she wears the glasses', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    await captureGame(page);
+    const { canvas, view } = await openAtGlasses(page, viewport);
+    // The child plays Misia.
+    await tapArt(page, canvas, view, Probe.misiaTorso);
+    await advance(page, 1_200);
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, PUSH_DONE);
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    // While she carries the glasses over, Misia is sent right in front of the dresser.
+    await pollOnStoppedClock(page, async () => (await carryState(page)).held);
+    await tapArt(page, canvas, view, GlassesProbe.inFrontOfGlasses);
+    await advance(page, 16);
+    const kept = await turnState(page, 'misia');
+    expect(kept.storyTurn).toBe(true);
+    expect(kept.queued).toBe(kept.tapSeq);
+    // Frame by frame up to the put-on: the turn holds her tap all along, and
+    // in the last frame before it the glasses in the hand are uncovered.
+    let last: Awaited<ReturnType<typeof handState>> | undefined;
+    let lastTurn = false;
+    for (let frame = 0; frame < 2_000; frame++) {
+      // oxlint-disable-next-line no-await-in-loop -- checked frame by frame
+      if (await wears(page)) {
+        break;
+      }
+      // oxlint-disable-next-line no-await-in-loop -- the frame before the put-on
+      last = await handState(page);
+      // oxlint-disable-next-line no-await-in-loop -- read with the frame
+      lastTurn = (await turnState(page, 'misia')).storyTurn;
+      // oxlint-disable-next-line no-await-in-loop -- frame by frame on the stopped clock
+      await advance(page, 16);
+    }
+    expect(await wears(page)).toBe(true);
+    expect(lastTurn).toBe(true);
+    expect(last?.held).toBe(true);
+    if (last) {
+      const { glasses, misia } = last;
+      const apart =
+        glasses.x >= misia.x + misia.width ||
+        misia.x >= glasses.x + glasses.width ||
+        glasses.y >= misia.y + misia.height ||
+        misia.y >= glasses.y + glasses.height;
+      expect(apart, JSON.stringify(last)).toBe(true);
+    }
+    // With the glasses on, the turn is over and her kept tap runs.
+    expect((await turnState(page, 'misia')).storyTurn).toBe(false);
+    await advance(page, WALK_DONE);
+    const at = await groundOf(page, 'misia');
+    const spot = GlassesProbe.inFrontOfGlasses;
+    expect(Math.hypot(at.x - spot.x, at.y - spot.y)).toBeLessThan(1);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('round 14: the last ask of a hint only confirms one already begun, for every kind', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    await captureGame(page);
+    await openAtGlasses(page, viewport);
+    const ask = async (hint: string, attempt: number, final: boolean) =>
+      page.evaluate(([h, a, f]) => window.capturedGame?.scene.getScene('Room')?.hint?.(h, a, f), [
+        hint,
+        attempt,
+        final,
+      ] as const);
+    const room = async () =>
+      page.evaluate(() => {
+        const scene = window.capturedGame?.scene.getScene('Room');
+        return {
+          jiggling: scene?.dresser?.jiggling === true,
+          active: scene?.active ?? '',
+        };
+      });
+    const since = async (count: number) => (await soundEvents(page)).slice(count);
+    // Asked attempts lie far beyond the story's own.
+    let attempt = 1_000;
+
+    // The wiggle: none runs now.
+    await pollOnStoppedClock(page, async () => !(await room()).jiggling);
+    let before = (await soundEvents(page)).length;
+    attempt += 1;
+    expect(await ask('wiggle', attempt, true)).toBe(false);
+    expect((await room()).jiggling).toBe(false);
+    attempt += 1;
+    expect(await ask('wiggle', attempt, false)).toBe(true);
+    expect(await ask('wiggle', attempt, true)).toBe(true);
+    expect((await since(before)).filter((event) => event.type === 'glasses-wiggle')).toHaveLength(
+      1,
+    );
+
+    // The companion's look: the cat the child does not play, at rest.
+    const { active } = await room();
+    const companion = active === 'naval' ? 'misia' : 'naval';
+    await untilState(page, companion, (state) => state.activity === 'idle');
+    attempt += 1;
+    expect(await ask('look', attempt, true)).toBe(false);
+    expect((await turnState(page, companion)).activity).toBe('idle');
+    attempt += 1;
+    expect(await ask('look', attempt, false)).toBe(true);
+    expect((await turnState(page, companion)).activity).toBe('reacting');
+    expect(await ask('look', attempt, true)).toBe(true);
+
+    // The narrator: no line has begun, so the last ask asks for none.
+    before = (await soundEvents(page)).length;
+    attempt += 1;
+    expect(await ask('narrator', attempt, true)).toBe(false);
+    expect((await since(before)).filter((event) => event.type === 'narrator')).toEqual([]);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('round 12, case 1: new floor taps for a walking Misia do not hold the push', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    await captureGame(page);
+    const { canvas, view, look } = await openAtGlasses(page, viewport);
+    // Misia is chosen and sent left; while she walks the dresser is tapped.
+    await tapArt(page, canvas, view, Probe.misiaTorso);
+    await advance(page, 1_200);
+    await tapArt(page, canvas, view, MISIA_SENT);
+    await advance(page, 300);
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    // The child goes on sending her somewhere new, every 300 ms for 18 s
+    // (so she would never arrive anywhere): the story has the turn, so she
+    // stands and Naval pushes.
+    for (let i = 0; i < 60; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- taps one after the other
+      await tapArt(page, canvas, view, i % 2 === 0 ? NEWER_SPOT : MISIA_SENT);
+      // oxlint-disable-next-line no-await-in-loop -- on the stopped clock
+      await advance(page, 300);
+    }
+    expect((await glassesState(look)).behindBasket).toBeGreaterThan(30);
+    // After the turn only her newest tap runs: she walks to it.
+    await advance(page, 10_000);
+    // (The last tap, i = 59, sent her to MISIA_SENT.)
+    const at = await groundOf(page, 'misia');
+    expect(Math.hypot(at.x - MISIA_SENT.x, at.y - MISIA_SENT.y)).toBeLessThan(1);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('round 12, case 2: a tap sending Misia back onto the stance runs after the turn', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    await captureGame(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+    // Misia is parked where Naval will push from; Naval is chosen again.
+    await tapArt(page, canvas, view, Probe.misiaTorso);
+    await advance(page, 1_200);
+    await tapArt(page, canvas, view, GlassesProbe.pushStance);
+    await advance(page, WALK_DONE);
+    await tapArt(page, canvas, view, Probe.navalTorso);
+    await advance(page, 1_200);
+    await playThree(page, canvas, view);
+    await advance(page, HELENKA_IN);
+    // The dresser is tapped; then Misia is chosen and sent to a spot on the
+    // stance's row (her tap is heard and kept for after the turn).
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, 300);
+    await tapArt(page, canvas, view, GlassesProbe.misiaOnPushStance);
+    await advance(page, 100);
+    await tapArt(page, canvas, view, BACK_ONTO_STANCE);
+    // She makes room, Naval pushes and steps away; then her tap runs.
+    await advance(page, PUSH_DONE + 10_000);
+    expect((await glassesState(look)).behindBasket).toBeGreaterThan(30);
+    const at = await groundOf(page, 'misia');
+    expect(Math.hypot(at.x - BACK_ONTO_STANCE.x, at.y - BACK_ONTO_STANCE.y)).toBeLessThan(1);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('leads onward with no tap near the dresser: Mrs Helenka ends up wearing her glasses', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    const { look } = await openAtGlasses(page, viewport);
+    // No tap at all: each wait gets two hint sequences, then its step starts
+    // by itself (Naval pushes, Misia fetches and hands them over).
+    await advance(page, 2 * longestWait() + 60_000);
+    const wearing = await glassesState(look);
+    expect(wearing.gap).toBe(0);
+    expect(wearing.face).toBeGreaterThan(30);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('a floor walk cut short by a step resumes after it: Naval ends where he was sent', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    await captureGame(page);
+    const { canvas, view, look } = await openAtGlasses(page, viewport);
+    // Naval (the cat the child plays) is sent left; on his way the dresser
+    // is tapped: he stops for his step.
+    await tapArt(page, canvas, view, NAVAL_SENT);
+    await advance(page, 300);
+    const stopped = await groundOf(page, 'naval');
+    expect(Math.hypot(stopped.x - NAVAL_SENT.x, stopped.y - NAVAL_SENT.y)).toBeGreaterThan(20);
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, PUSH_DONE + 8_000);
+    // After pushing and stepping away he walks on to where he was sent.
+    expect((await glassesState(look)).behindBasket).toBeGreaterThan(30);
+    const at = await groundOf(page, 'naval');
+    expect(Math.hypot(at.x - NAVAL_SENT.x, at.y - NAVAL_SENT.y)).toBeLessThan(1);
+
+    expect(problems).toEqual([]);
+  });
+
+  /**
+   * The reported deadlock, as near as taps get there: Misia parked by the
+   * right wall, Naval stopped by a dresser tap while passing close in front
+   * of her, where the ordinary plan finds no way to the push stance (checked
+   * against planStep while choosing these spots; the reported positions
+   * themselves are a unit case in step-walk.test.ts).
+   */
+  const DEADLOCK_MISIA = { x: 1475, y: 760 };
+  /** Naval's walk past her: from here... */
+  const PASS_FROM = { x: 1060, y: 728 };
+  /** ...to here; the dresser is tapped once he is at x 1287 or beyond. */
+  const PASS_TO = { x: 1440, y: 856 };
+  const STOP_AT_X = 1287;
+
+  test('never deadlocks: Naval stopped right by Misia at the right wall still pushes the basket', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    await captureGame(page);
+    const { canvas, view, look } = await openAtGlasses(page, viewport);
+    // Misia is parked by the right wall.
+    await tapArt(page, canvas, view, Probe.misiaTorso);
+    await advance(page, 1_200);
+    await tapArt(page, canvas, view, DEADLOCK_MISIA);
+    await advance(page, WALK_DONE);
+    const misia = await groundOf(page, 'misia');
+    expect(Math.hypot(misia.x - DEADLOCK_MISIA.x, misia.y - DEADLOCK_MISIA.y)).toBeLessThan(1);
+    // Naval is chosen and walked to where his next walk starts.
+    const naval = await groundOf(page, 'naval');
+    await tapArt(page, canvas, view, { x: naval.x, y: naval.y - 70 });
+    await advance(page, 1_200);
+    await tapArt(page, canvas, view, PASS_FROM);
+    await advance(page, WALK_DONE);
+    const from = await groundOf(page, 'naval');
+    expect(Math.hypot(from.x - PASS_FROM.x, from.y - PASS_FROM.y)).toBeLessThan(1);
+    // On his walk past her the dresser is tapped, frame by frame at the spot.
+    await tapArt(page, canvas, view, PASS_TO);
+    let at = from;
+    for (let frame = 0; frame < 400 && at.x < STOP_AT_X; frame++) {
+      // oxlint-disable-next-line no-await-in-loop -- frame by frame on the stopped clock
+      await advance(page, 16);
+      // oxlint-disable-next-line no-await-in-loop -- read after each frame
+      at = await groundOf(page, 'naval');
+    }
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, 16);
+    const stopped = await groundOf(page, 'naval');
+    expect(stopped.x).toBeGreaterThanOrEqual(STOP_AT_X);
+    expect(stopped.x).toBeLessThan(STOP_AT_X + 12);
+    // The step starts within the escalation's bound and the push is done.
+    await advance(page, PUSH_DONE + 4_000);
+    expect((await glassesState(look)).behindBasket).toBeGreaterThan(30);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('starts Misia only once Naval has stepped away: second tap right after the push', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    const { canvas, view, look } = await openAtGlasses(page, viewport);
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    // The moment the glasses are uncovered (the basket has slid aside)...
+    await advance(page, 2_000);
+    await pollOnStoppedClock(page, async () => (await glassesState(look)).behindBasket > 30);
+    // (It slides 0.9 s; a tap while it still slides is only heard.)
+    await advance(page, 700);
+    // ...the second tap, while Naval still steps away towards the viewer.
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, 200);
+    const [misiaAtStart = 0, navalStepping = 0] = await look([
+      { area: Probe.misiaStart, matches: isDark },
+      { area: GlassesProbe.navalStepping, matches: isNavalFur },
+    ]);
+    // Naval is still on his way; Misia has not set off yet.
+    expect(navalStepping).toBeGreaterThan(10);
+    expect(misiaAtStart).toBeGreaterThan(10);
+    // She goes once he rests, and brings the glasses.
+    await advance(page, GLASSES_ON + 3_000);
+    const end = await glassesState(look);
+    expect(end.gap).toBe(0);
+    expect(end.face).toBeGreaterThan(30);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('waits for the other cat to land on the sill before a step starts', async ({ page }) => {
+    const problems = watchErrors(page);
+    await captureGame(page);
+    const { canvas, view, look } = await openAtGlasses(page, viewport);
+    // Naval's ground point as drawn (his fur's mean would also pick up Mrs
+    // Helenka straightening up in the same band).
+    const navalAt = async () =>
+      page.evaluate(
+        () =>
+          window.capturedGame?.scene.getScene('Room')?.children.getByName('rig:naval')?.x ?? NaN,
+      );
+    // Misia is chosen and sent up onto the windowsill.
+    await tapArt(page, canvas, view, Probe.misiaTorso);
+    await advance(page, 1_500);
+    const before = await navalAt();
+    await tapArt(page, canvas, view, Probe.sill);
+    // Mid-jump (she walks below the window, about 0.45 s, then jumps for
+    // 0.56 s), the dresser is tapped: Naval must not set off yet.
+    await advance(page, 600);
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, 330);
+    // He has not moved at all (a started walk, eased in, would have moved
+    // him by about 30 here).
+    expect(Math.abs((await navalAt()) - before)).toBeLessThan(0.5);
+    // Once she has landed, he goes and pushes.
+    await advance(page, PUSH_DONE);
+    expect((await glassesState(look)).behindBasket).toBeGreaterThan(30);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('pushes only from the stance: a cat tapped there again and again is waited for, then claimed', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+    // Misia is parked where Naval will push from.
+    await tapArt(page, canvas, view, Probe.misiaTorso);
+    await advance(page, 1_200);
+    await tapArt(page, canvas, view, GlassesProbe.pushStance);
+    await advance(page, WALK_DONE);
+    await playThree(page, canvas, view);
+    await advance(page, HELENKA_IN);
+
+    // Naval sets off, and Misia is tapped again and again: she keeps
+    // reacting on the stance, so she cannot be asked to move yet, and Naval
+    // must not push from short of it.
+    await tapArt(page, canvas, view, GlassesProbe.misiaOnPushStance);
+    await advance(page, 100);
+    await tapArt(page, canvas, view, GlassesProbe.dresser);
+    await advance(page, 300);
+    const tapMisia = async (times: number) => {
+      for (let i = 0; i < times; i++) {
+        // oxlint-disable-next-line no-await-in-loop -- taps one after the other
+        await tapArt(page, canvas, view, GlassesProbe.misiaOnPushStance);
+        // oxlint-disable-next-line no-await-in-loop -- on the stopped clock
+        await advance(page, 600);
+      }
+    };
+    await tapMisia(4);
+    expect((await glassesState(look)).behindBasket).toBeLessThan(20);
+
+    // Blocked longer than the escalation time (3 s), she is claimed: her
+    // taps are answered with her voice only, her reaction ends, she makes
+    // room and he pushes, though the child goes on tapping.
+    await tapMisia(20);
+    expect((await glassesState(look)).behindBasket).toBeGreaterThan(30);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('lets the companion give its look from the windowsill', async ({ page }) => {
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+    const misiaEyesAt = async (): Promise<number> => {
+      let eyes = { count: 0, x: 0 };
+      await pollOnStoppedClock(page, async () => {
+        eyes = await whereIn(page, canvas, view, GlassesProbe.onSill, isMisiaEye);
+        return eyes.count > 0;
+      });
+      return eyes.x;
+    };
+    // Misia sits on the sill, Naval is the cat the child plays: Misia is the companion.
+    await tapArt(page, canvas, view, Probe.misiaTorso);
+    await advance(page, 1_200);
+    await tapArt(page, canvas, view, Probe.sill);
+    await advance(page, WALK_DONE);
+    await tapArt(page, canvas, view, Probe.navalTorso);
+    await advance(page, 1_500);
+    const before = await misiaEyesAt();
+
+    // Mrs Helenka comes; nobody taps near the dresser. The look comes in
+    // turn, from up there: she turns to the dresser and stays so.
+    await playThree(page, canvas, view);
+    await advance(page, HELENKA_IN);
+    await expect
+      .poll(async () => {
+        await advance(page, 1_000);
+        return (await misiaEyesAt()) - before;
+      }, SAMPLE_BUDGET)
+      .toBeGreaterThan(15);
+
+    expect(problems).toEqual([]);
+  });
+
+  for (const reduced of [false, true]) {
+    const motion = reduced ? 'reduced motion' : 'with motion';
+
+    test(`gives hints when nobody taps near the dresser: the companion turns (${motion})`, async ({
+      page,
+    }) => {
+      const problems = watchErrors(page);
+      if (reduced) {
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+      }
+      const canvas = await openGame(page, viewport, { stepped: true });
+      const view = artView(viewport);
+      await expectRoomDrawn(page, canvas, view);
+      await pauseClock(page);
+      /** Where Naval's green eyes are (mean x): left of his anchor facing left, right of it facing right. */
+      const navalEyesAt = async (): Promise<number> => {
+        let eyes = { count: 0, x: 0 };
+        // Past a blink (140 ms), should one be on.
+        await pollOnStoppedClock(page, async () => {
+          eyes = await whereIn(page, canvas, view, GlassesProbe.navalLeft, isNavalEyeGreen);
+          return eyes.count > 0;
+        });
+        return eyes.x;
+      };
+      const resting = await peekEndAt(page, canvas, view);
+
+      // Naval goes to the left, turning his back on the dresser, and Misia
+      // becomes the cat the child plays: Naval is the companion.
+      await tapArt(page, canvas, view, GlassesProbe.floorLeft);
+      await advance(page, WALK_DONE);
+      await tapArt(page, canvas, view, Probe.misiaTorso);
+      await advance(page, 1_500);
+      const turnedAway = await navalEyesAt();
+
+      // Mrs Helenka comes in and searches; nobody taps near the dresser.
+      await playThree(page, canvas, view);
+      await advance(page, HELENKA_IN + 5_000);
+      expect(await peekEndAt(page, canvas, view)).toBe(resting);
+
+      // The first hint: the temple arm wiggles, 9 s after she started
+      // searching (measured: about 9 s after HELENKA_IN here).
+      await waitForWiggle(page, canvas, view, resting);
+      // Then it lies still again, and Naval has not turned yet.
+      await advance(page, 1_000);
+      expect(await peekEndAt(page, canvas, view)).toBe(resting);
+      expect(Math.abs((await navalEyesAt()) - turnedAway)).toBeLessThan(10);
+
+      // The second, 9 s after the first: Naval turns to look at the dresser.
+      await advance(page, 9_000);
+      // (Measured: his eyes move about 43 art units to the right.)
+      expect((await navalEyesAt()) - turnedAway).toBeGreaterThan(25);
+
+      expect(problems).toEqual([]);
+    });
+
+    test(`lets a companion that already faces the dresser look too (${motion})`, async ({
+      page,
+    }) => {
+      const problems = watchErrors(page);
+      if (reduced) {
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+      }
+      await captureGame(page);
+      const canvas = await openGame(page, viewport, { stepped: true });
+      const view = artView(viewport);
+      await expectRoomDrawn(page, canvas, view);
+      await pauseClock(page);
+      const resting = await peekEndAt(page, canvas, view);
+      // Naval is the cat the child plays; Misia, the companion, stands at her
+      // start facing the dresser already: her look is her `look` pose, head
+      // down towards it with wide eyes.
+      const misiaEyes = async (): Promise<number> =>
+        countEvery(page, canvas, view, GlassesProbe.misiaHead, isMisiaEye);
+      /** Her eyes, past a blink (closed eyes show no amber at all). */
+      const misiaEyesOpen = async (): Promise<number> => {
+        let count = 0;
+        await pollOnStoppedClock(page, async () => {
+          count = await misiaEyes();
+          return count > 0;
+        });
+        return count;
+      };
+      await playThree(page, canvas, view);
+      await advance(page, HELENKA_IN + 5_000);
+      await waitForWiggle(page, canvas, view, resting);
+      await advance(page, 1_000);
+      const open = await misiaEyesOpen();
+
+      // Her look comes 9 s after the wiggle: her `look` pose (head turned
+      // down, another eye drawing) for a moment...
+      await advance(page, 7_600);
+      await pollOnStoppedClock(page, async () => {
+        const count = await misiaEyes();
+        return Math.abs(count - open) > open * 0.05;
+      });
+      await pollOnStoppedClock(
+        page,
+        async () => Math.abs((await misiaHeadAngle(page)) - misiaHeadIn('look')) < 0.5,
+      );
+      // ...then back to her resting eyes and head.
+      await advance(page, 3_000);
+      expect(Math.abs((await misiaEyesOpen()) - open)).toBeLessThanOrEqual(open * 0.02);
+      expect(Math.abs((await misiaHeadAngle(page)) - misiaHeadIn('stand'))).toBeLessThan(0.5);
+
+      expect(problems).toEqual([]);
+    });
+  }
 });

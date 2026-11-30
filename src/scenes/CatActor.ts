@@ -17,12 +17,14 @@ import {
   type Rig,
 } from '../game/rig';
 import { PendingCompletions } from '../game/completions';
+import { companionLook, companionLooks } from '../game/glasses';
+import type { Motion } from '../game/step-walk';
 import { RigView } from './RigView';
 import { tweenGait, tweenPose } from './poseTweens';
 import { gameSound } from '../sound/sound';
 
 /** `fidgeting`: a small idle motion, which any action may interrupt. */
-type Activity = 'idle' | 'fidgeting' | 'walking' | 'jumping' | 'reacting';
+type Activity = 'idle' | 'fidgeting' | 'walking' | 'jumping' | 'reacting' | 'holding';
 
 /** Pose a cat rests in between actions. */
 type RestPose = 'stand' | 'sit';
@@ -86,6 +88,8 @@ export class CatActor {
   /** True while a walk's `onArrive` runs: a walk started then is its next leg. */
   private legEnding = false;
   private cheerTimer: Phaser.Time.TimerEvent | undefined;
+  /** Carries something in its mouth (scene 2): stands in `carry`, walks in the carry gait. */
+  private carrying = false;
 
   constructor(
     private readonly scene: Phaser.Scene,
@@ -237,7 +241,7 @@ export class CatActor {
   }
 
   private settle(): void {
-    this.animateTo(this.pose(this.rest), Timing.poseChange, () => {
+    this.animateTo(this.pose(this.carrying ? 'carry' : this.rest), Timing.poseChange, () => {
       this.activity = 'idle';
       // At rest: a head bump waiting to be over is, even one cut short.
       this.pending.rest('rest');
@@ -303,8 +307,8 @@ export class CatActor {
       this.face(target.x < start.x ? -1 : 1);
     }
 
-    const stepA = this.pose('walk-a');
-    const stepB = this.pose('walk-b');
+    const stepA = this.pose(this.carrying ? 'carry-walk-a' : 'walk-a');
+    const stepB = this.pose(this.carrying ? 'carry-walk-b' : 'walk-b');
     this.animateTo(stepA, Timing.step / 2, () => {
       this.gaitTween = tweenGait(this.scene, stepA, stepB, Timing.step, (pose) => {
         this.display(pose);
@@ -449,6 +453,137 @@ export class CatActor {
         this.settle();
       });
     });
+  }
+
+  /**
+   * A step of the story (scene 2): the cat eases into `pose` (`push`,
+   * `reach-under` for reaching under the dresser, `carry`) and holds it for `ms`, then
+   * `done` runs with the cat still in the pose; the story's next step (a
+   * walk, or {@link CatActor.endStep}) takes it from there.
+   */
+  hold(pose: string, ms: number, done: () => void): void {
+    this.interrupt();
+    this.activity = 'holding';
+    this.animateTo(this.pose(pose), Timing.poseChange, () => {
+      this.actionTimer = this.scene.time.delayedCall(ms, done);
+    });
+  }
+
+  /** What the cat is doing, as a step of the story sees it (stepStart). */
+  motion(): Motion {
+    switch (this.activity) {
+      case 'idle':
+      case 'fidgeting':
+        return 'resting';
+      case 'holding':
+      case 'reacting':
+      case 'walking':
+      case 'jumping':
+        return this.activity;
+    }
+    return 'reacting';
+  }
+
+  /**
+   * A step of the story is due while the cat walks: it stops where it is (a
+   * point of its walk, clear of the other cat) and comes to rest.
+   */
+  stopWalk(): void {
+    if (this.activity !== 'walking') {
+      return;
+    }
+    this.interrupt();
+    this.activity = 'reacting';
+    this.rest = 'stand';
+    this.settle();
+  }
+
+  /** After a step of the story: the cat stands and comes to rest. */
+  endStep(): void {
+    // A step can end inside its last walk's arrival: what starts next (a
+    // kept tap's walk, endStep in RoomScene) is a new walk, not that walk's
+    // next leg, so its footsteps start afresh.
+    this.legEnding = false;
+    this.interrupt();
+    this.activity = 'reacting';
+    this.rest = 'stand';
+    this.settle();
+  }
+
+  /**
+   * A hint (scene 2): the cat gives its look towards `x` (companionLook):
+   * it turns if it faces away and holds its look for a moment, then goes
+   * back: the `look` pose on the floor, wide eyes and pricked ears over its
+   * sitting pose on the windowsill. Under reduced motion the change switches
+   * at once instead of easing. Only a resting cat gives it (companionLooks);
+   * returns whether it did.
+   */
+  lookAt(x: number, scripted: boolean): boolean {
+    if (!companionLooks({ resting: this.activity === 'idle', scripted })) {
+      return false;
+    }
+    const plan = companionLook(this.facing(), this.position.x, x, this.perch, this.reducedMotion);
+    if (plan.turn !== undefined) {
+      this.face(plan.turn);
+    }
+    const base = this.current;
+    const { expression } = plan;
+    const look =
+      expression.kind === 'pose'
+        ? this.pose(expression.pose)
+        : withEyes(
+            addPoseDelta(base, this.pose('stand'), this.pose('scared'), expression.ears, [
+              'ear-l',
+              'ear-r',
+            ]),
+            expression.eyes,
+          );
+    this.activity = 'reacting';
+    const rested = (): void => {
+      this.activity = 'idle';
+    };
+    const back = (): void => {
+      if (plan.animate) {
+        this.animateTo(base, Timing.poseChange, rested);
+      } else {
+        this.display(base);
+        rested();
+      }
+    };
+    const hold = (): void => {
+      this.actionTimer = this.scene.time.delayedCall(plan.hold, back);
+    };
+    if (plan.animate) {
+      this.animateTo(look, Timing.poseChange, hold);
+    } else {
+      this.display(look);
+      hold();
+    }
+    return true;
+  }
+
+  /**
+   * Scene 2: the cat takes something in its mouth (on) or gives it away
+   * (off). While it carries, it rests in `carry` and walks in
+   * `carry-walk-a`/`carry-walk-b`, also under reduced motion.
+   */
+  setCarrying(on: boolean): void {
+    this.carrying = on;
+  }
+
+  /** Whether it carries something in its mouth. */
+  isCarrying(): boolean {
+    return this.carrying;
+  }
+
+  /** Where it holds something in its mouth as drawn now (rig.json `anchors.mouth`). */
+  mouth(): Point {
+    return this.view.anchorPoint('mouth');
+  }
+
+  /** The depth it is drawn at now; what it carries goes just above, in front of its lip. */
+  drawnDepth(): number {
+    return this.view.drawnDepth();
   }
 
   /** Small signs of life while the cat rests: blinks, tail flicks, ear twitches. */

@@ -131,10 +131,47 @@ function unreachable(value: never): never {
 }
 
 /** What the scene reports back about the effects it carried out. */
-export type StoryReport = { readonly kind: 'helenka-arrived' };
+export type StoryReport =
+  | { readonly kind: 'helenka-arrived' }
+  /** Naval has pushed the basket aside: the whole glasses lie in view. */
+  | { readonly kind: 'basket-pushed' }
+  /** Misia has brought the glasses to Mrs Helenka. */
+  | { readonly kind: 'glasses-delivered' }
+  /**
+   * The glasses are in Mrs Helenka's hand and Misia has stepped clear of
+   * them: nothing covers them any more.
+   */
+  | { readonly kind: 'glasses-clear' }
+  /**
+   * A hint asked for with `glasses-hint` was really shown (the scene could
+   * not show it at once when, say, the companion cat was busy).
+   */
+  | { readonly kind: 'hint-shown'; readonly hint: GlassesHint; readonly attempt: number }
+  /**
+   * The last ask of a hint attempt (a `glasses-hint` with `final`) found it
+   * still not shown: the scene answers at once, so the attempt is given up
+   * with nothing able to start in between.
+   */
+  | { readonly kind: 'hint-given-up'; readonly attempt: number };
 
 /** Sounds the story asks for (see `src/sound/events.ts`). */
-export type StorySound = 'door' | 'helenka-enter' | 'helenka-puzzled' | 'helenka-tender';
+export type StorySound =
+  | 'door'
+  | 'helenka-enter'
+  | 'helenka-puzzled'
+  | 'helenka-tender'
+  | 'helenka-delighted'
+  | 'glasses-on';
+
+/**
+ * A tap as the story sees it: what the finger hit, or `dresser` for a tap
+ * near the dresser where the glasses are (see `isDresserTap` in glasses.ts),
+ * which free play would not answer otherwise.
+ */
+export type StoryTap = TapResult | { readonly kind: 'dresser' };
+
+/** A hint that the glasses are there (design principle 11). */
+export type GlassesHint = 'wiggle' | 'look' | 'narrator';
 
 /** What a beat asks the scene to do. */
 export type StoryEffect =
@@ -147,7 +184,43 @@ export type StoryEffect =
   /** She eases into a pose and holds it. */
   | { readonly kind: 'helenka-pose'; readonly pose: HelenkaPose }
   /** A small nod of her head: her answer to a tap. */
-  | { readonly kind: 'helenka-nod' };
+  | { readonly kind: 'helenka-nod' }
+  /** Naval walks to the basket and pushes it aside; the scene reports `basket-pushed`. */
+  | { readonly kind: 'push-basket' }
+  /**
+   * Misia walks to the glasses under the dresser, brings them out and
+   * carries them to Mrs Helenka; the scene reports `glasses-delivered`.
+   */
+  | { readonly kind: 'fetch-glasses' }
+  /** Mrs Helenka takes the glasses from Misia. */
+  | { readonly kind: 'helenka-take-glasses' }
+  /** She puts the glasses on (and keeps them on). */
+  | { readonly kind: 'helenka-glasses-on' }
+  /** A hint, see {@link GlassesHint}. */
+  | {
+      readonly kind: 'glasses-hint';
+      readonly hint: GlassesHint;
+      /**
+       * Which hint attempt this is: one number per hint due in one wait,
+       * the same for every repeat of the ask. A report of `hint-shown` counts
+       * only with the current attempt's number.
+       */
+      readonly attempt: number;
+      /**
+       * The last ask before the attempt is given up: confirm only (a
+       * narrator's line that has started counts), set nothing new going.
+       * The scene reports `hint-shown` or `hint-given-up` at once.
+       */
+      readonly final?: boolean;
+    }
+  /**
+   * The hint attempt asked for last ends without being shown (skipped, or
+   * the wait is over): whatever it set going and has not started yet (the
+   * narrator's line on its way) is dropped.
+   */
+  | { readonly kind: 'hint-cancel' }
+  /** A tap near the dresser while a step goes on: heard, but it changes nothing. */
+  | { readonly kind: 'glasses-heard' };
 
 /**
  * One part of the story. Game time `now` is in milliseconds and stops while
@@ -175,9 +248,9 @@ export interface Beat {
   /** The scene reports how one of the beat's effects went. */
   report(event: StoryReport, now: number): StoryEffect[];
   /** Whether the beat answers this tap itself instead of free play. */
-  handlesTap(tap: TapResult): boolean;
+  handlesTap(tap: StoryTap): boolean;
   /** A tap the beat said it handles. */
-  tap(tap: TapResult, now: number): StoryEffect[];
+  tap(tap: StoryTap, now: number): StoryEffect[];
   /** Whether the story may go on to the next beat. */
   done(now: number): boolean;
 }
@@ -228,17 +301,17 @@ export class Story {
     return this.current().report(event, now);
   }
 
-  handlesTap(tap: TapResult): boolean {
+  handlesTap(tap: StoryTap): boolean {
     return this.current().handlesTap(tap);
   }
 
-  tap(tap: TapResult, now: number): StoryEffect[] {
+  tap(tap: StoryTap, now: number): StoryEffect[] {
     return this.current().tap(tap, now);
   }
 }
 
 /** A beat that adds nothing of its own: its methods do nothing. */
-abstract class QuietBeat implements Beat {
+export abstract class QuietBeat implements Beat {
   abstract readonly id: string;
   enter(_now: number): StoryEffect[] {
     return [];
@@ -251,10 +324,10 @@ abstract class QuietBeat implements Beat {
   report(_event: StoryReport, _now: number): StoryEffect[] {
     return [];
   }
-  handlesTap(_tap: TapResult): boolean {
+  handlesTap(_tap: StoryTap): boolean {
     return false;
   }
-  tap(_tap: TapResult, _now: number): StoryEffect[] {
+  tap(_tap: StoryTap, _now: number): StoryEffect[] {
     return [];
   }
   abstract done(now: number): boolean;
@@ -398,61 +471,33 @@ export class FreePlayBeat extends QuietBeat {
 // ---------------------------------------------------------------------------
 // Beat 2: Mrs Helenka enters
 
-/** Timing of her entrance and her searching, in milliseconds of game time. */
+/** Timing of her entrance, in milliseconds of game time. */
 export const HelenkaTiming = {
   /** From the door's sound until she steps into view. */
   afterDoor: 900,
-  /** From her greeting hum, once she stands, until she starts searching. */
+  /** From her greeting hum, once she stands, until scene 2 begins. */
   afterGreeting: 1_800,
-  touchNose: 1_900,
-  patSpot: 2_200,
-  /** Standing still between two rounds of searching: sparse, never busy. */
-  pause: 7_000,
 } as const;
 
-/** One step of her searching: a pose, how long it is held, and a sound at its start. */
-interface SearchStep {
-  readonly pose: HelenkaPose;
-  readonly hold: number;
-  readonly sound?: StorySound;
-}
-
-/**
- * The opening of scene 2 as gentle idle acting: she touches her nose, pats
- * the empty spot on the dresser where her glasses usually lie, hums puzzled,
- * then stands a while. It repeats until the glasses play is added.
- */
-export const SEARCH: readonly SearchStep[] = [
-  { pose: 'touch-nose', hold: HelenkaTiming.touchNose },
-  { pose: 'pat-spot', hold: HelenkaTiming.patSpot, sound: 'helenka-puzzled' },
-  { pose: 'stand', hold: HelenkaTiming.pause },
-];
-
-type HelenkaStage = 'door' | 'walking' | 'searching';
+type HelenkaStage = 'door' | 'walking' | 'greeting' | 'done';
 
 /**
  * Mrs Helenka enters (end of scene 1): the door is heard, she walks in from
  * `from()` (asked when she steps in, since the visible part of the room
- * depends on the screen) to `to` (her footsteps are her walk's own sound), turns to the
- * dresser (`facing` there), hums a greeting, and searches for her glasses
- * (see {@link SEARCH}). A tap on her is answered with a tender hum and a nod.
- * Never done for now: the next beat (the glasses) will end it.
+ * depends on the screen) to `to` (her footsteps are her walk's own sound),
+ * turns to the dresser (`facing` there) and hums a greeting. Done a moment
+ * later: scene 2 (the glasses, `GlassesBeat` in glasses.ts) goes on from
+ * there. A tap on her is answered with a tender hum and a nod.
  */
 export class HelenkaEntersBeat extends QuietBeat {
   readonly id = 'helenka-enters';
   private stage: HelenkaStage = 'door';
   private next = 0;
-  private step = 0;
 
   constructor(
     private readonly from: () => Point,
     private readonly to: Point,
     private readonly facing: 1 | -1,
-    /**
-     * `repeat`: search again and again (default); false plays one round,
-     * then she stands still (for reduced motion).
-     */
-    private readonly options: { readonly repeat?: boolean } = {},
   ) {
     super();
   }
@@ -470,30 +515,19 @@ export class HelenkaEntersBeat extends QuietBeat {
     switch (this.stage) {
       case 'door': {
         this.stage = 'walking';
+        this.next = Infinity;
         const from = this.from();
         return [
           { kind: 'helenka-appear', at: from, facing: this.to.x < from.x ? -1 : 1 },
           { kind: 'helenka-walk', to: this.to },
         ];
       }
-      case 'walking':
-        // Until the scene reports her arrival.
-        this.next = Infinity;
+      case 'greeting':
+        this.stage = 'done';
         return [];
-      case 'searching': {
-        const step = SEARCH[this.step % SEARCH.length];
-        if (!step || (this.options.repeat === false && this.step >= SEARCH.length)) {
-          this.next = Infinity;
-          return [];
-        }
-        this.step += 1;
-        this.next = now + step.hold;
-        const effects: StoryEffect[] = [{ kind: 'helenka-pose', pose: step.pose }];
-        if (step.sound) {
-          effects.push({ kind: 'sound', sound: step.sound });
-        }
-        return effects;
-      }
+      case 'walking':
+      case 'done':
+        return [];
     }
     return [];
   }
@@ -502,8 +536,7 @@ export class HelenkaEntersBeat extends QuietBeat {
     if (event.kind !== 'helenka-arrived' || this.stage !== 'walking') {
       return [];
     }
-    this.stage = 'searching';
-    this.step = 0;
+    this.stage = 'greeting';
     this.next = now + HelenkaTiming.afterGreeting;
     return [
       { kind: 'helenka-face', facing: this.facing },
@@ -513,17 +546,20 @@ export class HelenkaEntersBeat extends QuietBeat {
   }
 
   /** She answers taps once she is in the room. */
-  override handlesTap(tap: TapResult): boolean {
+  override handlesTap(tap: StoryTap): boolean {
     return tap.kind === 'helenka' && this.stage !== 'door';
   }
 
-  override tap(tap: TapResult, _now: number): StoryEffect[] {
-    return this.handlesTap(tap)
-      ? [{ kind: 'sound', sound: 'helenka-tender' }, { kind: 'helenka-nod' }]
-      : [];
+  override tap(tap: StoryTap, _now: number): StoryEffect[] {
+    return this.handlesTap(tap) ? helenkaAnswers() : [];
   }
 
   done(_now: number): boolean {
-    return false;
+    return this.stage === 'done';
   }
+}
+
+/** Her answer to a tap on her: a tender hum and a nod. */
+export function helenkaAnswers(): StoryEffect[] {
+  return [{ kind: 'sound', sound: 'helenka-tender' }, { kind: 'helenka-nod' }];
 }

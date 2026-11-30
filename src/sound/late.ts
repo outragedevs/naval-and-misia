@@ -66,16 +66,46 @@ export function lateAllowance(delay: number): number {
 
 /**
  * How late a play may start after its due time: never too late for
- * footsteps and endless loops, `lateAllowance` for a play that waited in the
- * queue, `LATE_LIMIT` otherwise.
+ * footsteps and endless loops; for a play that may wait for its file
+ * (`fileWait`, ms: the narrator's line) as long as it may wait, so a file
+ * that arrives within its wait is heard; `lateAllowance` for a play that
+ * waited in the queue; `LATE_LIMIT` otherwise.
  */
 export function startLimit(
-  traits: StartTraits & { readonly queued: boolean; readonly delay: number },
+  traits: StartTraits & {
+    readonly queued: boolean;
+    readonly delay: number;
+    readonly fileWait?: number | null;
+  },
 ): number {
   if (ongoing(traits)) {
     return Infinity;
   }
-  return traits.queued ? lateAllowance(traits.delay) : LATE_LIMIT;
+  const usual = traits.queued ? lateAllowance(traits.delay) : LATE_LIMIT;
+  const fileWait = traits.fileWait ?? null;
+  return fileWait === null ? usual : Math.max(usual, fileWait / 1000);
+}
+
+/**
+ * Whether a file that has arrived may still start its sound: not once the
+ * request was cancelled or replaced on its channel (a stop, a dresser tap's
+ * narrator-cancel, the room left: `requestToken` is no longer the channel's
+ * `channelToken`), else as `startPlan` decides with `limit` (`startLimit`).
+ */
+export function arrivedFileStarts({
+  requestToken,
+  channelToken,
+  due,
+  now,
+  limit,
+}: {
+  readonly requestToken: number;
+  readonly channelToken: number;
+  readonly due: number;
+  readonly now: number;
+  readonly limit: number;
+}): boolean {
+  return requestToken === channelToken && startPlan({ due, now, limit }).action === 'start';
 }
 
 export type StartPlan =
@@ -135,4 +165,17 @@ export function shortenedFade({
 /** Whether a sound must wait instead of being scheduled now: a one-shot while audio is paused. */
 export function waitsWhilePaused(traits: StartTraits, paused: boolean): boolean {
   return paused && !ongoing(traits);
+}
+
+/**
+ * Whether a sound still waiting for its file after `waited` ms is dropped:
+ * only one with a `fileWait` (the narrator's line), once that has passed.
+ * The ambience and every ongoing sound have none and start whenever their
+ * file arrives, however late.
+ */
+export function dropsLateFile(
+  action: { readonly fileWait: number | null },
+  waited: number,
+): boolean {
+  return action.fileWait !== null && waited >= action.fileWait;
 }

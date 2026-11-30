@@ -15,7 +15,8 @@ import { resolvePose, transformPoint, worldMatrices, type Poses, type Rig, type 
 import { artSafeArea } from './room';
 
 /** The poses this PR uses (art/helenka/REPORT.md lists all thirteen). */
-export type HelenkaPose = 'stand' | 'walk-a' | 'walk-b' | 'touch-nose' | 'pat-spot';
+export type HelenkaPose =
+  'stand' | 'walk-a' | 'walk-b' | 'touch-nose' | 'pat-spot' | 'bend-down' | 'take' | 'delighted';
 
 /** Her exported rig and poses (art/helenka/export/helenka/). */
 export interface HelenkaArt {
@@ -84,6 +85,23 @@ export function nearHand({ rig, poses }: HelenkaArt, pose: HelenkaPose): Point {
   const [x, y] = transformPoint(matrix, hold.offset);
   const [anchorX, ground] = helenkaAnchor(rig);
   return { x: x - anchorX, y: y - ground };
+}
+
+/**
+ * The way she faces when she takes the glasses: towards the dresser, as the
+ * glasses beat turns her to watch Misia's step (src/game/glasses.ts).
+ */
+export const HAND_OVER_FACING = 1;
+
+/**
+ * Where her near hand holds the glasses at the hand-over, in art
+ * coordinates, standing at `at` and facing `facing` in `take`: what Misia's
+ * hand-over stance, the anchor the glasses travel to and Misia's stepping
+ * clear are all worked out from, each when it is used.
+ */
+export function handAtHandOver(art: HelenkaArt, at: Point, facing: 1 | -1): Point {
+  const hand = nearHand(art, 'take');
+  return { x: at.x + facing * hand.x, y: at.y + hand.y };
 }
 
 /**
