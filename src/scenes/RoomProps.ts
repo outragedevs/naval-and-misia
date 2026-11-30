@@ -21,8 +21,10 @@ import {
   YARN_BALL,
   type CupPlace,
   type PropId,
+  type PropReaction,
   type PropSpot,
 } from '../game/props';
+import { PendingCompletions } from '../game/completions';
 import { gameSound } from '../sound/sound';
 
 /** Timing of the props' motions; speeds in art units per second, times in milliseconds. */
@@ -37,6 +39,9 @@ const Timing = {
 
 /** How far the upright cup turns while it falls: as far as the fallen cup's drawing is turned. */
 const CUP_TIP_DEGREES = -82;
+
+/** The props that move when tapped. */
+type MovingProp = Exclude<PropId, 'windowsill'>;
 
 /** The props' images this class moves; the scene creates and places them. */
 export interface PropImages {
@@ -75,6 +80,11 @@ export class RoomProps {
   private yarnTween: Phaser.Tweens.Tween | undefined;
   private cupTween: Phaser.Tweens.Tween | undefined;
   private boxTween: Phaser.Tweens.Tween | undefined;
+  /**
+   * Per prop, the reactions waiting to be over: told when the prop has come
+   * to rest, also those a newer tap replaced (src/game/completions.ts).
+   */
+  private readonly pending = new PendingCompletions<MovingProp>();
 
   constructor(
     private readonly scene: Phaser.Scene,
@@ -82,7 +92,7 @@ export class RoomProps {
     private readonly layout: RoomLayout,
     private readonly fronts: readonly FrontProp[],
     private readonly fallenFrame: { readonly key: string; readonly frame: string },
-    /** Alpha masks of the tappable drawings (TAPPABLE_DRAWINGS in src/game/props.ts). */
+    /** Alpha masks of the tappable drawings (HIT_DRAWINGS in src/game/props.ts). */
     private readonly masks: PartMasks,
     private readonly reducedMotion: boolean,
   ) {
@@ -129,12 +139,23 @@ export class RoomProps {
     ];
   }
 
-  /** A tap on a prop at `point` (see propReaction in src/game/props.ts). */
-  tap(prop: Exclude<PropId, 'windowsill'>, point: Point): void {
+  /**
+   * A tap on a prop at `point` (see propReaction in src/game/props.ts).
+   * `over` is called once the reaction it starts is over: when the prop has
+   * come to rest (the yarn has stopped rolling, the cup has landed and
+   * stopped rolling, the box has stopped wobbling). A newer tap that replaces
+   * the reaction mid-motion does not end it: both are over together, oldest
+   * first, when the prop rests. A tap the busy prop swallows (`busy`) starts
+   * nothing and never calls it.
+   */
+  tap(prop: MovingProp, point: Point, over?: () => void): PropReaction['kind'] {
     const reaction = propReaction(prop, {
       cup: this.cupPlace,
       boxWobbling: this.boxTween !== undefined,
     });
+    if (reaction.kind !== 'busy' && over) {
+      this.pending.add(prop, over);
+    }
     switch (reaction.kind) {
       case 'yarn-roll':
         this.rollYarn(point);
@@ -156,6 +177,7 @@ export class RoomProps {
       case 'busy':
         break;
     }
+    return reaction.kind;
   }
 
   private placeYarn(at: Point, turn: number): void {
@@ -183,6 +205,7 @@ export class RoomProps {
         },
         () => {
           this.yarnTween = undefined;
+          this.over('yarn');
         },
       );
       return;
@@ -199,6 +222,7 @@ export class RoomProps {
       },
       () => {
         this.yarnTween = undefined;
+        this.over('yarn');
       },
     );
   }
@@ -263,6 +287,7 @@ export class RoomProps {
         this.cupTween = undefined;
         this.cupPlace = 'floor';
         image.setAngle(0);
+        this.over('cup');
       },
     );
   }
@@ -283,8 +308,14 @@ export class RoomProps {
         this.boxTween = undefined;
         box.setAngle(0);
         boxFront.setAngle(0);
+        this.over('box');
       },
     );
+  }
+
+  /** The prop has come to rest: every reaction waiting on it is over. */
+  private over(prop: MovingProp): void {
+    this.pending.rest(prop);
   }
 
   /** A 0-to-1 counter tween. */
@@ -311,5 +342,7 @@ export class RoomProps {
       tween?.stop();
     }
     this.yarnTween = this.cupTween = this.boxTween = undefined;
+    // The room is left: nothing is over, nobody is told.
+    this.pending.clear();
   }
 }

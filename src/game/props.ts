@@ -13,10 +13,11 @@ import {
   FLOOR_BOTTOM_GAP,
   FLOOR_LINE,
   FLOOR_TOP,
+  type ArtSpot,
   type FrontProp,
   type Point,
 } from './play';
-import { artSafeArea, ROOM_STATE, sunnyProps } from './room';
+import { artSafeArea, propPosition, sunnyProps } from './room';
 import type { DrawnPart } from './shape';
 
 /** The props that answer a tap in scene 1. */
@@ -64,13 +65,9 @@ function sizeOf(name: string): Size {
   return size;
 }
 
-/** Where a prop's drawing lies in the sunny room (its layout position and size). */
+/** Where a prop's drawing lies in the room (see `propPosition` in room.ts) and its size. */
 export function propRect(layout: RoomLayout, name: string): Rect {
-  const prop = layout.props[name];
-  if (!prop) {
-    throw new Error(`layout.json has no prop ${name}`);
-  }
-  const [x, y] = prop.positions?.[ROOM_STATE] ?? [prop.x, prop.y];
+  const [x, y] = propPosition(layout, name);
   return { x, y, ...sizeOf(name) };
 }
 
@@ -592,7 +589,14 @@ export function sillSpot(layout: RoomLayout, masks: PartMasks, depth?: number): 
   };
 }
 
-/** The drawings the props of scene 1 are hit on, whose masks the scene reads. */
+/**
+ * Furniture drawn in front of the cats that answers no tap of its own
+ * (layout.json `relative_to_cats: front`, except the box's front edge, which
+ * is part of the box).
+ */
+export const FRONT_FURNITURE = ['dresser-front', 'basket', 'glasses-peek'] as const;
+
+/** The drawings the props of scene 1 are hit on. */
 export const TAPPABLE_DRAWINGS = [
   'yarn',
   'cup',
@@ -601,6 +605,33 @@ export const TAPPABLE_DRAWINGS = [
   'box-front',
   'windowsill',
 ] as const;
+
+/**
+ * Every drawing the tap rules hit-test, whose masks the scene reads: the
+ * props of scene 1 and the furniture in front of the cats.
+ */
+export const HIT_DRAWINGS = [...TAPPABLE_DRAWINGS, ...FRONT_FURNITURE] as const;
+
+/**
+ * The furniture in front of the cats as the tap rules see it (`ArtSpot` in
+ * `play.ts`): each drawing where the sunny room puts it, at its image's depth
+ * (`depths`, layout.json `z` by default), answering nothing.
+ */
+export function frontFurniture(
+  layout: RoomLayout,
+  masks: PartMasks,
+  depths: Readonly<Record<string, number>> = {},
+): ArtSpot[] {
+  return FRONT_FURNITURE.map((name) => {
+    const rect = propRect(layout, name);
+    const depth = depths[name] ?? layout.props[name]?.z ?? 0;
+    return {
+      result: { kind: 'none' },
+      parts: [placedPart(name, depth, masks, rect, { x: 0, y: 0 })],
+      masks,
+    };
+  });
+}
 
 // ---------------------------------------------------------------------------
 // What a tap on a prop does

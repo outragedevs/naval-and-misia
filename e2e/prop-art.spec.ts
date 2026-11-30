@@ -5,21 +5,26 @@
  * in Node (src/game/props.ts, src/game/play.ts). Unit tests use stand-in
  * masks because Node cannot rasterise SVG.
  */
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import type { RoomLayout } from '../src/game/art';
+import { helenkaAnchor, helenkaSpot, type HelenkaArt, type HelenkaPose } from '../src/game/helenka';
 import type { Rect } from '../src/game/layout';
 import { alphaMask, type AlphaMask, type PartMasks } from '../src/game/mask';
-import { propArtDepth, resolveTap, type Point } from '../src/game/play';
+import { propArtDepth, resolveTap, spotArtDepth, type Point } from '../src/game/play';
+import { resolvePose } from '../src/game/rig';
+import { drawnParts, paintedAt } from '../src/game/shape';
 import {
   boxSpot,
   cupContact,
   cupFall,
   cupSpot,
   floorDepth,
+  frontFurniture,
   frontProps,
+  propRect,
   sillSpot,
-  TAPPABLE_DRAWINGS,
+  HIT_DRAWINGS,
   yarnSpot,
   yarnStart,
   type PropSpot,
@@ -41,6 +46,33 @@ if (!isRoomLayout(parsed)) {
 }
 const ROOM_LAYOUT: RoomLayout = parsed;
 
+/** Mrs Helenka's exported rig and poses, read as data like the layout. */
+const HELENKA_DIR = new URL('../art/helenka/export/helenka/', import.meta.url);
+function isHelenkaArt(value: unknown): value is HelenkaArt {
+  if (typeof value !== 'object' || value === null || !('rig' in value) || !('poses' in value)) {
+    return false;
+  }
+  const { rig, poses } = value;
+  return (
+    typeof rig === 'object' &&
+    rig !== null &&
+    'parts' in rig &&
+    Array.isArray(rig.parts) &&
+    'ground' in rig &&
+    typeof rig.ground === 'number' &&
+    typeof poses === 'object' &&
+    poses !== null
+  );
+}
+const helenkaJson: unknown = {
+  rig: JSON.parse(readFileSync(new URL('rig.json', HELENKA_DIR), 'utf8')),
+  poses: JSON.parse(readFileSync(new URL('poses.json', HELENKA_DIR), 'utf8')),
+};
+if (!isHelenkaArt(helenkaJson)) {
+  throw new Error('art/helenka/export/helenka is not a rig with poses');
+}
+const HELENKA: HelenkaArt = helenkaJson;
+
 /** Art points on a 2-unit grid inside a box, split by whether the prop's art is hit there. */
 function split(spot: PropSpot, box: Rect): { painted: Point[]; clear: Point[] } {
   const painted: Point[] = [];
@@ -58,17 +90,27 @@ const SCALE = 1;
 
 test.describe('prop drawings are hit on their painted pixels only', () => {
   let masks: PartMasks = {};
+  /** Mrs Helenka's exported part textures (PNG), rasterised the same way. */
+  let helenkaMasks: PartMasks = {};
 
   test.beforeAll(async ({ browser }, testInfo) => {
     // Rasterising runs once; the renderer project does not matter.
     test.skip(testInfo.project.name !== 'chromium-webgl', 'checked once, in one project');
     const page = await browser.newPage();
-    const rasterise = async (name: string): Promise<[string, AlphaMask]> => {
-      const svg = readFileSync(new URL(`../art/room/props/${name}.svg`, import.meta.url), 'utf8');
+    const rasterise = async (
+      name: string,
+      source: { readonly type: string; readonly base64: string } = {
+        type: 'image/svg+xml',
+        base64: readFileSync(new URL(`../art/room/props/${name}.svg`, import.meta.url)).toString(
+          'base64',
+        ),
+      },
+      factor = SCALE,
+    ): Promise<[string, AlphaMask]> => {
       const { width, height, alpha } = await page.evaluate(
-        async ({ text, scale }) => {
+        async ({ text, type, scale }) => {
           const image = new Image();
-          image.src = `data:image/svg+xml;base64,${btoa(text)}`;
+          image.src = `data:${type};base64,${text}`;
           await image.decode();
           const canvas = document.createElement('canvas');
           canvas.width = Math.round(image.naturalWidth * scale);
@@ -85,11 +127,28 @@ test.describe('prop drawings are hit on their painted pixels only', () => {
           }
           return { width: canvas.width, height: canvas.height, alpha: values };
         },
-        { text: svg, scale: SCALE },
+        { text: source.base64, type: source.type, scale: factor },
       );
       return [name, alphaMask(width, height, alpha)];
     };
-    masks = Object.fromEntries(await Promise.all(TAPPABLE_DRAWINGS.map(rasterise)));
+    masks = Object.fromEntries(await Promise.all(HIT_DRAWINGS.map((name) => rasterise(name))));
+    const partsDir = new URL('parts/', HELENKA_DIR);
+    helenkaMasks = Object.fromEntries(
+      await Promise.all(
+        readdirSync(partsDir)
+          .filter((file) => file.endsWith('.png'))
+          .map((file) =>
+            rasterise(
+              file.slice(0, -'.png'.length),
+              {
+                type: 'image/png',
+                base64: readFileSync(new URL(file, partsDir)).toString('base64'),
+              },
+              1,
+            ),
+          ),
+      ),
+    );
     await page.close();
   });
 
@@ -115,6 +174,79 @@ test.describe('prop drawings are hit on their painted pixels only', () => {
       for (const point of clear) {
         expect(propArtDepth(spot, point)).toBeUndefined();
       }
+    }
+  });
+
+  test('hits the glasses only on the painted temple arm under the dresser', () => {
+    // Until the glasses play, the room shows only their temple arm
+    // (glasses-peek), where layout.json puts it; the whole glasses are not drawn.
+    expect(HIT_DRAWINGS).not.toContain('glasses');
+    const rect = propRect(ROOM_LAYOUT, 'glasses-peek');
+    expect(rect).toEqual({ x: 1284, y: 640, width: 110, height: 50 });
+    const peek = frontFurniture(ROOM_LAYOUT, masks).find(({ parts }) =>
+      parts.some((part) => part.id === 'glasses-peek'),
+    );
+    if (!peek) {
+      throw new Error('no temple arm among the front furniture');
+    }
+    let painted = 0;
+    let clear = 0;
+    for (let y = rect.y + 1; y < rect.y + rect.height; y += 2) {
+      for (let x = rect.x + 1; x < rect.x + rect.width; x += 2) {
+        if (spotArtDepth(peek, { x, y }) === undefined) {
+          clear += 1;
+        } else {
+          painted += 1;
+        }
+      }
+    }
+    // The thin arm leaves most of its box transparent.
+    expect(painted).toBeGreaterThan(50);
+    expect(clear).toBeGreaterThan(painted);
+    // On the arm's middle: hit; above its far end: clear.
+    expect(spotArtDepth(peek, { x: rect.x + 55, y: rect.y + 19 })).toBeDefined();
+    expect(spotArtDepth(peek, { x: rect.x + 10, y: rect.y + 5 })).toBeUndefined();
+  });
+
+  test('leaves the bare part of the temple arm in full view of Mrs Helenka', () => {
+    // The arm's painted pixels the basket (drawn in front of it) leaves bare.
+    const furniture = frontFurniture(ROOM_LAYOUT, masks);
+    const drawing = (id: string) => {
+      const spot = furniture.find(({ parts }) => parts.some((part) => part.id === id));
+      if (!spot) {
+        throw new Error(`no ${id} among the front furniture`);
+      }
+      return spot;
+    };
+    const peek = drawing('glasses-peek');
+    const basket = drawing('basket');
+    const rect = propRect(ROOM_LAYOUT, 'glasses-peek');
+    const bare: Point[] = [];
+    for (let y = rect.y; y < rect.y + rect.height; y += 1) {
+      for (let x = rect.x; x < rect.x + rect.width; x += 1) {
+        const point = { x: x + 0.5, y: y + 0.5 };
+        if (spotArtDepth(peek, point) !== undefined && spotArtDepth(basket, point) === undefined) {
+          bare.push(point);
+        }
+      }
+    }
+    expect(bare.length).toBeGreaterThan(300);
+    // Where she stands (drawn in front of the furniture), in every pose she
+    // takes there, facing the dresser: no opaque pixel of hers on it.
+    const spot = helenkaSpot(ROOM_LAYOUT, HELENKA);
+    const poses: HelenkaPose[] = ['stand', 'touch-nose', 'pat-spot'];
+    for (const pose of poses) {
+      const source = HELENKA.poses[pose];
+      if (!source) {
+        throw new Error(`no pose ${pose}`);
+      }
+      const parts = drawnParts(HELENKA.rig, resolvePose(HELENKA.rig, source), {
+        position: spot,
+        anchor: helenkaAnchor(HELENKA.rig),
+        facing: 1,
+      });
+      const covered = bare.filter(({ x, y }) => paintedAt(parts, helenkaMasks, [x, y]));
+      expect({ pose, covered: covered.length }).toEqual({ pose, covered: 0 });
     }
   });
 

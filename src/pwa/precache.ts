@@ -51,9 +51,10 @@ export function isPrecached(path: string): boolean {
 
 /** The precached files, sorted so the list does not depend on directory order. */
 export function selectPrecached(files: readonly BuiltFile[]): BuiltFile[] {
+  // `filter` makes a new array, so sorting it in place leaves `files` as is.
   return files
     .filter((file) => isPrecached(file.path))
-    .toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
 /**

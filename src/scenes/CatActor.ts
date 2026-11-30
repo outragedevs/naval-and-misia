@@ -1,16 +1,24 @@
 import Phaser from 'phaser';
 import type { CatName, RoomLayout } from '../game/art';
-import { catDepth, walkDuration, type FrontProp, type Point } from '../game/play';
+import {
+  catBodyDepth,
+  rigAnchor,
+  shadowOffset,
+  walkDuration,
+  type FrontProp,
+  type Point,
+} from '../game/play';
 import {
   addPoseDelta,
-  blendPoses,
   resolvePose,
   withEyes,
   type PoseState,
   type Poses,
   type Rig,
 } from '../game/rig';
-import { CatView } from './CatView';
+import { PendingCompletions } from '../game/completions';
+import { RigView } from './RigView';
+import { tweenGait, tweenPose } from './poseTweens';
 import { gameSound } from '../sound/sound';
 
 /** `fidgeting`: a small idle motion, which any action may interrupt. */
@@ -45,17 +53,24 @@ const Timing = {
 const JUMP_LIFT = { up: 70, down: 36 } as const;
 
 /**
- * One cat's behaviour: shows poses through a {@link CatView} and animates
+ * One cat's behaviour: shows poses through a {@link RigView} and animates
  * between them with tweens. Decisions (what a tap means, where to walk) come
  * from the pure rules in `game/play.ts`; this class only plays them out.
  */
 export class CatActor {
-  private readonly view: CatView;
+  private readonly view: RigView;
   private readonly poses: Record<string, PoseState> = {};
   private current: PoseState;
   private rest: RestPose = 'stand';
   private activity: Activity = 'idle';
   private perch: Perch = 'floor';
+  /**
+   * Head bumps waiting to be over: told when the cat has come to rest, also
+   * one cut short by a tap (src/game/completions.ts).
+   */
+  private readonly pending = new PendingCompletions<'rest'>();
+  /** Called if the current walk leg is cut short by another motion (see walkTo). */
+  private walkCancelled: (() => void) | undefined;
   private position: Point;
   /** End point of the current walk, if the cat is walking. */
   private target: Point | undefined;
@@ -85,7 +100,10 @@ export class CatActor {
     for (const [poseName, pose] of Object.entries(poses)) {
       this.poses[poseName] = resolvePose(rig, pose);
     }
-    this.view = new CatView(scene, name, rig);
+    this.view = new RigView(scene, name, rig, {
+      anchor: rigAnchor(name, rig),
+      shadow: shadowOffset(name, rig),
+    });
     this.current = this.pose('stand');
     this.position = start;
     this.view.place(start, this.depth());
@@ -161,7 +179,7 @@ export class CatActor {
   }
 
   depth(): number {
-    return catDepth(this.layout, this.position.y, this.fronts);
+    return catBodyDepth(this.layout, this.position.y, this.fronts);
   }
 
   private pose(name: string): PoseState {
@@ -182,6 +200,10 @@ export class CatActor {
    * stop its footsteps; a walk that goes on (`walkTo`) keeps them running.
    */
   private interrupt(sound = true): void {
+    // A walk leg still going is cut short: whoever owns it is told, once.
+    const cancelled = this.walkCancelled;
+    this.walkCancelled = undefined;
+    cancelled?.();
     for (const tween of [this.poseTween, this.moveTween, this.gaitTween, this.squashTween]) {
       tween?.stop();
     }
@@ -199,25 +221,26 @@ export class CatActor {
   /** Eases from the current pose into `target`. */
   private animateTo(target: PoseState, duration: number, onComplete?: () => void): void {
     this.poseTween?.stop();
-    const from = this.current;
-    this.poseTween = this.scene.tweens.addCounter({
-      from: 0,
-      to: 1,
+    this.poseTween = tweenPose(
+      this.scene,
+      this.current,
+      target,
       duration,
-      ease: 'Sine.easeInOut',
-      onUpdate: (tween) => {
-        this.display(blendPoses(from, target, tween.getValue() ?? 1));
+      (pose) => {
+        this.display(pose);
       },
-      onComplete: () => {
+      () => {
         this.poseTween = undefined;
         onComplete?.();
       },
-    });
+    );
   }
 
   private settle(): void {
     this.animateTo(this.pose(this.rest), Timing.poseChange, () => {
       this.activity = 'idle';
+      // At rest: a head bump waiting to be over is, even one cut short.
+      this.pending.rest('rest');
     });
   }
 
@@ -261,12 +284,15 @@ export class CatActor {
    * `onArrive` may start the next action and return true; otherwise the cat
    * sits or stands. `facing` keeps the cat turned one way (for a short step
    * back towards a head bump); by default it faces where it walks.
+   * `onCancel` is called instead of `onArrive` if another motion cuts the
+   * walk short (a new walk, a jump, a reaction), never both.
    */
-  walkTo(target: Point, onArrive?: () => boolean, facing?: 1 | -1): void {
+  walkTo(target: Point, onArrive?: () => boolean, facing?: 1 | -1, onCancel?: () => void): void {
     // The next leg of a walk (started while the last one ends) or a new
     // target for a walking cat: the cat walks on, and so do its footsteps.
     const continuing = this.legEnding || this.activity === 'walking';
     this.interrupt(false);
+    this.walkCancelled = onCancel;
     this.activity = 'walking';
     gameSound.catWalking(this.name, continuing);
     this.target = target;
@@ -280,16 +306,8 @@ export class CatActor {
     const stepA = this.pose('walk-a');
     const stepB = this.pose('walk-b');
     this.animateTo(stepA, Timing.step / 2, () => {
-      this.gaitTween = this.scene.tweens.addCounter({
-        from: 0,
-        to: 1,
-        duration: Timing.step,
-        ease: 'Sine.easeInOut',
-        yoyo: true,
-        repeat: -1,
-        onUpdate: (tween) => {
-          this.display(blendPoses(stepA, stepB, tween.getValue() ?? 0));
-        },
+      this.gaitTween = tweenGait(this.scene, stepA, stepB, Timing.step, (pose) => {
+        this.display(pose);
       });
     });
 
@@ -307,6 +325,8 @@ export class CatActor {
         this.view.place(this.position, this.depth());
       },
       onComplete: () => {
+        // Arrived: this leg is no longer cut short by anything.
+        this.walkCancelled = undefined;
         this.moveTween = undefined;
         this.target = undefined;
         this.gaitTween?.stop();
@@ -416,8 +436,11 @@ export class CatActor {
   }
 
   /** Leans in for a head bump, facing the given way, then rests. */
-  headbump(facing: 1 | -1): void {
+  headbump(facing: 1 | -1, over?: () => void): void {
     this.interrupt();
+    if (over) {
+      this.pending.add('rest', over);
+    }
     this.activity = 'reacting';
     this.rest = 'stand';
     this.face(facing);
@@ -477,6 +500,9 @@ export class CatActor {
   }
 
   destroy(): void {
+    // The room is left: nothing is over, nobody is told.
+    this.pending.clear();
+    this.walkCancelled = undefined;
     this.interrupt();
     this.cheerTimer?.remove();
     this.idleTimer?.remove();

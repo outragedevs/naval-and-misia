@@ -101,6 +101,22 @@ const Probe = {
   cupOnFloor: { x: 436, y: 622, width: 44, height: 50 },
   /** The windowsill, and the window above it where a cat sits on the sill. */
   sill: { x: 995, y: 485 },
+  /**
+   * Mrs Helenka's dress where she stands at the dresser's left end
+   * (helenkaSpot in src/game/helenka.ts: anchor 1195, 724), below the
+   * green curtain (which ends at about 470) and above and right of Misia at
+   * her start, whose grey fur comes close to the dress colour; nothing else
+   * there has its colour.
+   */
+  helenkaDress: { x: 1140, y: 480, width: 130, height: 120 },
+  /**
+   * With Naval at the far right (navalThere), a pixel of the dresser's right
+   * leg and one of the basket's weave (the basket blocking the gap under the
+   * dresser, left of his head): both inside his generous margin, off his
+   * drawing, on furniture drawn in front of the cats.
+   */
+  dresserLeg: { x: 1584, y: 610 },
+  basketWeave: { x: 1400, y: 665 },
   /** The sill's right end, clear of a cat jumping up from below the window. */
   sillRightEnd: { x: 1190, y: 482 },
   onSill: { x: 905, y: 330, width: 170, height: 130 },
@@ -112,6 +128,8 @@ const Color = {
   navalFur: rgb(0x998678),
   misiaFur: rgb(0x43484e),
   floor: rgb(0xe6c49f),
+  /** Mrs Helenka's dress (art/helenka/helenka.svg). */
+  helenkaDress: rgb(0x597d78),
   /** The yarn ball (art/room/props/yarn.svg) and the cup's body (cup.svg). */
   yarn: rgb(0xc98085),
   cup: rgb(0x7fa89f),
@@ -702,6 +720,8 @@ test('walks a cat around the other one, passing in front of it', async ({ page }
     const [fur = 0] = await look([{ area: Probe.belowMisiaPaws, matches: isNavalFur }]);
     return fur > 10;
   };
+  // Sample on the stopped clock: nothing is drawn while the screenshot waits.
+  await pauseClock(page);
   expect(await navalInFront()).toBe(false);
 
   // A floor tap right of Misia, nearly on her row: straight, Naval would
@@ -709,7 +729,6 @@ test('walks a cat around the other one, passing in front of it', async ({ page }
   // of her (lower on the screen), and is drawn in front while he passes.
   // Naval reaches the waypoint in front of Misia, (1049, 831), at the end of
   // his first leg: 317 units at 240 units/s, 1.32 s. One sample then.
-  await pauseClock(page);
   await tapArt(page, canvas, view, Probe.rightOfMisia);
   await advance(page, 1_320);
   expect(await navalInFront()).toBe(true);
@@ -729,6 +748,7 @@ test('lets one cat walk at a time: the other takes its turn', async ({ page }) =
     const [dark = 0] = await look([{ area: Probe.misiaThere, matches: isDark }]);
     return dark;
   };
+  await pauseClock(page);
   expect(await misiaLeft()).toBe(0);
 
   // Naval walks to the right of Misia: 3.13 s around her (legs of 1.32 s
@@ -739,7 +759,6 @@ test('lets one cat walk at a time: the other takes its turn', async ({ page }) =
   // her still at her start and nobody at the left. The cats' spacing on every
   // leg is checked in the unit tests (src/game/play.test.ts, "one cat walks at
   // a time").
-  await pauseClock(page);
   await tapArt(page, canvas, view, Probe.rightOfMisia);
   await advance(page, 100);
   await tapArt(page, canvas, view, Probe.misiaTorso);
@@ -927,6 +946,326 @@ test.describe('free cat play: the room answers taps', () => {
 
     expect(problems).toEqual([]);
   });
+});
+
+const isHelenkaDress = (c: Rgb): boolean => colorDistance(c, Color.helenkaDress) < NEAR;
+
+/** Game time from the story letting her in until she stands (door 0.9 s, walk up to 7 s). */
+const HELENKA_IN = 12_000;
+
+/** Pixels of her dress where she stands, from one screenshot. */
+async function helenkaThere(look: ReturnType<typeof framed>): Promise<number> {
+  const [dress = 0] = await look([{ area: Probe.helenkaDress, matches: isHelenkaDress }]);
+  return dress;
+}
+
+/** Where the fallen cup rolls, between where it lands and where it stops (cupFall). */
+const CUP_ROLLING = { x: 470, y: 650 };
+
+/** Three different interactions: the yarn rolls, the box wobbles, the cup falls. */
+async function playThree(page: Page, canvas: Locator, view: View): Promise<void> {
+  await tapArt(page, canvas, view, Probe.yarnTop);
+  await advance(page, 300);
+  await tapArt(page, canvas, view, { x: 500, y: 560 });
+  await advance(page, 300);
+  await tapArt(page, canvas, view, { x: 577, y: 303 });
+}
+
+/**
+ * Hides or shows the page as the browser does for a background tab or a
+ * locked screen, while the stopped page clock still delivers frames.
+ */
+async function setPageHidden(page: Page, hidden: boolean): Promise<void> {
+  await page.evaluate((value) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => value });
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => (value ? 'hidden' : 'visible'),
+    });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+}
+
+/**
+ * How many samples (every 4 art units) of an art rectangle pass `matches`,
+ * and their mean x: where a moving figure is, from one screenshot.
+ */
+async function whereIn(
+  page: Page,
+  canvas: Locator,
+  view: View,
+  area: View,
+  matches: (color: Rgb) => boolean,
+): Promise<{ count: number; x: number }> {
+  const points: { x: number; y: number }[] = [];
+  for (let y = area.y; y <= area.y + area.height; y += 4) {
+    for (let x = area.x; x <= area.x + area.width; x += 4) {
+      points.push({ x, y });
+    }
+  }
+  const colors = await colorsAt(page, canvas, view, points);
+  const xs = points.filter((_, index) => matches(colors[index] ?? CLEAR)).map(({ x }) => x);
+  return { count: xs.length, x: xs.reduce((sum, x) => sum + x, 0) / Math.max(xs.length, 1) };
+}
+
+test.describe('Mrs Helenka', () => {
+  for (const viewport of viewports) {
+    test(`enters after three interactions and stands in view (${viewport.name})`, async ({
+      page,
+    }) => {
+      const problems = watchErrors(page);
+      const canvas = await openGame(page, viewport, { stepped: true });
+      const view = artView(viewport);
+      const look = framed(page, canvas, view);
+      await expectRoomDrawn(page, canvas, view);
+      await pauseClock(page);
+      expect(await helenkaThere(look)).toBe(0);
+
+      // Two interactions: nobody comes.
+      await tapArt(page, canvas, view, Probe.yarnTop);
+      await advance(page, 300);
+      await tapArt(page, canvas, view, { x: 500, y: 560 });
+      await advance(page, HELENKA_IN);
+      expect(await helenkaThere(look)).toBe(0);
+
+      // The third: she walks in and stops in front of the dresser, inside the
+      // safe area, which every screen shows in full.
+      await tapArt(page, canvas, view, { x: 577, y: 303 });
+      await advance(page, HELENKA_IN);
+      expect(await helenkaThere(look)).toBeGreaterThan(30);
+
+      expect(problems).toEqual([]);
+    });
+  }
+
+  test('comes only once the third play is over: the cup has landed', async ({ page }) => {
+    const viewport = viewports[2] ?? { width: 1280, height: 800 };
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+    // The cup is the third play: it falls (0.52 s) and rolls away (0.7 s).
+    // Only then the door, and 0.9 s later she walks in from beyond the right
+    // edge: first in view about 3.1 s after the cup's tap (measured), but
+    // about 1.9 s after it if the cup counted at its tap. One sample between.
+    await playThree(page, canvas, view);
+    await advance(page, 2_600);
+    const band = { x: 1150, y: 440, width: 850, height: 180 };
+    expect((await whereIn(page, canvas, view, band, isHelenkaDress)).count).toBe(0);
+    await advance(page, HELENKA_IN);
+    expect(await helenkaThere(framed(page, canvas, view))).toBeGreaterThan(30);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('keeps the door shut while a retapped cup still rolls', async ({ page }) => {
+    const viewport = viewports[2] ?? { width: 1280, height: 800 };
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+    // The yarn and the box, then the cup as the third play. While it rolls
+    // on the floor (0.8 s after its tap) it is tapped again: the nudge
+    // starts a new little roll (0.46 s), and the door comes only when the
+    // cup lies still. Measured: she is first in view 3.22 to 3.32 s after
+    // the cup's tap; reported when the nudge replaced the first roll, 2.72
+    // to 2.82 s. One sample at 3.02 s.
+    await playThree(page, canvas, view);
+    await advance(page, 800);
+    await tapArt(page, canvas, view, CUP_ROLLING);
+    await advance(page, 2_180);
+    const band = { x: 1150, y: 440, width: 850, height: 180 };
+    expect((await whereIn(page, canvas, view, band, isHelenkaDress)).count).toBe(0);
+    await advance(page, HELENKA_IN);
+    expect(await helenkaThere(framed(page, canvas, view))).toBeGreaterThan(30);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('counts a queued sill tap for the run it was made in', async ({ page }) => {
+    const viewport = viewports[2] ?? { width: 1280, height: 800 };
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+
+    // Play 1, the sill: Naval goes up (lands after about 1 s).
+    await tapArt(page, canvas, view, Probe.sill);
+    await advance(page, 1_500);
+    // He jumps down and walks to the far right (about 2.5 s). Meanwhile
+    // Misia is chosen and sent to the sill (its right end, clear of Naval in
+    // the air; logged: tap at 1.9 s, climb at 5.3 s): she waits for her turn, and her
+    // tap keeps the sill run going. She climbs only when Naval has arrived,
+    // more than 2 s after her tap, and her landing still belongs to that
+    // run, made at her tap: no new play.
+    await tapArt(page, canvas, view, Probe.floorRight);
+    await advance(page, 100);
+    await tapArt(page, canvas, view, Probe.misiaTorso);
+    await advance(page, 100);
+    await tapArt(page, canvas, view, Probe.sillRightEnd);
+    await advance(page, 6_000);
+    // Play 2, the yarn: two plays, nobody comes.
+    await tapArt(page, canvas, view, Probe.yarnTop);
+    await advance(page, HELENKA_IN);
+    expect(await helenkaThere(look)).toBe(0);
+    // Play 3, the box: she comes.
+    await tapArt(page, canvas, view, { x: 500, y: 560 });
+    await advance(page, HELENKA_IN);
+    expect(await helenkaThere(look)).toBeGreaterThan(30);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('enters after a minute of play without any tap', async ({ page }) => {
+    const viewport = viewports[2] ?? { width: 1280, height: 800 };
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+    await advance(page, 50_000);
+    expect(await helenkaThere(look)).toBe(0);
+    await advance(page, 10_000 + HELENKA_IN);
+    expect(await helenkaThere(look)).toBeGreaterThan(30);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('counts only time the page is shown: a hidden tab brings nobody', async ({ page }) => {
+    const viewport = viewports[2] ?? { width: 1280, height: 800 };
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+    await advance(page, 5_000);
+
+    // The tab goes to the background for 65 s, longer than her latest
+    // entrance, and comes back; frames keep coming meanwhile (undrawn, see
+    // advance).
+    await setPageHidden(page, true);
+    await advance(page, 65_000);
+    await setPageHidden(page, false);
+    await advance(page, HELENKA_IN);
+    expect(await helenkaThere(look)).toBe(0);
+
+    // The minute of play is still counted in full once the page is shown:
+    // 5 s before, 12 s after, so she comes after about 43 s more.
+    await advance(page, 45_000 + HELENKA_IN);
+    expect(await helenkaThere(look)).toBeGreaterThan(30);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('freezes the room while the page is hidden: walks wait, then finish', async ({ page }) => {
+    const viewport = viewports[2] ?? { width: 1280, height: 800 };
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+
+    // She is let in (door 0.9 s, then a walk of about 6 s from the right
+    // edge); Naval is sent to the far right a little later (about 2.5 s).
+    await playThree(page, canvas, view);
+    await advance(page, 2_500);
+    await tapArt(page, canvas, view, Probe.floorRight);
+    await advance(page, 1_000);
+    /** Her dress row and Naval's body row, from one screenshot each. */
+    const helenkaBand = { x: 1150, y: 440, width: 850, height: 180 };
+    const navalBand = { x: 550, y: 640, width: 1050, height: 180 };
+    const where = async () => ({
+      helenka: await whereIn(page, canvas, view, helenkaBand, isHelenkaDress),
+      naval: await whereIn(page, canvas, view, navalBand, isNavalFur),
+    });
+    const before = await where();
+    // Both are on their way: she right of where she stops (dress centre
+    // about 1200), he between his start (about 700) and his goal (1475).
+    expect(before.helenka.count).toBeGreaterThan(30);
+    expect(before.helenka.x).toBeGreaterThan(1400);
+    expect(before.naval.x).toBeGreaterThan(800);
+    expect(before.naval.x).toBeLessThan(1380);
+
+    // Hidden for 10 s while frames keep coming: nothing moves on.
+    await setPageHidden(page, true);
+    await advance(page, 10_000);
+    const hidden = await where();
+    expect(Math.abs(hidden.helenka.x - before.helenka.x)).toBeLessThan(8);
+    expect(Math.abs(hidden.naval.x - before.naval.x)).toBeLessThan(8);
+
+    // Shown again: both go on from where they were (one 20 ms frame later)...
+    await setPageHidden(page, false);
+    await advance(page, 0);
+    const back = await where();
+    expect(Math.abs(back.helenka.x - before.helenka.x)).toBeLessThan(15);
+    expect(Math.abs(back.naval.x - before.naval.x)).toBeLessThan(15);
+
+    // ...and finish: she stands at the dresser, he at the far right.
+    await advance(page, HELENKA_IN);
+    expect(await helenkaThere(look)).toBeGreaterThan(30);
+    expect(await navalWentRight(look)).toBe(true);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('lets the cats walk on while she is in the room', async ({ page }) => {
+    const viewport = viewports[2] ?? { width: 1280, height: 800 };
+    const problems = watchErrors(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    const look = framed(page, canvas, view);
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+    await playThree(page, canvas, view);
+    await advance(page, HELENKA_IN);
+    expect(await helenkaThere(look)).toBeGreaterThan(30);
+
+    // Naval walks to the far right, in front of her, and Misia stays put.
+    await tapArt(page, canvas, view, Probe.floorRight);
+    await advance(page, WALK_DONE);
+    expect(await navalWentRight(look)).toBe(true);
+    expect(await helenkaThere(look)).toBeGreaterThan(30);
+
+    expect(problems).toEqual([]);
+  });
+});
+
+test.describe('furniture in front of the cats', () => {
+  for (const [name, point] of [
+    ['the dresser', Probe.dresserLeg],
+    ['the basket', Probe.basketWeave],
+  ] as const) {
+    test(`keeps a tap on ${name} from the cat whose margin reaches over it`, async ({ page }) => {
+      const viewport = viewports[2] ?? { width: 1280, height: 800 };
+      const problems = watchErrors(page);
+      const canvas = await openGame(page, viewport, { stepped: true });
+      const view = artView(viewport);
+      const look = framed(page, canvas, view);
+      await expectRoomDrawn(page, canvas, view);
+      await pauseClock(page);
+      await tapArt(page, canvas, view, Probe.floorRight);
+      await advance(page, WALK_DONE);
+      expect(await navalWentRight(look)).toBe(true);
+
+      // Misia is made the active cat. A tap on the furniture inside Naval's
+      // margin used to select Naval, so the next floor tap walked him; now it
+      // does nothing, and Misia walks.
+      await tapArt(page, canvas, view, Probe.misiaTorso);
+      await tapArt(page, canvas, view, point);
+      await tapArt(page, canvas, view, Probe.floorLeft);
+      await advance(page, WALK_DONE);
+      expect(await misiaWentLeft(look)).toBe(true);
+
+      expect(problems).toEqual([]);
+    });
+  }
 });
 
 /**

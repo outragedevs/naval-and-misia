@@ -1,0 +1,529 @@
+/**
+ * The story of a session as ordered beats (docs/scenario-preview-1.md). Pure
+ * rules, no Phaser: a beat says what should happen as plain effects, the room
+ * scene carries them out and reports back. Free play goes on underneath every
+ * beat; a beat only adds to it, and takes a tap only when it is meant for the
+ * beat itself (a tap on Mrs Helenka).
+ *
+ * To add a scene, write a {@link Beat} and append it to the list the room
+ * passes to {@link Story}. Pacing is invisible: no timer, score or progress is
+ * ever shown (design principles 2 and 5).
+ */
+import type { HelenkaPose } from './helenka';
+import type { CatName } from './art';
+import type { Rect } from './layout';
+import {
+  canHeadbump,
+  floorWalkTarget,
+  otherCat,
+  type CatMotion,
+  type Point,
+  type TapAction,
+  type TapResult,
+} from './play';
+
+/** Things the child does in free play that count towards the story's pacing. */
+export type Interaction = 'yarn' | 'cup' | 'box' | 'sill' | 'headbump';
+
+/**
+ * The countable thing a tap went to, by what the finger hit, whatever the tap
+ * then does (a reaction, a kept tap, a busy prop, a walk or nothing). The
+ * scene feeds the counter from exactly two places: this, for every tap, as a
+ * busy notice that keeps the thing's run going, and the end of the real
+ * interaction (the yarn rolls, the cup falls or rolls, the box wobbles, a cat
+ * lands on the sill, the cats bump heads) as a real notice.
+ *
+ * - The yarn, the cup and the box are themselves; the windowsill (the window
+ *   part included, which targets it) is `sill`.
+ * - A cat sitting on the sill, hit on its own drawing, is `sill` too: for the
+ *   child it is the same place, so tapping the cat up there keeps the sill
+ *   run alive.
+ * - The cat that is not the active one, on the floor, is the target of a head
+ *   bump: `headbump`.
+ * - A floor tap is no thing by what it hit, but where the hit target alone
+ *   does not say it, the planned action does: a floor tap that walks a cat to
+ *   where it will greet the other one with a head bump (now, after a jump
+ *   down, or once its turn comes) is `headbump`.
+ * - The active cat on the floor, Mrs Helenka, any other floor tap and nothing
+ *   are no countable thing.
+ *
+ * `active` is the active cat before the tap; `cats` and `areas` as for
+ * `planTap`, which planned `action` from this tap.
+ */
+export function tappedThing(
+  tap: TapResult,
+  active: CatName,
+  cats: Readonly<Record<CatName, CatMotion>>,
+  action: TapAction,
+  areas: Readonly<Record<CatName, Rect>>,
+): Interaction | undefined {
+  switch (tap.kind) {
+    case 'prop':
+      switch (tap.prop) {
+        case 'yarn':
+          return 'yarn';
+        case 'cup':
+          return 'cup';
+        case 'box':
+          return 'box';
+        case 'windowsill':
+          return 'sill';
+      }
+      return unreachable(tap.prop);
+    case 'cat':
+      if (cats[tap.cat].onSill === true) {
+        return 'sill';
+      }
+      return tap.cat === otherCat(active) ? 'headbump' : undefined;
+    case 'floor':
+      return endsInHeadbump(action, cats, areas) ? 'headbump' : undefined;
+    case 'helenka':
+    case 'none':
+      return undefined;
+  }
+  return unreachable(tap);
+}
+
+/**
+ * Whether a planned action walks its cat to a spot next to the other cat on
+ * the floor, where the walk ends in a head bump (see `canHeadbump`). The spot
+ * is the one the walk will use ({@link floorWalkTarget}, as planTap): the
+ * walk's own target, or for a tap that walks later, its target from where
+ * the cat will start (where its motion ends; after a jump down, where it
+ * lands).
+ */
+function endsInHeadbump(
+  action: TapAction,
+  cats: Readonly<Record<CatName, CatMotion>>,
+  areas: Readonly<Record<CatName, Rect>>,
+): boolean {
+  const greets = (cat: CatName, end: Point | undefined): boolean => {
+    const other = cats[otherCat(cat)];
+    return end !== undefined && other.onSill !== true && canHeadbump(end, other.destination);
+  };
+  const later = (cat: CatName, point: Point, from: Point): Point | undefined =>
+    floorWalkTarget(point, cat, from, cats, areas);
+  switch (action.kind) {
+    case 'walk':
+      return greets(action.cat, action.target);
+    case 'wait':
+      return (
+        action.tap.kind === 'floor' &&
+        greets(action.cat, later(action.cat, action.tap.point, cats[action.cat].destination))
+      );
+    case 'descend':
+      return (
+        action.after.kind === 'floor' &&
+        greets(action.cat, later(action.cat, action.after.point, action.landing))
+      );
+    case 'react':
+    case 'climb':
+    case 'prop':
+    case 'none':
+      return false;
+  }
+  return unreachable(action);
+}
+
+/** A type error when a switch above misses a case. */
+function unreachable(value: never): never {
+  throw new Error(`unexpected ${JSON.stringify(value)}`);
+}
+
+/** What the scene reports back about the effects it carried out. */
+export type StoryReport = { readonly kind: 'helenka-arrived' };
+
+/** Sounds the story asks for (see `src/sound/events.ts`). */
+export type StorySound = 'door' | 'helenka-enter' | 'helenka-puzzled' | 'helenka-tender';
+
+/** What a beat asks the scene to do. */
+export type StoryEffect =
+  | { readonly kind: 'sound'; readonly sound: StorySound }
+  /** Mrs Helenka becomes visible at `at` (off screen), facing that way. */
+  | { readonly kind: 'helenka-appear'; readonly at: Point; readonly facing: 1 | -1 }
+  /** She walks to `to`; the scene reports `helenka-arrived` when she is there. */
+  | { readonly kind: 'helenka-walk'; readonly to: Point }
+  | { readonly kind: 'helenka-face'; readonly facing: 1 | -1 }
+  /** She eases into a pose and holds it. */
+  | { readonly kind: 'helenka-pose'; readonly pose: HelenkaPose }
+  /** A small nod of her head: her answer to a tap. */
+  | { readonly kind: 'helenka-nod' };
+
+/**
+ * One part of the story. Game time `now` is in milliseconds and stops while
+ * the game does (a hidden page), so nothing moves on while nobody watches.
+ */
+export interface Beat {
+  readonly id: string;
+  /** The beat starts. */
+  enter(now: number): StoryEffect[];
+  /** Game time passes (every frame). */
+  update(now: number): StoryEffect[];
+  /**
+   * Free play reports something the child did. `busy`: the tap went to the
+   * thing while it was still busy with the last one (the box mid-wobble, the
+   * cup in the air, a cat in the air on its way to the windowsill), so it
+   * changed nothing. A real interaction is reported when it is over, with
+   * `since`, the moment it began (see {@link InteractionCounter}).
+   */
+  notice(thing: Interaction, now: number, busy?: boolean, since?: number): void;
+  /**
+   * A tap time noticed as busy for `thing` was only a guess that did not come
+   * true (a floor tap whose walk ended without its head bump): forget it.
+   */
+  withdraw(thing: Interaction, at: number): void;
+  /** The scene reports how one of the beat's effects went. */
+  report(event: StoryReport, now: number): StoryEffect[];
+  /** Whether the beat answers this tap itself instead of free play. */
+  handlesTap(tap: TapResult): boolean;
+  /** A tap the beat said it handles. */
+  tap(tap: TapResult, now: number): StoryEffect[];
+  /** Whether the story may go on to the next beat. */
+  done(now: number): boolean;
+}
+
+/** Runs the beats in order: each one until it is done, then the next. */
+export class Story {
+  private index = 0;
+
+  constructor(private readonly beats: readonly Beat[]) {
+    if (beats.length === 0) {
+      throw new Error('a story needs at least one beat');
+    }
+  }
+
+  /** The beat that runs now. */
+  current(): Beat {
+    const beat = this.beats[this.index];
+    if (!beat) {
+      throw new Error('no beat');
+    }
+    return beat;
+  }
+
+  start(now: number): StoryEffect[] {
+    this.index = 0;
+    return this.current().enter(now);
+  }
+
+  /** Game time passes: the beat runs, and the story moves on while beats are done. */
+  update(now: number): StoryEffect[] {
+    const effects = this.current().update(now);
+    while (this.index < this.beats.length - 1 && this.current().done(now)) {
+      this.index += 1;
+      effects.push(...this.current().enter(now));
+    }
+    return effects;
+  }
+
+  notice(thing: Interaction, now: number, busy = false, since = now): void {
+    this.current().notice(thing, now, busy, since);
+  }
+
+  withdraw(thing: Interaction, at: number): void {
+    this.current().withdraw(thing, at);
+  }
+
+  report(event: StoryReport, now: number): StoryEffect[] {
+    return this.current().report(event, now);
+  }
+
+  handlesTap(tap: TapResult): boolean {
+    return this.current().handlesTap(tap);
+  }
+
+  tap(tap: TapResult, now: number): StoryEffect[] {
+    return this.current().tap(tap, now);
+  }
+}
+
+/** A beat that adds nothing of its own: its methods do nothing. */
+abstract class QuietBeat implements Beat {
+  abstract readonly id: string;
+  enter(_now: number): StoryEffect[] {
+    return [];
+  }
+  update(_now: number): StoryEffect[] {
+    return [];
+  }
+  notice(_thing: Interaction, _now: number, _busy?: boolean, _since?: number): void {}
+  withdraw(_thing: Interaction, _at: number): void {}
+  report(_event: StoryReport, _now: number): StoryEffect[] {
+    return [];
+  }
+  handlesTap(_tap: TapResult): boolean {
+    return false;
+  }
+  tap(_tap: TapResult, _now: number): StoryEffect[] {
+    return [];
+  }
+  abstract done(now: number): boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Beat 1: free play
+
+/** Mrs Helenka comes in after this many interactions with the room... */
+export const INTERACTIONS_BEFORE_HELENKA = 3;
+
+/** ...or after this much game time in free play, whichever comes first. */
+export const HELENKA_AT_LATEST_MS = 60_000;
+
+/**
+ * Repeated taps on the same thing count once while they follow each other
+ * closer than this: a burst of taps on the yarn is one game with the yarn.
+ */
+export const SAME_THING_MS = 2_000;
+
+/** What the counter knows of one thing (see {@link InteractionCounter}). */
+interface ThingData {
+  /** The tap time of every busy notice. */
+  readonly busy: number[];
+  /** Busy tap times withdrawn again (each takes away one busy notice). */
+  readonly withdrawn: number[];
+  /** The `since` of every completed play: tap times too. */
+  readonly completed: number[];
+}
+
+/**
+ * Counts interactions the way the pacing wants them: a pure function of what
+ * it was told, whatever the order it was told in.
+ *
+ * Per thing it keeps the tap times (every busy notice, minus those withdrawn
+ * again, and every completed play's `since`, the moment of its tap) and the
+ * `since` of every completed play. A run is a cluster of tap times whose neighbours are less than
+ * {@link SAME_THING_MS} apart; it counts once if it holds at least one
+ * completed play. So a burst of taps on the yarn is one game, tapping the
+ * wobbling box keeps the burst going, a jump onto the sill counts even when a
+ * tap during the jump came first, a reaction longer than two seconds counts
+ * the run of its tap, and a play whose tap is more than two seconds from
+ * every other tap on that thing counts once. When a play ended plays no part.
+ *
+ * A late notice may join two runs into one: the count is recomputed from the
+ * data, so it may then drop by one. The story acts only when it reaches
+ * {@link INTERACTIONS_BEFORE_HELENKA}, and free play is short, so all data
+ * is kept.
+ */
+export class InteractionCounter {
+  private count = 0;
+  private readonly things = new Map<Interaction, ThingData>();
+
+  /**
+   * `busy`: a tap whose play is not over (or swallowed); otherwise a play is
+   * over, `since` the time of its tap (`now` for one over at once).
+   */
+  notice(thing: Interaction, now: number, busy = false, since = now): void {
+    const data = this.data(thing);
+    (busy ? data.busy : data.completed).push(since);
+    this.recount();
+  }
+
+  /** Takes back one busy notice at `at` for `thing` (see Beat.withdraw). */
+  withdraw(thing: Interaction, at: number): void {
+    this.data(thing).withdrawn.push(at);
+    this.recount();
+  }
+
+  private data(thing: Interaction): ThingData {
+    const data = this.things.get(thing) ?? { busy: [], withdrawn: [], completed: [] };
+    this.things.set(thing, data);
+    return data;
+  }
+
+  private recount(): void {
+    this.count = [...this.things.values()].reduce((sum, each) => sum + countRuns(each), 0);
+  }
+
+  total(): number {
+    return this.count;
+  }
+}
+
+/** The runs of one thing's tap times that hold a completed play. */
+function countRuns({ busy, withdrawn, completed }: ThingData): number {
+  // Busy notices minus the withdrawn ones (one each), in any order of arrival.
+  const kept = [...busy];
+  for (const at of withdrawn) {
+    const index = kept.indexOf(at);
+    if (index >= 0) {
+      kept.splice(index, 1);
+    }
+  }
+  const done = new Set(completed);
+  const times = [...kept, ...completed].sort((a, b) => a - b);
+  let count = 0;
+  let held = false;
+  for (const [index, time] of times.entries()) {
+    const previous = times[index - 1];
+    if (previous !== undefined && time - previous >= SAME_THING_MS) {
+      count += held ? 1 : 0;
+      held = false;
+    }
+    held ||= done.has(time);
+  }
+  return count + (held ? 1 : 0);
+}
+
+/**
+ * The cats play with the room (scene 1). Done after
+ * {@link INTERACTIONS_BEFORE_HELENKA} interactions or
+ * {@link HELENKA_AT_LATEST_MS} of game time, whichever comes first.
+ */
+export class FreePlayBeat extends QuietBeat {
+  readonly id = 'free-play';
+  private start = 0;
+  private readonly counter = new InteractionCounter();
+
+  override enter(now: number): StoryEffect[] {
+    this.start = now;
+    return [];
+  }
+
+  override notice(thing: Interaction, now: number, busy = false, since = now): void {
+    this.counter.notice(thing, now, busy, since);
+  }
+
+  override withdraw(thing: Interaction, at: number): void {
+    this.counter.withdraw(thing, at);
+  }
+
+  done(now: number): boolean {
+    return (
+      this.counter.total() >= INTERACTIONS_BEFORE_HELENKA ||
+      now - this.start >= HELENKA_AT_LATEST_MS
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Beat 2: Mrs Helenka enters
+
+/** Timing of her entrance and her searching, in milliseconds of game time. */
+export const HelenkaTiming = {
+  /** From the door's sound until she steps into view. */
+  afterDoor: 900,
+  /** From her greeting hum, once she stands, until she starts searching. */
+  afterGreeting: 1_800,
+  touchNose: 1_900,
+  patSpot: 2_200,
+  /** Standing still between two rounds of searching: sparse, never busy. */
+  pause: 7_000,
+} as const;
+
+/** One step of her searching: a pose, how long it is held, and a sound at its start. */
+interface SearchStep {
+  readonly pose: HelenkaPose;
+  readonly hold: number;
+  readonly sound?: StorySound;
+}
+
+/**
+ * The opening of scene 2 as gentle idle acting: she touches her nose, pats
+ * the empty spot on the dresser where her glasses usually lie, hums puzzled,
+ * then stands a while. It repeats until the glasses play is added.
+ */
+export const SEARCH: readonly SearchStep[] = [
+  { pose: 'touch-nose', hold: HelenkaTiming.touchNose },
+  { pose: 'pat-spot', hold: HelenkaTiming.patSpot, sound: 'helenka-puzzled' },
+  { pose: 'stand', hold: HelenkaTiming.pause },
+];
+
+type HelenkaStage = 'door' | 'walking' | 'searching';
+
+/**
+ * Mrs Helenka enters (end of scene 1): the door is heard, she walks in from
+ * `from()` (asked when she steps in, since the visible part of the room
+ * depends on the screen) to `to` (her footsteps are her walk's own sound), turns to the
+ * dresser (`facing` there), hums a greeting, and searches for her glasses
+ * (see {@link SEARCH}). A tap on her is answered with a tender hum and a nod.
+ * Never done for now: the next beat (the glasses) will end it.
+ */
+export class HelenkaEntersBeat extends QuietBeat {
+  readonly id = 'helenka-enters';
+  private stage: HelenkaStage = 'door';
+  private next = 0;
+  private step = 0;
+
+  constructor(
+    private readonly from: () => Point,
+    private readonly to: Point,
+    private readonly facing: 1 | -1,
+    /**
+     * `repeat`: search again and again (default); false plays one round,
+     * then she stands still (for reduced motion).
+     */
+    private readonly options: { readonly repeat?: boolean } = {},
+  ) {
+    super();
+  }
+
+  override enter(now: number): StoryEffect[] {
+    this.stage = 'door';
+    this.next = now + HelenkaTiming.afterDoor;
+    return [{ kind: 'sound', sound: 'door' }];
+  }
+
+  override update(now: number): StoryEffect[] {
+    if (now < this.next) {
+      return [];
+    }
+    switch (this.stage) {
+      case 'door': {
+        this.stage = 'walking';
+        const from = this.from();
+        return [
+          { kind: 'helenka-appear', at: from, facing: this.to.x < from.x ? -1 : 1 },
+          { kind: 'helenka-walk', to: this.to },
+        ];
+      }
+      case 'walking':
+        // Until the scene reports her arrival.
+        this.next = Infinity;
+        return [];
+      case 'searching': {
+        const step = SEARCH[this.step % SEARCH.length];
+        if (!step || (this.options.repeat === false && this.step >= SEARCH.length)) {
+          this.next = Infinity;
+          return [];
+        }
+        this.step += 1;
+        this.next = now + step.hold;
+        const effects: StoryEffect[] = [{ kind: 'helenka-pose', pose: step.pose }];
+        if (step.sound) {
+          effects.push({ kind: 'sound', sound: step.sound });
+        }
+        return effects;
+      }
+    }
+    return [];
+  }
+
+  override report(event: StoryReport, now: number): StoryEffect[] {
+    if (event.kind !== 'helenka-arrived' || this.stage !== 'walking') {
+      return [];
+    }
+    this.stage = 'searching';
+    this.step = 0;
+    this.next = now + HelenkaTiming.afterGreeting;
+    return [
+      { kind: 'helenka-face', facing: this.facing },
+      { kind: 'helenka-pose', pose: 'stand' },
+      { kind: 'sound', sound: 'helenka-enter' },
+    ];
+  }
+
+  /** She answers taps once she is in the room. */
+  override handlesTap(tap: TapResult): boolean {
+    return tap.kind === 'helenka' && this.stage !== 'door';
+  }
+
+  override tap(tap: TapResult, _now: number): StoryEffect[] {
+    return this.handlesTap(tap)
+      ? [{ kind: 'sound', sound: 'helenka-tender' }, { kind: 'helenka-nod' }]
+      : [];
+  }
+
+  done(_now: number): boolean {
+    return false;
+  }
+}

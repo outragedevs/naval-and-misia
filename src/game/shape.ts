@@ -78,6 +78,44 @@ export function drawnParts(rig: Rig, pose: PoseState, placement: Placement): Dra
 }
 
 /**
+ * The box around every painted pixel of the drawn parts, in art
+ * coordinates, or undefined when nothing is painted. Exact (pixel centres
+ * through each part's matrix), so it is slow: for tests and one-off layout
+ * checks, not for every frame.
+ */
+export function paintedBounds(
+  parts: readonly DrawnPart[],
+  masks: PartMasks,
+): { x: number; y: number; width: number; height: number } | undefined {
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const { id, toArt } of parts) {
+    const mask = masks[id];
+    if (!mask) {
+      continue;
+    }
+    for (let py = 0; py < mask.height; py++) {
+      for (let px = 0; px < mask.width; px++) {
+        const index = py * mask.width + px;
+        if (((mask.bits[index >> 3] ?? 0) & (1 << (index & 7))) === 0) {
+          continue;
+        }
+        const [x, y] = transformPoint(toArt, [px + 0.5, py + 0.5]);
+        left = Math.min(left, x);
+        top = Math.min(top, y);
+        right = Math.max(right, x);
+        bottom = Math.max(bottom, y);
+      }
+    }
+  }
+  return left === Infinity
+    ? undefined
+    : { x: left, y: top, width: right - left, height: bottom - top };
+}
+
+/**
  * Whether an art point lies on a painted pixel of any of the drawn parts. A
  * part without a mask counts as not painted.
  */

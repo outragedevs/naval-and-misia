@@ -1,29 +1,29 @@
 import Phaser from 'phaser';
-import type { CatName } from '../game/art';
+import type { CharacterName } from '../game/art';
 import type { Point } from '../game/play';
-import { drawDepth, rigAnchor, SHADOW_ALPHA, SHADOW_COLOR, shadowOffset } from '../game/play';
-import { childOrder, isPartShown, type PoseState, type Rig } from '../game/rig';
+import { drawDepth, SHADOW_ALPHA, SHADOW_COLOR } from '../game/play';
+import { childOrder, isPartShown, type PoseState, type Rig, type Vec2 } from '../game/rig';
 import type { DrawnPart } from '../game/shape';
 
 /** Texture key of a loaded cat part; also its frame name in the cat's atlas. */
-export function partTextureKey(cat: CatName, partId: string): string {
+export function partTextureKey(cat: CharacterName, partId: string): string {
   return `cat:${cat}:${partId}`;
 }
 
-/** Texture key of the runtime atlas holding all parts of one cat. */
-export function catAtlasKey(cat: CatName): string {
+/** Texture key of the runtime atlas holding all parts of one character. */
+export function atlasKey(cat: CharacterName): string {
   return `cat:${cat}:atlas`;
 }
 
 /**
- * The view showing each cat in a scene. `CatActor` owns its view privately;
- * the scene finds it here to hit-test taps against what is drawn. A new view
- * replaces the old one when the scene starts again.
+ * The view showing each character in a scene. Its actor owns the view
+ * privately; the scene finds it here to hit-test taps against what is drawn.
+ * A new view replaces the old one when the scene starts again.
  */
-const VIEWS = new WeakMap<Phaser.Scene, Map<CatName, CatView>>();
+const VIEWS = new WeakMap<Phaser.Scene, Map<CharacterName, RigView>>();
 
-/** The view that shows a cat in a scene. */
-export function catViewOf(scene: Phaser.Scene, name: CatName): CatView {
+/** The view that shows a character in a scene. */
+export function viewOf(scene: Phaser.Scene, name: CharacterName): RigView {
   const view = VIEWS.get(scene)?.get(name);
   if (!view) {
     throw new Error(`no view of ${name} in this scene`);
@@ -45,13 +45,22 @@ function isShown(image: Phaser.GameObjects.Image): boolean {
   return true;
 }
 
+/** Where a character stands in its rig canvas, and its ground shadow relative to that point. */
+export interface Footing {
+  /** The point of the rig canvas that stands on the floor (`rigAnchor`). */
+  readonly anchor: Vec2;
+  /** Shadow centre relative to the anchor, and its size. */
+  readonly shadow: { readonly center: Vec2; readonly size: Vec2 };
+}
+
 /**
- * Displays one cat as a cut-out puppet: one container per rig part, nested
- * like the rig, so Phaser composes the same transforms as `rig.ts` computes.
- * The outer container sits on the cat's anchor (its feet on the ground line);
- * flipping its x scale mirrors the cat for facing left.
+ * Displays one character (a cat or Mrs Helenka) as a cut-out puppet: one
+ * container per rig part, nested like the rig, so Phaser composes the same
+ * transforms as `rig.ts` computes. The outer container sits on the
+ * character's anchor (its feet on the ground line); flipping its x scale
+ * mirrors it for facing left.
  */
-export class CatView {
+export class RigView {
   private readonly root: Phaser.GameObjects.Container;
   private readonly shadow: Phaser.GameObjects.Ellipse;
   private readonly groups = new Map<string | null, Phaser.GameObjects.Container>();
@@ -67,13 +76,14 @@ export class CatView {
 
   constructor(
     scene: Phaser.Scene,
-    private readonly name: CatName,
+    private readonly name: CharacterName,
     private readonly rig: Rig,
+    footing: Footing,
   ) {
-    const views = VIEWS.get(scene) ?? new Map<CatName, CatView>();
+    const views = VIEWS.get(scene) ?? new Map<CharacterName, RigView>();
     views.set(name, this);
     VIEWS.set(scene, views);
-    const offset = shadowOffset(name, rig);
+    const offset = footing.shadow;
     this.shadowCenter = offset.center;
     this.shadow = scene.add.ellipse(
       0,
@@ -85,7 +95,7 @@ export class CatView {
     );
 
     this.root = scene.add.container(0, 0);
-    const [anchorX, ground] = rigAnchor(name, rig);
+    const [anchorX, ground] = footing.anchor;
     const rigRoot = new Phaser.GameObjects.Container(scene, -anchorX, -ground);
     this.root.add(rigRoot);
     this.groups.set(null, rigRoot);
@@ -101,7 +111,7 @@ export class CatView {
         scene,
         0,
         0,
-        catAtlasKey(name),
+        atlasKey(name),
         partTextureKey(name, part.id),
       );
       image.setOrigin(part.origin[0], part.origin[1]);
@@ -123,6 +133,12 @@ export class CatView {
     this.root.setDepth(drawDepth(this.name, depth));
     this.shadow.setPosition(x + this.shadowCenter[0], y + this.shadowCenter[1]);
     this.shadow.setDepth(depth - 0.25);
+  }
+
+  /** Shows or hides the whole character with its shadow. */
+  setVisible(visible: boolean): void {
+    this.root.setVisible(visible);
+    this.shadow.setVisible(visible);
   }
 
   /** Shows or hides the ground shadow (hidden while the cat is in the air). */

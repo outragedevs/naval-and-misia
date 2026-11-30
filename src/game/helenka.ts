@@ -1,0 +1,133 @@
+/**
+ * Pure rules for Mrs Helenka in the room: where she stands on the floor,
+ * which row she walks on, where she comes in from and where she stops, and
+ * the spot on the dresser she pats while she looks for her glasses. No
+ * Phaser imports, and no JSON either: the rules take her rig and poses (the
+ * game passes `HELENKA_RIG` and `HELENKA_POSES` from `art.ts`), so a test
+ * outside the bundler can run them on the exported files too. All
+ * coordinates are art coordinates (see `room.ts`).
+ */
+import type { RoomLayout } from './art';
+import type { Rect } from './layout';
+import { FLOOR_TOP, type FrontProp, type Point } from './play';
+import { frontProps, propRect } from './props';
+import { resolvePose, transformPoint, worldMatrices, type Poses, type Rig, type Vec2 } from './rig';
+import { artSafeArea } from './room';
+
+/** The poses this PR uses (art/helenka/REPORT.md lists all thirteen). */
+export type HelenkaPose = 'stand' | 'walk-a' | 'walk-b' | 'touch-nose' | 'pat-spot';
+
+/** Her exported rig and poses (art/helenka/export/helenka/). */
+export interface HelenkaArt {
+  readonly rig: Rig;
+  readonly poses: Poses;
+}
+
+/**
+ * The point of her rig canvas that stands on the floor: the joint of her
+ * body (the root part, between her feet) on the ground line.
+ */
+export function helenkaAnchor(rig: Rig): Vec2 {
+  const body = rig.parts.find((part) => part.parent === null);
+  return [body?.pivot[0] ?? 0, rig.ground];
+}
+
+/** Her ground shadow relative to her anchor: under both shoes. */
+export const HELENKA_SHADOW = { center: [10, -4] as Vec2, size: [190, 18] as Vec2 };
+
+/**
+ * The row she walks and stands on (her ground line): between the bottom of
+ * the lowest furniture drawn in front of the cats (the basket, 720) and the
+ * nearest row a cat walks on ({@link FLOOR_TOP}, 728). So by the cats' floor
+ * rule she is drawn in front of all furniture and behind every cat on the
+ * floor: she never stands on a cat and never hides one, and the cats keep
+ * their whole play area.
+ */
+export function helenkaRow(fronts: readonly FrontProp[]): number {
+  const lowest = Math.max(...fronts.map((prop) => prop.bottom));
+  return (lowest + FLOOR_TOP) / 2;
+}
+
+/** Her walking speed in art units per second: slower than the cats, an old lady's pace. */
+export const HELENKA_WALK_SPEED = 120;
+
+/** Walk duration in milliseconds for a distance. */
+export function helenkaWalkDuration(from: Point, to: Point): number {
+  return (Math.hypot(to.x - from.x, to.y - from.y) / HELENKA_WALK_SPEED) * 1000;
+}
+
+/**
+ * Where she pats the dresser while she looks for her glasses: right beside
+ * the geranium, on its right, at the dresser's top edge (her hand, reaching
+ * from her row, ends on the top drawer below it).
+ */
+export function patSpot(layout: RoomLayout): Point {
+  const dresser = propRect(layout, 'dresser');
+  const geranium = propRect(layout, 'geranium');
+  return { x: geranium.x + geranium.width, y: dresser.y };
+}
+
+/**
+ * Where her near hand's holding point is in a pose, relative to her anchor,
+ * facing right (rig.json `anchors.hold-near`).
+ */
+export function nearHand({ rig, poses }: HelenkaArt, pose: HelenkaPose): Point {
+  const hold = rig.anchors?.['hold-near'];
+  const source = poses[pose];
+  if (!hold || !source) {
+    throw new Error(`no near hand in ${pose}`);
+  }
+  const matrix = worldMatrices(rig, resolvePose(rig, source))[hold.part];
+  if (!matrix) {
+    throw new Error(`no part ${hold.part}`);
+  }
+  const [x, y] = transformPoint(matrix, hold.offset);
+  const [anchorX, ground] = helenkaAnchor(rig);
+  return { x: x - anchorX, y: y - ground };
+}
+
+/**
+ * Her horizontal reach from her anchor, either way, in any pose this PR uses:
+ * half her canvas width at most. Used to keep her start off screen.
+ */
+export const HELENKA_REACH = 260;
+
+/** Gap kept between her silhouette and the sides of the safe area. */
+export const HELENKA_SIDE_GAP = 12;
+
+/**
+ * Where she stops: on her row, so that her near hand in `pat-spot`, facing
+ * right, lands on the {@link patSpot} beside the geranium. That puts her at
+ * the dresser's left end, inside the safe area on every screen, and left of
+ * the glasses' red temple arm under the dresser: the part of it the basket
+ * leaves bare stays in full view in every pose she uses there (checked on
+ * the exported art in e2e/prop-art.spec.ts), so the child can find it.
+ */
+export function helenkaSpot(layout: RoomLayout, art: HelenkaArt): Point {
+  const hand = nearHand(art, 'pat-spot');
+  const spot = patSpot(layout);
+  return { x: spot.x - hand.x, y: helenkaRow(frontProps(layout)) };
+}
+
+/**
+ * Where she comes in from: the door is off screen to the right, beyond the
+ * dresser, so she enters from the right edge of the view (the visible part of
+ * the room on this screen), fully out of sight, on her row.
+ */
+export function helenkaStart(layout: RoomLayout, view: Rect): Point {
+  return {
+    x: view.x + view.width + HELENKA_REACH,
+    y: helenkaRow(frontProps(layout)),
+  };
+}
+
+/** The safe area minus her side gap: where her whole silhouette must end up. */
+export function helenkaStage(layout: RoomLayout): Rect {
+  const safe = artSafeArea(layout);
+  return {
+    x: safe.x + HELENKA_SIDE_GAP,
+    y: safe.y,
+    width: safe.width - 2 * HELENKA_SIDE_GAP,
+    height: safe.height,
+  };
+}

@@ -99,6 +99,22 @@ export const gameSound = {
     dispatch({ type: 'box-tap' });
   },
 
+  doorOpened(): void {
+    dispatch({ type: 'door' });
+  },
+
+  helenkaWalking(): void {
+    dispatch({ type: 'helenka-walk-start' });
+  },
+
+  helenkaStopped(): void {
+    dispatch({ type: 'helenka-walk-stop' });
+  },
+
+  helenkaHums(mood: 'enter' | 'puzzled' | 'tender'): void {
+    dispatch({ type: 'helenka-hum', mood });
+  },
+
   /** The room scene shuts down: the cats' reactions end with it. */
   roomLeft(): void {
     dispatch({ type: 'room-leave' });
