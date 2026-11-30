@@ -25,7 +25,7 @@ The full list is in [`docs/design-principles.md`](docs/design-principles.md).
 
 ## What the room does today
 
-Scene 1 of the scenario, free cat play, is playable:
+Scenes 1 and 2 of the scenario, free cat play and the glasses, are playable:
 
 - Tapping a cat makes it the active cat; it looks happy and answers with its
   voice. A floor tap walks the active cat there, around the other cat. Only
@@ -44,8 +44,15 @@ Scene 1 of the scenario, free cat play, is playable:
   latest (while the page is hidden the whole room waits),
   the door is heard and Mrs Helenka walks in. She stops in front of the
   dresser and starts looking for her glasses: she touches her nose, pats the
-  dresser and mumbles, puzzled, then stands a while. A tap on her gets a
-  tender hum and a nod. The cats and the room go on answering taps.
+  dresser and mumbles, puzzled, bends down, then stands a while. A tap on her
+  gets a tender hum and a nod. The cats and the room go on answering taps.
+- A tap near the dresser sends Naval to push the heavy basket aside, and the
+  red glasses lie in view; a second one sends Misia to fetch them from under
+  the dresser and carry them in her mouth to Mrs Helenka, who puts them on,
+  delighted.
+  Each cat does its own part, whichever cat the child plays. If the child
+  does not notice the glasses, the temple arm wiggles, the other cat looks at
+  the dresser, then the narrator says a short line.
 
 Where the finger lands on painted art, whatever is drawn in front answers, a
 cat or a prop; transparent parts of a drawing never count. Only off all art do

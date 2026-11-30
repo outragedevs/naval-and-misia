@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { GlassesBeat, GlassesTiming, SEARCH } from './glasses';
 import { RIGS, ROOM_LAYOUT, type CatName } from './art';
 import {
   planTap,
@@ -17,7 +18,6 @@ import {
   INTERACTIONS_BEFORE_HELENKA,
   InteractionCounter,
   SAME_THING_MS,
-  SEARCH,
   Story,
   tappedThing,
   type Beat,
@@ -56,8 +56,12 @@ function reference(notices: readonly Notice[]): number {
 const FROM = { x: 1900, y: 725.5 };
 const TO = { x: 1321, y: 725.5 };
 
-function story(): Story {
-  return new Story([new FreePlayBeat(), new HelenkaEntersBeat(() => FROM, TO, 1)]);
+function story(options: { readonly repeat?: boolean } = {}): Story {
+  return new Story([
+    new FreePlayBeat(),
+    new HelenkaEntersBeat(() => FROM, TO, 1),
+    new GlassesBeat(options),
+  ]);
 }
 
 /** Runs a story frame by frame (16 ms) from `from` to `to`, collecting the effects. */
@@ -149,22 +153,24 @@ describe('the story', () => {
     const poses = effects.flatMap((effect) =>
       effect.kind === 'helenka-pose' ? [effect.pose] : [],
     );
-    expect(poses.slice(0, 6)).toEqual([
-      'touch-nose',
-      'pat-spot',
-      'stand',
-      'touch-nose',
-      'pat-spot',
-      'stand',
-    ]);
-    // A puzzled hum with every pat, and nothing else: no narrator, no greeting again.
+    // Scene 2 begins after her greeting: she searches, bending down by the
+    // dresser too.
+    const round = SEARCH.map((step) => step.pose);
+    expect(round).toEqual(['touch-nose', 'pat-spot', 'bend-down', 'stand', 'stand']);
+    expect(poses.slice(0, 2 * round.length)).toEqual([...round, ...round]);
+    // A puzzled hum with every pat; no greeting again. (The narrator's hint
+    // is the glasses beat's, see glasses.test.ts.)
     const sounds = effects.flatMap((effect) => (effect.kind === 'sound' ? [effect.sound] : []));
-    expect(new Set(sounds)).toEqual(new Set(['helenka-puzzled']));
-    expect(sounds.length).toBe(poses.filter((pose) => pose === 'pat-spot').length);
+    expect(sounds).not.toContain('helenka-enter');
+    expect(sounds.filter((sound) => sound === 'helenka-puzzled').length).toBe(
+      poses.filter((pose) => pose === 'pat-spot').length,
+    );
     // Sparse: one round takes long, most of it standing still.
-    const round = SEARCH.reduce((sum, step) => sum + step.hold, 0);
-    expect(round).toBeGreaterThanOrEqual(10_000);
-    expect(HelenkaTiming.pause / round).toBeGreaterThan(0.5);
+    const length = SEARCH.reduce((sum, step) => sum + step.hold, 0);
+    const still = SEARCH.reduce((sum, step) => sum + (step.pose === 'stand' ? step.hold : 0), 0);
+    expect(length).toBeGreaterThanOrEqual(10_000);
+    expect(still / length).toBeGreaterThan(0.5);
+    expect(GlassesTiming.pause).toBeGreaterThan(GlassesTiming.straighten);
   });
 
   it('lets taps on a busy thing keep a burst going without counting them', () => {
@@ -226,10 +232,7 @@ describe('the story', () => {
   });
 
   it('searches once and then stands still under reduced motion', () => {
-    const s = new Story([
-      new FreePlayBeat(),
-      new HelenkaEntersBeat(() => FROM, TO, 1, { repeat: false }),
-    ]);
+    const s = story({ repeat: false });
     s.start(0);
     run(s, 0, HELENKA_AT_LATEST_MS + HelenkaTiming.afterDoor + 16);
     s.report({ kind: 'helenka-arrived' }, 70_000);
@@ -238,8 +241,10 @@ describe('the story', () => {
       effect.kind === 'helenka-pose' ? [effect.pose] : [],
     );
     // She still reaches the search, once; then nothing moves any more.
-    expect(poses).toEqual(['touch-nose', 'pat-spot', 'stand']);
-    expect(effects.filter((effect) => effect.kind === 'sound')).toHaveLength(1);
+    expect(poses).toEqual(SEARCH.map((step) => step.pose));
+    expect(
+      effects.filter((effect) => effect.kind === 'sound' && effect.sound === 'helenka-puzzled'),
+    ).toHaveLength(1);
   });
 
   it('answers a tap on her once she is in the room; free play keeps every other tap', () => {

@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { dropsLateFile } from './late';
 import { enqueuePending } from './pending';
 import cueList from '../../sound/cues-preview-1.json';
 import { CAT_NAMES } from '../game/art';
 import {
   actionsFor,
   CAT_VOICE,
+  NARRATOR_FILE_WAIT,
   USED_CUES,
   YAWN_CHANCE,
   type PlayAction,
@@ -100,6 +102,7 @@ describe('actionsFor', () => {
         { type: 'walk-stop', cat },
         { type: 'arrive', cat, rest: 'sit' },
         { type: 'jump', cat },
+        { type: 'crawl', cat },
       ]),
       { type: 'headbump', cats: [...CAT_NAMES] },
       { type: 'yarn-roll' },
@@ -110,6 +113,12 @@ describe('actionsFor', () => {
       { type: 'helenka-hum', mood: 'enter' },
       { type: 'helenka-hum', mood: 'puzzled' },
       { type: 'helenka-hum', mood: 'tender' },
+      { type: 'helenka-hum', mood: 'delighted' },
+      { type: 'basket-push' },
+      { type: 'glasses-wiggle' },
+      { type: 'glasses-pick' },
+      { type: 'glasses-on' },
+      { type: 'narrator', line: 'glasses' },
     ];
     const named = new Set(
       events.flatMap((event) => plays(actionsFor(event, always)).flatMap((p) => p.pool)),
@@ -189,8 +198,27 @@ describe('actionsFor', () => {
         { channel: 'helenka:voice', pool: [cue], restart: true, repeat: false },
       ]);
     }
-    // No narrator yet.
-    expect(USED_CUES.filter((id) => id.startsWith('n-'))).toEqual([]);
+  });
+
+  it('plays scene 2: the basket, the glasses, the crawl, her delight and the hint line', () => {
+    for (const [event, channel, cue] of [
+      [{ type: 'basket-push' }, 'basket', 'obj-basket-push'],
+      [{ type: 'glasses-wiggle' }, 'glasses', 'obj-glasses-wiggle'],
+      [{ type: 'glasses-pick' }, 'glasses', 'obj-glasses-pick'],
+      [{ type: 'glasses-on' }, 'glasses', 'obj-glasses-on'],
+      [{ type: 'crawl', cat: 'misia' }, 'crawl:misia', 'cat-crawl'],
+      [{ type: 'helenka-hum', mood: 'delighted' }, 'helenka:voice', 'hum-helenka-delighted'],
+    ] as const) {
+      expect(plays(actionsFor(event, always))).toMatchObject([
+        { channel, pool: [cue], repeat: false },
+      ]);
+    }
+    // The narrator's line plays to its end: a second hint does not restart it.
+    expect(plays(actionsFor({ type: 'narrator', line: 'glasses' }, always))).toMatchObject([
+      { channel: 'narrator', pool: ['n-hint-glasses'], restart: false, repeat: false },
+    ]);
+    // The only line the game speaks so far.
+    expect(USED_CUES.filter((id) => id.startsWith('n-'))).toEqual(['n-hint-glasses']);
   });
 
   it('ends the purr when either cat walks off after a head bump', () => {
@@ -226,6 +254,11 @@ describe('actionsFor', () => {
         'door',
         'helenka:steps',
         'helenka:voice',
+        'basket',
+        'glasses',
+        'narrator',
+        'crawl:misia',
+        'crawl:naval',
         'jump:misia',
         'jump:naval',
         'steps:misia',
@@ -354,5 +387,31 @@ describe('footsteps of a walk in legs', () => {
       { type: 'room-leave' },
     ];
     expect(channelLog(left, steps).at(-1)).toBe('stop');
+  });
+});
+
+describe('waiting for a sound file that is slow to come', () => {
+  const late = NARRATOR_FILE_WAIT + 1_000;
+  it('still starts the ambience when its file arrives after the narrator would give up', () => {
+    const [ambience] = plays(actionsFor({ type: 'unlock' }, never));
+    expect(ambience?.fileWait).toBeNull();
+    expect(dropsLateFile({ fileWait: ambience?.fileWait ?? null }, late)).toBe(false);
+    // Nor any other sound: footsteps, purrs, the door.
+    for (const event of [
+      { type: 'walk-start', cat: 'naval' },
+      { type: 'headbump', cats: ['naval', 'misia'] },
+      { type: 'door' },
+    ] as const) {
+      for (const action of plays(actionsFor(event, never))) {
+        expect(dropsLateFile(action, 60_000)).toBe(false);
+      }
+    }
+  });
+
+  it("drops the narrator's line when its file comes too late, freeing the channel", () => {
+    const [line] = plays(actionsFor({ type: 'narrator', line: 'glasses' }, never));
+    expect(line?.fileWait).toBe(NARRATOR_FILE_WAIT);
+    expect(dropsLateFile({ fileWait: line?.fileWait ?? null }, NARRATOR_FILE_WAIT - 1)).toBe(false);
+    expect(dropsLateFile({ fileWait: line?.fileWait ?? null }, late)).toBe(true);
   });
 });

@@ -74,18 +74,12 @@ are drawn and tapped in front of her in the air and on the windowsill too
 (`catBodyDepth` in `src/game/play.ts`), and
 stops at the dresser's left end, inside the safe area, left of the red
 temple arm under the dresser, which stays in full view in every pose she
-takes there. There she opens scene 2 as quiet acting until the glasses play
-exists: she touches her nose, pats the dresser right beside the geranium
-where her glasses usually lie, mumbles
-puzzled, and stands still for a while before the next round. When the
-device asks for reduced motion she searches once and then stands still, as
-the cats leave out their decorative idles then. A tap on her
-gets a tender hum and a nod. Bending down by the dresser is left to scene 2
-proper. Until then the room already shows scene 2's start: only the red
-temple arm of the glasses sticks out from under the dresser (`glasses-peek`),
-and the basket stands at its default place in front of the gap, hiding the
-arm's end (`BLOCKING_PROPS` in `src/game/room.ts`); the whole glasses are not
-drawn.
+takes there. After her greeting scene 2 begins (below). A tap on her gets a
+tender hum and a nod, now and through scene 2. The room already shows scene
+2's start from the beginning: only the red temple arm of the glasses sticks
+out from under the dresser (`glasses-peek`), and the basket stands at its
+default place in front of the gap, hiding the arm's end (`BLOCKING_PROPS` in
+`src/game/room.ts`); the whole glasses are not drawn.
 
 ## 2. Glasses (attentiveness, cooperation)
 
@@ -105,6 +99,195 @@ Each cat does what only it can do, whichever cat the child plays.
 1. The temple arm wiggles.
 2. The companion cat looks at the dresser.
 3. The narrator says one short line about something red under the dresser.
+
+**In the game today** (`GlassesBeat` in `src/game/glasses.ts`, played out by
+`RoomScene` and `DresserView`): while the glasses wait, Mrs Helenka searches
+in a sparse loop: she touches her nose, pats the dresser right beside the
+geranium and mumbles puzzled, bends down looking the wrong way (towards the
+room: bent towards the dresser, her hand would cover the temple arm),
+straightens up, turns back and stands still for a while. Under reduced motion
+she searches once per wait and then stands still; the steps and hints still
+come.
+
+A tap near the dresser is a generous area around the dresser, the basket in
+both its places and the glasses (`dresserZone`); only taps there that hit no
+cat, no toy and not Mrs Helenka count, so the cats and the toys keep their
+own taps, and the floor in front of the dresser (below about y 743) stays for
+walking. The story moves on only with such taps:
+
+- First tap: she turns to watch (bent down, turned to the room, she
+  straightens up first and turns only once upright). Naval walks to the basket's left, leans into
+  it in his `push` pose, and the basket slides to its aside place (its sunny
+  layout position); the whole glasses lie in view instead of the temple arm.
+  He then steps back towards the viewer, left of the dresser, out of Misia's
+  way.
+- Second tap: Misia walks in front of the glasses, reaches under the dresser
+  (her `reach-under` pose), comes up with them in her mouth (`carry`) and
+  walks in her carry gait (`carry-walk-a`/`carry-walk-b`, also under reduced
+  motion) to the right of Mrs Helenka's hand, where she holds them up for a
+  moment. Where that hand is comes from the way Mrs Helenka faces when she
+  takes them (towards the dresser, `handAtHandOver`), worked out each time
+  Misia's walk is planned and again when the hand-over starts, never from an
+  earlier moment; and the hand-over waits (checking every 150 ms) until she
+  stands turned that way with no turn or pose change under way, so a second
+  tap while she is bent down never makes the glasses cross her body.
+  The glasses she carries are their own drawing, `glasses-held`, at full size:
+  its grip (layout.json `held`) lies on her `mouth` anchor (rig.json) as her
+  head is drawn in every pose and frame, mirrored with her facing, the temple
+  arm in front of her lip. Mrs Helenka takes them (`take`): the same drawing
+  moves from Misia's mouth to her `hold-near` anchor, its grip behind her
+  fingers. Then Misia steps clear (`stepAwayStance`): to the nearest spot
+  towards the viewer or to the right where her standing silhouette covers
+  none of the glasses, never in front of the pushed-aside basket, planned
+  like every step (`planStep`, a free stance); one rule
+  (`stepAwayAllowed`: on the floor band inside the safe area, not before the
+  basket, clear of the glasses) decides both that spot and any spot the
+  planner falls back to beside it. Mrs Helenka holds them up
+  until Misia is clear and puts them on a second later, or after 3 s if
+  Misia could not get away (`glassesOnAt`); she is delighted (`delighted`,
+  then `stand`, wearing them from then on). Scene 2 is over then; the room
+  stays playable.
+
+Whichever cat the child plays, Naval pushes and Misia fetches. A step gets
+a turn: from its request (a tap near the dresser, or the step starting by
+itself) until its whole visible sequence is over (`STEP_TURN` in
+`src/game/glasses.ts`), the story moves both cats. The push's turn ends when
+Naval has stepped away, after the basket has slid aside (Mrs Helenka's
+search resumes meanwhile: that is already the next wait). The fetch's turn
+ends only when both Misia has stepped clear and Mrs Helenka has put the
+glasses on, so no cat walks in front of them before. A walk under way stops where it is, a jump lands, and the
+step is planned from rest. During the turn every tap that would move either
+cat (floor, windowsill, jump down, head bump) is answered at once with its
+voice and a happy look and kept as that cat's one pending movement
+(`TapQueue` in `src/game/tap-queue.ts`: newest wins, taps numbered in the
+order they were made); nothing is carried out until the turn is over. A
+movement the turn stops is kept the same way, under its own tap's number:
+a floor walk (any leg of it), the walk to the windowsill, the walk after a
+jump down, the step to a head bump and a kept tap's walk just started. A
+jump and a head bump already under way finish (a jump down's walk on is
+kept). A step to a head bump cut short takes its predicted head bump back
+off the count; the kept tap predicts it afresh when its walk starts again. After the
+turn each cat's pending movement runs once under free play's rules (one cat
+moving at a time), the child's cat first, so each cat ends where its newest
+movement tap sent it. Toys, Mrs Helenka's hum and taps on a cat keep working
+during the turn. Taps near the dresser during a step are heard (the cat at
+work's voice) and skip nothing; a step asked for while another step's turn
+runs (the fetch, while Naval still steps away) starts with its own turn
+when that one is over. Every turn ends within 33 s of play time: 30 s for
+the step, plus at most 3 s until she puts the glasses on (the simulation's
+longest took 15.7 s).
+Every step starts within a bounded time, whatever the cats' places (no
+failure). When no ordinary plan fits although the other cat stands still,
+the planner escalates, one stage per retry (`StepEscalation` and `planStep`
+in `src/game/step-walk.ts`, the stage an input of the pure planner): (a) the
+cat at work first moves off its stopping place to a free spot from which the
+stance is reachable, or from which the other cat can make room; (b) the
+other cat at rest is sent to any free spot that opens the way, however far;
+(c) the last resort, after 3 s of play time without progress: the walks
+keep only 0.6 of free play's clearance while passing, so the cats may brush
+past each other. Relaxed is for passing only: every walk's end point, in
+every stage, keeps the full end-point rule (never `tooClose`), and the cat
+at work walks to a contact stance (the push, the reach under the dresser,
+the hand-over) only while the other cat leaves it free under that stance's
+pose rule (`contactStance` in `src/game/heads.ts`): the box round the head
+in every pose it takes there (its action pose, standing, answering a tap)
+and the box round the other cat's head in every reacting pose, either way
+it faces, must not meet. Both come from the rigs' head shapes; the push
+reaches further than standing. If the stance is not free, the other cat is
+asked to make room (stages a and b). A cat a child keeps tapping cannot hold
+the story either: once the step has been blocked for the escalation time
+(3 s) by the other cat reacting, that cat is claimed (`claimsOther`): its
+taps are answered as a cat at work's are (its voice and happy face only, no
+new reaction), so as soon as its current reaction ends it is asked to make
+room. Waiting while the other cat holds a pose of its own step is not a
+failure (that pose ends within its step's fixed time). A walk cut short by a step can stop where a walk may pass but no walk
+may end (inside the end-point spacing rule, outside the clearance the walks
+keep); there the ordinary plan once found no way and the scene deadlocked,
+with Misia by the right wall and Naval stopped close in front of her. A
+property test (`src/game/step-sim.test.ts`) plays both steps and the
+stepping clear after the hand-over through the planner and its escalation:
+5,000 runs from random places of both cats (anywhere on the floor, in the
+corners, by the basket in both its places, on the stances, on the
+windowsill, stopped at a random point of a random walk, or on the edge of
+the other's clearance where the ordinary plan is blocked) with random tap
+moments; in a sixth of them the child taps the other cat every 300 ms for
+the whole scene, in a fifth it gives either cat a new floor destination
+every 300–800 ms throughout, in a tenth the cat parked on the push stance is
+sent back onto it during the turn, and in one in twenty there is no tap near
+the dresser at all. It checks that every turn ends within 33 s, that no
+free-play movement starts during a turn or between the hand-over and the
+put-on, that each cat ends where its
+newest floor tap sent it, that the whole scene is over within 60 s of play
+time from the first tap (with no tap: within two longest waits and those
+60 s), that
+the cats keep free play's clearance at every frame (computed exactly along
+each walk, not sampled) until a stage-(c) walk and the relaxed clearance
+after it, that every walk of a step and every walk made to make room ends
+under the full end-point rule, that every contact action starts with its
+stance free under its pose rule, and that Misia ends clear of the glasses
+in the hand. Every walk of a step keeps free
+play's clearance from the other cat (`planStep`):
+round it; if the other cat rests on or right by the stance, it is first
+asked to walk to a free spot (round the cat at work). An action that must
+read as contact (the push, the reach under the dresser, the hand-over)
+starts only with the cat standing on its stance (`atStance`, checked in the
+one place every step's action starts): while the other cat there is busy
+(reacting, walking to make room, landing) the cat waits and plans again
+every 150 ms of play time. Only stepping away may end at a free spot
+beside its stance. The cats never overlap and never walk through each
+other. A cat on the windowsill jumps down onto a free spot first; a step
+waits only for motions of the turn itself (a landing, a cat settling, a
+walk made to make room).
+
+Hints come only while the story waits for a tap near the dresser, counted
+from the start of each wait. A missed choice gently leads onward: each wait
+gets two full hint sequences (wiggle, look, narrator's line, quiet pause;
+`GlassesTiming.hintRounds`), and when the second sequence's quiet pause ends
+with no tap near the dresser, the step starts by itself exactly as a tap
+would start it (Naval pushes, or Misia fetches; same start rules and
+planner, no extra sound or line, nothing that reads as a timer). A tap near
+the dresser at any time still starts it at once, and the next wait counts
+its sequences afresh. Hints skipped or given up count, so the sequences end
+by time: a wait lasts at most 136 s of play time (`longestWait`: every hint
+given up as late as it may be), 93 s when every hint shows at once; play
+time does not run while the page is hidden. So with no tap at all the
+glasses reach Mrs Helenka within about five minutes of play. The hints: the temple arm (or the glasses, once in view)
+wiggles after 9 s, the companion cat (the one the child is not playing) looks
+at the dresser 9 s after that, and 9 s later again the
+narrator speaks `n-hint-glasses` (it counts once the line has really
+started; while its file is on its way the hint is asked for again). Each
+hint attempt has its own number: when its wait ends (a tap near the dresser,
+a step, a skip) a line asked for and not started yet is dropped, and a late
+confirmation never counts for the next wait. After a quiet 24 s they start over. A hint
+counts only once it was really given, and the next one is timed from then:
+the companion looks only while it rests (on the floor or on the windowsill),
+not while it walks, jumps, reacts or twitches; until then the look is asked
+for again every half second. The look is always a visible change: the cat
+turns to the dresser if it faces away, and in any case holds its look for
+1.4 s, then goes back. On the floor that is its `look` pose (head down and to
+the side it faces, wide eyes); on the windowsill, where it sits and `look`
+(a standing floor pose) would make it stand up, it is wide eyes and pricked
+ears over its sitting pose. Under reduced motion the change switches at once
+instead of easing, and the temple arm's wiggle is a small
+step aside held for half a second. No hint waits longer than 6 s of play
+time (`hintGiveUp`, counted in the beat itself), the narrator's line no
+longer than its file may take to arrive (8 s, the same number as the sound
+engine's wait, `NARRATOR_FILE_WAIT`): then it is asked for one last time,
+only to confirm (`answerHint`, the same for every kind: a hint that has
+already begun counts, nothing new starts, not even a wiggle or a look the
+companion could give now), and if it was not shown it is skipped at once, with whatever
+it set going and not started yet dropped, and the next one follows. So a
+line whose file arrives in time is heard and counted, one that arrives later
+is never heard, and nothing can stall the hints. Hints must never stall, so the narrator's line
+waits only for short-lived things (another line playing, the page hidden, the
+audio index on its way, at most 5 s; a line whose file never arrives frees
+the narrator's channel after 8 s, and a file that arrives within those 8 s
+still starts (its start limit is that same wait, not the usual half second;
+a dresser tap, a step or leaving the room still cancels it), while the ambience and every ongoing sound
+wait for their file as long as it takes) and is skipped when it cannot be heard
+now: audio still locked because nobody has tapped yet, or a game without
+exported audio (`src/sound/availability.ts`); the wiggle and the look then
+come back as usual. All these numbers are in `GlassesTiming`.
 
 ## 3. Sun and gust
 

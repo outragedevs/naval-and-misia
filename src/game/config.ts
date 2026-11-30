@@ -15,6 +15,20 @@ import type { Layout } from './layout';
  */
 export const TOUCH_POINTERS = 10;
 
+/**
+ * GPU textures one WebGL draw call may sample. Phaser 4's multi-texture
+ * shader picks a texture by comparing an interpolated vertex value for exact
+ * equality (`outTexDatum == float(INDEX)`, shaders/GetTexture.glsl). On a
+ * rotated quad that value can come out a hair off its index on some renderers
+ * (seen with headless Chromium's software WebGL), and those pixels draw
+ * nothing: a rotated cat part whose atlas is not the batch's first texture
+ * shows torn, as Naval's tail did mid-flick while the held glasses (another
+ * atlas) were drawn just before him. With one texture per draw call the shader
+ * samples without that comparison; the room uses a handful of atlases, so
+ * the extra draw calls cost nothing noticeable.
+ */
+export const MAX_TEXTURES = 1;
+
 /** Colour behind the canvas; matches the page background in index.html. */
 export const BACKGROUND_COLOR = '#1b1c1e';
 
@@ -55,6 +69,7 @@ export function createGameConfig(
     render: {
       antialias: true,
       powerPreference: 'low-power',
+      maxTextures: MAX_TEXTURES,
     },
     scene: [BootScene, RoomScene],
   };

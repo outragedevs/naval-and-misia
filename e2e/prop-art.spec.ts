@@ -8,6 +8,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 import type { RoomLayout } from '../src/game/art';
+import { SEARCH } from '../src/game/glasses';
 import { helenkaAnchor, helenkaSpot, type HelenkaArt, type HelenkaPose } from '../src/game/helenka';
 import type { Rect } from '../src/game/layout';
 import { alphaMask, type AlphaMask, type PartMasks } from '../src/game/mask';
@@ -20,6 +21,7 @@ import {
   cupFall,
   cupSpot,
   floorDepth,
+  asideRect,
   frontFurniture,
   frontProps,
   propRect,
@@ -27,6 +29,7 @@ import {
   HIT_DRAWINGS,
   yarnSpot,
   yarnStart,
+  type DresserStaging,
   type PropSpot,
 } from '../src/game/props';
 
@@ -179,8 +182,20 @@ test.describe('prop drawings are hit on their painted pixels only', () => {
 
   test('hits the glasses only on the painted temple arm under the dresser', () => {
     // Until the glasses play, the room shows only their temple arm
-    // (glasses-peek), where layout.json puts it; the whole glasses are not drawn.
-    expect(HIT_DRAWINGS).not.toContain('glasses');
+    // (glasses-peek), where layout.json puts it; the whole glasses are not
+    // drawn. Once Naval has pushed the basket aside, the whole glasses take
+    // its place; once picked up, neither is there (scene 2).
+    const ids = (staging?: DresserStaging) =>
+      frontFurniture(ROOM_LAYOUT, masks, {}, staging).flatMap(({ parts }) =>
+        parts.map((part) => part.id),
+      );
+    expect(ids()).toContain('glasses-peek');
+    expect(ids()).not.toContain('glasses');
+    const aside = asideRect(ROOM_LAYOUT, 'basket');
+    expect(ids({ basket: aside, glasses: 'out' })).toContain('glasses');
+    expect(ids({ basket: aside, glasses: 'out' })).not.toContain('glasses-peek');
+    expect(ids({ basket: aside, glasses: 'gone' })).not.toContain('glasses');
+    expect(HIT_DRAWINGS).toContain('glasses');
     const rect = propRect(ROOM_LAYOUT, 'glasses-peek');
     expect(rect).toEqual({ x: 1284, y: 640, width: 110, height: 50 });
     const peek = frontFurniture(ROOM_LAYOUT, masks).find(({ parts }) =>
@@ -232,10 +247,14 @@ test.describe('prop drawings are hit on their painted pixels only', () => {
     }
     expect(bare.length).toBeGreaterThan(300);
     // Where she stands (drawn in front of the furniture), in every pose she
-    // takes there, facing the dresser: no opaque pixel of hers on it.
+    // takes there while she searches, each facing its way (scene 2's SEARCH;
+    // she bends down facing the room): no opaque pixel of hers on it.
     const spot = helenkaSpot(ROOM_LAYOUT, HELENKA);
-    const poses: HelenkaPose[] = ['stand', 'touch-nose', 'pat-spot'];
-    for (const pose of poses) {
+    const poses: { pose: HelenkaPose; facing: 1 | -1 }[] = [
+      { pose: 'stand', facing: 1 },
+      ...SEARCH.map((step) => ({ pose: step.pose, facing: step.facing ?? 1 })),
+    ];
+    for (const { pose, facing } of poses) {
       const source = HELENKA.poses[pose];
       if (!source) {
         throw new Error(`no pose ${pose}`);
@@ -243,10 +262,10 @@ test.describe('prop drawings are hit on their painted pixels only', () => {
       const parts = drawnParts(HELENKA.rig, resolvePose(HELENKA.rig, source), {
         position: spot,
         anchor: helenkaAnchor(HELENKA.rig),
-        facing: 1,
+        facing,
       });
       const covered = bare.filter(({ x, y }) => paintedAt(parts, helenkaMasks, [x, y]));
-      expect({ pose, covered: covered.length }).toEqual({ pose, covered: 0 });
+      expect({ pose, facing, covered: covered.length }).toEqual({ pose, facing, covered: 0 });
     }
   });
 

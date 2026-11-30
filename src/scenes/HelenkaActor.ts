@@ -1,6 +1,7 @@
 import type Phaser from 'phaser';
 import { HELENKA_POSES, HELENKA_RIG, type RoomLayout } from '../game/art';
 import {
+  HAND_OVER_FACING,
   helenkaAnchor,
   helenkaWalkDuration,
   HELENKA_SHADOW,
@@ -12,6 +13,23 @@ import type { DrawnPart } from '../game/shape';
 import { gameSound } from '../sound/sound';
 import { tweenGait, tweenPose } from './poseTweens';
 import { RigView } from './RigView';
+
+/** A pose with the glasses-on member of her glasses set shown instead of the off one. */
+function withGlasses(pose: PoseState): PoseState {
+  const on = pose.parts['glasses-on'];
+  const off = pose.parts['glasses-off'];
+  if (!on || !off) {
+    throw new Error('Mrs Helenka has no glasses parts');
+  }
+  return {
+    ...pose,
+    parts: {
+      ...pose.parts,
+      'glasses-on': { ...on, visible: true },
+      'glasses-off': { ...off, visible: false },
+    },
+  };
+}
 
 /** Timing of her motions in milliseconds: calm and unhurried. */
 const Timing = {
@@ -42,6 +60,8 @@ export class HelenkaActor {
   private nodTween: Phaser.Tweens.Tween | undefined;
   /** How far a nod has tipped her head now (0–1). */
   private nodAmount = 0;
+  /** Whether she wears her glasses (scene 2), kept through every pose. */
+  private wearing = false;
 
   constructor(
     private readonly scene: Phaser.Scene,
@@ -60,7 +80,7 @@ export class HelenkaActor {
     this.view.setVisible(false);
   }
 
-  private pose(name: HelenkaPose | 'bend-down'): PoseState {
+  private pose(name: HelenkaPose): PoseState {
     const pose = this.poses.get(name);
     if (!pose) {
       throw new Error(`Mrs Helenka has no pose ${name}`);
@@ -92,18 +112,62 @@ export class HelenkaActor {
     this.view.show(this.shownPose());
   }
 
-  /** The pose as shown: the current one, with a nod on top while she nods. */
+  /**
+   * The pose as shown: the current one, with a nod on top while she nods,
+   * and her glasses on once she wears them (no exported pose selects them;
+   * the game picks the glasses member, art/helenka/REPORT.md).
+   */
   private shownPose(): PoseState {
-    if (this.nodAmount === 0) {
-      return this.current;
-    }
-    return addPoseDelta(
-      this.current,
-      this.pose('stand'),
-      this.pose('bend-down'),
-      NOD * this.nodAmount,
-      ['head'],
+    const posed =
+      this.nodAmount === 0
+        ? this.current
+        : addPoseDelta(
+            this.current,
+            this.pose('stand'),
+            this.pose('bend-down'),
+            NOD * this.nodAmount,
+            ['head'],
+          );
+    return this.wearing ? withGlasses(posed) : posed;
+  }
+
+  /** She puts her glasses on and keeps them on. */
+  putOnGlasses(): void {
+    this.wearing = true;
+    this.view.show(this.shownPose());
+  }
+
+  /** Whether she wears her glasses, for tests. */
+  wearsGlasses(): boolean {
+    return this.wearing;
+  }
+
+  /**
+   * Whether she can take something handed to her now: in the room, facing
+   * the hand-over side and standing still, with no turn or pose change
+   * under way.
+   */
+  readyToTake(): boolean {
+    return (
+      this.shown &&
+      this.view.getFacing() === HAND_OVER_FACING &&
+      this.poseTween === undefined &&
+      this.moveTween === undefined
     );
+  }
+
+  /** Where her near hand holds something as she is drawn now (rig.json `anchors.hold-near`). */
+  hand(): Point {
+    return this.view.anchorPoint('hold-near');
+  }
+
+  facing(): 1 | -1 {
+    return this.view.getFacing();
+  }
+
+  /** The depth she is drawn at now; something she holds goes just below it, behind her fingers. */
+  drawnDepth(): number {
+    return this.view.drawnDepth();
   }
 
   private place(at: Point): void {
@@ -215,7 +279,7 @@ export class HelenkaActor {
       onComplete: () => {
         this.nodTween = undefined;
         this.nodAmount = 0;
-        this.view.show(this.current);
+        this.view.show(this.shownPose());
       },
     });
   }

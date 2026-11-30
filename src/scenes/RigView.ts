@@ -94,7 +94,8 @@ export class RigView {
       SHADOW_ALPHA,
     );
 
-    this.root = scene.add.container(0, 0);
+    // Named for inspection in tests and the debugger: `rig:<name>`, parts by id.
+    this.root = scene.add.container(0, 0).setName(`rig:${name}`);
     const [anchorX, ground] = footing.anchor;
     const rigRoot = new Phaser.GameObjects.Container(scene, -anchorX, -ground);
     this.root.add(rigRoot);
@@ -107,6 +108,7 @@ export class RigView {
         throw new Error(`${name}: part ${part.id} comes before its parent`);
       }
       const group = new Phaser.GameObjects.Container(scene, part.pivot[0], part.pivot[1]);
+      group.setName(part.id);
       const image = new Phaser.GameObjects.Image(
         scene,
         0,
@@ -179,6 +181,41 @@ export class RigView {
       });
     }
     return parts;
+  }
+
+  /** The middle of a part's texture as drawn now, in art coordinates. */
+  partCenter(id: string): Point {
+    const image = this.images.get(id);
+    if (!image) {
+      throw new Error(`${this.name} has no part ${id}`);
+    }
+    const m = image.getWorldTransformMatrix(this.matrix, this.parentMatrix);
+    const { x, y } = m.transformPoint(
+      image.width / 2 - image.displayOriginX,
+      image.height / 2 - image.displayOriginY,
+    );
+    return { x, y };
+  }
+
+  /**
+   * A rig anchor (rig.json `anchors`, e.g. a cat's `mouth`) as drawn now, in
+   * art coordinates: its offset carried through its part's container and all
+   * the containers above it, so pose, tweens, facing and squash all count.
+   */
+  anchorPoint(name: string): Point {
+    const anchor = this.rig.anchors?.[name];
+    const group = anchor ? this.groups.get(anchor.part) : undefined;
+    if (!anchor || !group) {
+      throw new Error(`${this.name} has no anchor ${name}`);
+    }
+    const m = group.getWorldTransformMatrix(this.matrix, this.parentMatrix);
+    const { x, y } = m.transformPoint(anchor.offset[0], anchor.offset[1]);
+    return { x, y };
+  }
+
+  /** The depth the character is drawn at now (see place). */
+  drawnDepth(): number {
+    return this.root.depth;
   }
 
   /** Squash and stretch around the feet, e.g. for a happy hop. */

@@ -183,7 +183,7 @@ export function clearance(point: Point, other: Point): number {
   return Math.hypot((point.x - other.x) / MIN_CAT_GAP, (point.y - other.y) / SAME_ROW);
 }
 
-/** Art units between the points at which a walk is checked. */
+/** Art units between the points a walk cut short may stop at. */
 const ROUTE_STEP = 4;
 
 /**
@@ -191,18 +191,34 @@ const ROUTE_STEP = 4;
  * clearance; 1 when it never enters it. A walker that starts inside the
  * clearance (two cats after a head bump) counts as outside while it gets no
  * nearer than it started.
+ *
+ * Exact, not sampled: in clearance units (x over {@link MIN_CAT_GAP}, y over
+ * {@link SAME_ROW}) the squared distance along the walk is a quadratic in
+ * its share `t`, so the first share at which it drops below the limit is a
+ * root of that quadratic. (Checking points a few units apart let a walk dip
+ * a hair inside the clearance between two of them.)
  */
 function clearUntil(from: Point, to: Point, obstacle: Point): number {
-  const steps = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / ROUTE_STEP));
   const limit = Math.min(1, clearance(from, obstacle)) - GAP_TOLERANCE;
-  for (let i = 1; i <= steps; i++) {
-    const t = i / steps;
-    const point = { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t };
-    if (clearance(point, obstacle) < limit) {
-      return (i - 1) / steps;
-    }
+  const ax = (from.x - obstacle.x) / MIN_CAT_GAP;
+  const ay = (from.y - obstacle.y) / SAME_ROW;
+  const dx = (to.x - from.x) / MIN_CAT_GAP;
+  const dy = (to.y - from.y) / SAME_ROW;
+  const a = dx * dx + dy * dy;
+  if (a === 0) {
+    return 1;
   }
-  return 1;
+  // |start + t·d|² = a·t² + b·t + c, compared with limit².
+  const b = 2 * (ax * dx + ay * dy);
+  const c = ax * ax + ay * ay - limit * limit;
+  const discriminant = b * b - 4 * a * c;
+  if (discriminant <= 0) {
+    return 1;
+  }
+  // The start is never inside (limit is below its own clearance), so the
+  // smaller root is where the walk enters, if it does so before its end.
+  const enters = (-b - Math.sqrt(discriminant)) / (2 * a);
+  return enters > 0 && enters < 1 ? enters : 1;
 }
 
 /** Whether a straight walk keeps the clearance of every obstacle. */
@@ -372,14 +388,29 @@ export function headbumpSpot(
 /** Extra margin around a cat's silhouette for its generous touch target. */
 export const TOUCH_PADDING = 32;
 
-/** A cat's generous touch box: its standing silhouette box plus padding. */
-export function catHitBox(position: Point, cat: CatName, rig: Rig): Rect {
+/**
+ * A cat's standing silhouette box: as wide as its widest reach on both sides
+ * of its anchor (so it holds the cat whichever way it faces) and as tall as
+ * it stands, from its ground line up.
+ */
+export function catBodyBox(position: Point, cat: CatName, rig: Rig): Rect {
   const reach = catReach(cat, rig);
   return {
-    x: position.x - reach - TOUCH_PADDING,
-    y: position.y - rig.standingHeight - TOUCH_PADDING,
-    width: 2 * (reach + TOUCH_PADDING),
-    height: rig.standingHeight + 2 * TOUCH_PADDING,
+    x: position.x - reach,
+    y: position.y - rig.standingHeight,
+    width: 2 * reach,
+    height: rig.standingHeight,
+  };
+}
+
+/** A cat's generous touch box: its standing silhouette box plus padding. */
+export function catHitBox(position: Point, cat: CatName, rig: Rig): Rect {
+  const body = catBodyBox(position, cat, rig);
+  return {
+    x: body.x - TOUCH_PADDING,
+    y: body.y - TOUCH_PADDING,
+    width: body.width + 2 * TOUCH_PADDING,
+    height: body.height + 2 * TOUCH_PADDING,
   };
 }
 
@@ -439,6 +470,12 @@ export type TapResult =
 export interface Tap {
   readonly result: TapResult;
   readonly at: number;
+  /**
+   * Its place in the order of the child's taps (larger: newer), kept by every
+   * tap derived from it (the floor tap a jump down is for, a remembered
+   * tap): which of two taps for a cat is the newer is decided by this.
+   */
+  readonly seq: number;
   /**
    * A floor tap predicted to walk its cat into a head bump: the walk that
    * carries it out records it for the counter when it starts.

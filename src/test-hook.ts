@@ -1,5 +1,10 @@
 import type Phaser from 'phaser';
 
+/** A sound event as the hook records it (SoundEvent in src/sound/events.ts). */
+interface RecordedSoundEvent {
+  readonly type: string;
+}
+
 /** Query parameter that installs the hook (see {@link installTestHook}). */
 export const TEST_HOOK_PARAM = 'e2e-step';
 
@@ -14,13 +19,23 @@ export const TEST_HOOK_PARAM = 'e2e-step';
  * draw just the frame they sample; drawing every frame costs about 0.3 s per
  * frame on a software-GL CI runner. (Phaser's headlessStep cannot replace
  * the clock: tweens take their time from `Date.now()`, which only the page
- * clock moves.)
+ * clock moves.) `window.e2eSoundEvents` lists every sound event the game
+ * dispatched, in order (whether or not audio has started).
  */
-export function installTestHook(game: Phaser.Game): void {
+export function installTestHook(
+  game: Phaser.Game,
+  /** listenToSoundEvents in src/sound/sound.ts, passed in so this file stays free of it. */
+  listenToSounds?: (listener: (event: RecordedSoundEvent) => void) => void,
+): void {
   if (!new URLSearchParams(window.location.search).has(TEST_HOOK_PARAM)) {
     return;
   }
+  const soundEvents: RecordedSoundEvent[] = [];
+  listenToSounds?.((event) => {
+    soundEvents.push(event);
+  });
   Object.assign(window, {
+    e2eSoundEvents: soundEvents,
     e2eDrawing(on: boolean): void {
       for (const scene of game.scene.getScenes(false)) {
         scene.sys.setVisible(on);

@@ -15,6 +15,8 @@ import type { Layout } from '../game/layout';
 import { MAX_RENDER_SCALE } from '../game/layout';
 import {
   canHeadbump,
+  catBodyBox,
+  catReach,
   FIRST_ACTIVE_CAT,
   handsOnTurn,
   headbumpSpot,
@@ -22,6 +24,7 @@ import {
   planTap,
   resolveTap,
   startPosition,
+  tooClose,
   walkArea,
   afterWalk,
   walkRoute,
@@ -34,14 +37,48 @@ import {
   type TapAction,
   type Tap,
 } from '../game/play';
-import { frontFurniture, FRONT_FURNITURE, HIT_DRAWINGS, windowsill } from '../game/props';
-import { helenkaSpot, helenkaStart } from '../game/helenka';
+import {
+  asideRect,
+  frontFurniture,
+  FRONT_FURNITURE,
+  HIT_DRAWINGS,
+  overlaps,
+  propRect,
+  windowsill,
+  type DresserStaging,
+} from '../game/props';
+import {
+  answerHint,
+  dresserZone,
+  fetchStance,
+  GlassesBeat,
+  handOverStance,
+  pushStance,
+  STEP_TURN,
+  stepAwayStance,
+  storyTap,
+  watchStance,
+  type Stance,
+  type TurnPart,
+} from '../game/glasses';
+import { contactStance, FETCH_POSES, HAND_OVER_POSES, PUSH_POSES } from '../game/heads';
+import {
+  atStance,
+  claimsOther,
+  planStep,
+  StepEscalation,
+  stepStart,
+  type CatStatus,
+  type StanceKind,
+} from '../game/step-walk';
+import { HAND_OVER_FACING, handAtHandOver, helenkaSpot, helenkaStart } from '../game/helenka';
 import { PlayClock } from '../game/clock';
 import {
   FreePlayBeat,
   HelenkaEntersBeat,
   Story,
   tappedThing,
+  type GlassesHint,
   type Interaction,
   type StoryEffect,
 } from '../game/story';
@@ -57,6 +94,7 @@ import {
 } from '../game/room';
 import type { EdgePaint } from '../game/art';
 import { PerFrame } from '../game/frame';
+import { movesCat, TapQueue } from '../game/tap-queue';
 import type { PartMasks } from '../game/mask';
 import type { DrawnPart } from '../game/shape';
 import { LAYOUT_KEY, readLayout } from '../game/responsive';
@@ -66,6 +104,7 @@ import { CatActor } from './CatActor';
 import { RoomProps } from './RoomProps';
 import { HelenkaActor } from './HelenkaActor';
 import { freezeWhileHidden } from './freeze';
+import { DresserView } from './DresserView';
 import { BumpWalks } from '../game/bump-walks';
 import { buildAtlas } from './atlas';
 import { readPartMasks, readTextureMasks } from './masks';
@@ -97,6 +136,59 @@ const AREAS: Readonly<Record<CatName, ReturnType<typeof walkArea>>> = {
   naval: walkArea(ROOM_LAYOUT, 'naval', RIGS.naval),
   misia: walkArea(ROOM_LAYOUT, 'misia', RIGS.misia),
 };
+
+/** Where a tap counts as a tap near the dresser (scene 2). */
+const DRESSER_ZONE = dresserZone(ROOM_LAYOUT);
+
+/** The middle of the dresser, which a cat looks at for a hint. */
+const DRESSER_MIDDLE = (() => {
+  const rect = propRect(ROOM_LAYOUT, 'dresser');
+  return rect.x + rect.width / 2;
+})();
+
+/** Mrs Helenka's exported rig and poses. */
+const HELENKA_ART = { rig: HELENKA_RIG, poses: HELENKA_POSES };
+
+/** How long Misia reaches under the dresser for the glasses, in ms. */
+const REACH_UNDER = 1_400;
+
+/** How long Misia stands with the glasses in her mouth before she carries them off, in ms. */
+const CARRY_LIFT = 200;
+
+/** How long Misia stands with the glasses at Mrs Helenka's hand before she takes them, in ms. */
+const CARRY_OFFER = 300;
+
+/** How long Naval leans into the basket before it slides, in ms. */
+const PUSH_LEAN = 250;
+
+/**
+ * Depth of carried glasses above their carrier's draw depth (in front of its
+ * lip): above the other cat's at the same ground line too (STACKING_STEP is
+ * 1e-7), below anything a ground unit further forward.
+ */
+const CARRIED_DEPTH = 5e-7;
+
+/** Depth of glasses in Mrs Helenka's hand below her draw depth: behind her fingers. */
+const IN_HAND_DEPTH = 5e-7;
+
+/** How often a cat sent on a step of the story checks whether its way is clear, in ms. */
+const STEP_RETRY = 150;
+
+/** The cat a planned tap moves or answers with, if any. */
+function actionCat(action: TapAction): CatName | undefined {
+  switch (action.kind) {
+    case 'react':
+    case 'walk':
+    case 'climb':
+    case 'descend':
+    case 'wait':
+      return action.cat;
+    case 'prop':
+    case 'none':
+      return undefined;
+  }
+  return undefined;
+}
 
 /** A cat as one side of a head bump. */
 function bumping(cat: CatActor): BumpingCat {
@@ -164,11 +256,37 @@ export class RoomScene extends Phaser.Scene {
   /** The cat floor taps walk; set again on every entry (see create()). */
   private active: CatName = FIRST_ACTIVE_CAT;
   /**
-   * Taps cats wait to carry out until the motion in their way has ended: the
-   * other cat's walk or jump, or their own jump (one per cat, the latest tap
-   * wins; see planTap in src/game/play.ts).
+   * Taps cats wait to carry out until the motion in their way has ended (the
+   * other cat's walk or jump, or their own jump; see planTap in
+   * src/game/play.ts) or their step of the story is over. Every path that
+   * takes up or puts aside a waiting tap goes through it (src/game/tap-queue.ts).
    */
-  private waiting: Partial<Record<CatName, Tap>> = {};
+  private readonly waiting = new TapQueue<Tap>();
+  /** The tap each cat is walking for now, if any (a step stopping the walk keeps it). */
+  private readonly walkTaps = new Map<CatName, Tap>();
+  /**
+   * A cat claimed for the other cat's step (claimsOther in step-walk.ts):
+   * its taps are answered as a cat at work's, so its reaction ends and it
+   * can be asked to make room.
+   */
+  private readonly claimed = new Set<CatName>();
+  /**
+   * The story's turn (scene 2): from a step's request (a tap near the
+   * dresser, or the step starting by itself) until its whole visible
+   * sequence is over (STEP_TURN: the parts in `turnLeft`), the story moves
+   * both cats. Movement taps for either cat are answered (voice, happy
+   * look) and kept as its intent (TapQueue); none is carried out until the
+   * turn is over.
+   */
+  private storyTurn = false;
+  /** What the current turn still waits for (STEP_TURN); it ends when nothing is left (turnPartOver). */
+  private turnLeft = new Set<TurnPart>();
+  /** Steps requested while a turn runs: each gets its own turn after it, in order. */
+  private pendingSteps: { readonly parts: readonly TurnPart[]; readonly start: () => void }[] = [];
+  /** The hint attempt that began showing last, for its confirm-only last ask (answerHint). */
+  private hintBegun: { readonly hint: GlassesHint; readonly attempt: number } | undefined;
+  /** The order of the child's taps (Tap.seq); counts on across restarts. */
+  private tapSeq = 0;
   /**
    * Cats on their way to the windowsill, with the taps that sent them (a
    * newer sill tap on the way does not end an older one: both count for
@@ -183,6 +301,25 @@ export class RoomScene extends Phaser.Scene {
   private bumpWalks = new BumpWalks({ notice: () => {}, withdraw: () => {} });
   /** Scene 1's props that answer taps; set in create(). */
   private props: RoomProps | undefined;
+  /** Scene 2's props by the dresser; set in create(). */
+  private dresser: DresserView | undefined;
+  /**
+   * Cats doing a step of the story (scene 2): taps that would move them are
+   * answered with their voice and change nothing until the step is over.
+   */
+  private scripted = new Set<CatName>();
+  /** The cat carrying the glasses in its mouth, if any. */
+  private carrier: CatActor | undefined;
+  /**
+   * The glasses rest in Mrs Helenka's hand and the story waits to hear that
+   * Misia has stepped clear of them (`glasses-clear`, told once).
+   */
+  private awaitingClear = false;
+  /** Front furniture masks and depths, kept to rebuild `furniture` as scene 2 moves things. */
+  private furnitureSource: {
+    masks: PartMasks;
+    depths: Record<string, number>;
+  } = { masks: {}, depths: {} };
   /** Mrs Helenka, hidden until the story lets her in; set in create(). */
   private helenka: HelenkaActor | undefined;
   /** Alpha masks of her part textures, for the tap rules; set in create(). */
@@ -344,16 +481,48 @@ export class RoomScene extends Phaser.Scene {
     );
 
     this.helenka = new HelenkaActor(this, ROOM_LAYOUT, fronts);
-    // Furniture in front of the cats hides what is behind it from taps.
-    this.furniture = frontFurniture(
+    // The whole glasses, shown once the basket is pushed aside (scene 2).
+    const peek = image('glasses-peek');
+    const glassesRect = propRect(ROOM_LAYOUT, 'glasses');
+    const glasses = this.add
+      .image(glassesRect.x, glassesRect.y, Key.propAtlas, Key.prop('glasses'))
+      .setOrigin(0, 0)
+      .setScale(1 / this.textureScale)
+      .setDepth(peek.depth)
+      .setName('glasses');
+    // The glasses as a cat or Mrs Helenka holds them: placed by DresserView.
+    const held = this.add
+      .image(0, 0, Key.propAtlas, Key.prop('glasses-held'))
+      .setName('glasses-held');
+    this.dresser = new DresserView(
+      this,
+      { basket: image('basket'), peek, glasses, held },
       ROOM_LAYOUT,
-      propMasks,
-      Object.fromEntries(FRONT_FURNITURE.map((name) => [name, image(name).depth])),
+      this.textureScale,
+      reducedMotion,
     );
+    this.scripted = new Set();
+    this.carrier = undefined;
+    this.awaitingClear = false;
+    // Furniture in front of the cats hides what is behind it from taps.
+    this.furnitureSource = {
+      masks: propMasks,
+      depths: {
+        ...Object.fromEntries(FRONT_FURNITURE.map((name) => [name, image(name).depth])),
+        glasses: peek.depth,
+      },
+    };
+    this.updateFurniture(this.dresser.staging());
 
     // The scene object outlives a restart, so the play state starts afresh here.
     this.active = FIRST_ACTIVE_CAT;
-    this.waiting = {};
+    this.waiting.clear();
+    this.walkTaps.clear();
+    this.claimed.clear();
+    this.storyTurn = false;
+    this.turnLeft = new Set();
+    this.pendingSteps = [];
+    this.hintBegun = undefined;
     this.climbing = new Map();
     // New views: nothing of a previous entry may be handed out.
     this.drawn.frameDrawn();
@@ -374,10 +543,10 @@ export class RoomScene extends Phaser.Scene {
         () => helenkaStart(ROOM_LAYOUT, this.viewRect),
         helenkaSpot(ROOM_LAYOUT, { rig: HELENKA_RIG, poses: HELENKA_POSES }),
         1,
-        // Under reduced motion her search is played once, then she stands
-        // still, as the cats' decorative idles are left out then.
-        { repeat: !reducedMotion },
       ),
+      // Under reduced motion her search is played once per wait, then she
+      // stands still, as the cats' decorative idles are left out then.
+      new GlassesBeat({ repeat: !reducedMotion }),
     ]);
     this.bumpWalks = new BumpWalks(this.story);
     this.apply(this.story.start(this.playClock.now()));
@@ -392,6 +561,7 @@ export class RoomScene extends Phaser.Scene {
         cat.destroy();
       }
       this.props?.destroy();
+      this.dresser?.destroy();
       this.helenka?.destroy();
       // A purr or yawn still waiting belongs to this room, not the next one.
       gameSound.roomLeft();
@@ -505,6 +675,32 @@ export class RoomScene extends Phaser.Scene {
   override update(_time: number, delta: number): void {
     const now = this.playClock.tick(delta);
     this.apply(this.story.update(now));
+    // The held glasses follow their holder's anchor as it is drawn now.
+    this.dresser?.follow();
+    this.reportGlassesClear();
+  }
+
+  /**
+   * Once the glasses rest in Mrs Helenka's hand: tells the story, once, when
+   * Misia's standing silhouette no longer covers any of them.
+   */
+  private reportGlassesClear(): void {
+    const held = this.awaitingClear ? this.dresser?.heldRectNow() : undefined;
+    if (!held || !this.dresser?.heldAtRest()) {
+      return;
+    }
+    const misia = this.actor('misia');
+    if (overlaps(catBodyBox(misia.getPosition(), 'misia', misia.rig), held)) {
+      return;
+    }
+    this.awaitingClear = false;
+    this.apply(this.story.report({ kind: 'glasses-clear' }, this.playClock.now()));
+  }
+
+  /** The furniture in front of the cats as scene 2 has left it, for the tap rules. */
+  private updateFurniture(staging: DresserStaging): void {
+    const { masks, depths } = this.furnitureSource;
+    this.furniture = frontFurniture(ROOM_LAYOUT, masks, depths, staging);
   }
 
   /**
@@ -535,8 +731,62 @@ export class RoomScene extends Phaser.Scene {
             case 'helenka-tender':
               gameSound.helenkaHums('tender');
               break;
+            case 'helenka-delighted':
+              gameSound.helenkaHums('delighted');
+              break;
+            case 'glasses-on':
+              gameSound.glassesOn();
+              break;
           }
           break;
+        case 'push-basket':
+          this.requestStep(STEP_TURN['push-basket'], () => {
+            this.pushBasket();
+          });
+          break;
+        case 'fetch-glasses':
+          this.requestStep(STEP_TURN['fetch-glasses'], () => {
+            this.fetchGlasses();
+          });
+          break;
+        case 'helenka-take-glasses':
+          this.handGlassesOver();
+          break;
+        case 'helenka-glasses-on':
+          this.dresser?.putAway();
+          helenka?.putOnGlasses();
+          // The fetch's show is over: its turn may end now (STEP_TURN).
+          this.turnPartOver('glasses-on');
+          break;
+        case 'glasses-hint':
+          // Counted only once it was shown; else asked for again later. The
+          // last ask is answered at once either way, so the attempt is given
+          // up before anything it set going can start.
+          if (this.hint(effect.hint, effect.attempt, effect.final === true)) {
+            this.apply(
+              this.story.report(
+                { kind: 'hint-shown', hint: effect.hint, attempt: effect.attempt },
+                this.playClock.now(),
+              ),
+            );
+          } else if (effect.final === true) {
+            this.apply(
+              this.story.report(
+                { kind: 'hint-given-up', attempt: effect.attempt },
+                this.playClock.now(),
+              ),
+            );
+          }
+          break;
+        case 'hint-cancel':
+          gameSound.narratorCancel();
+          break;
+        case 'glasses-heard': {
+          // The cat at work answers with its voice; nothing is skipped.
+          const [busy] = [...this.scripted];
+          gameSound.catTapped(busy ?? this.active);
+          break;
+        }
         case 'helenka-appear':
           helenka?.appear(effect.at, effect.facing);
           break;
@@ -585,6 +835,11 @@ export class RoomScene extends Phaser.Scene {
     // wins, which is harmless in a game without failure.
     const point = { x: pointer.worldX, y: pointer.worldY };
     const drawn = this.drawn.get();
+    // The furniture by the dresser where it is drawn now (the basket also
+    // while it slides aside).
+    if (this.dresser) {
+      this.updateFurniture(this.dresser.staging());
+    }
     const result = resolveTap(
       point,
       this.cats.map((cat) => ({
@@ -607,17 +862,44 @@ export class RoomScene extends Phaser.Scene {
     const predictsBump = thing === 'headbump' && result.kind === 'floor';
     // The one value the tap's time lives in, carried to every notice of the
     // play it starts (see Tap in src/game/play.ts).
-    const tap: Tap = { result, at: this.playClock.now(), predictsBump };
+    this.tapSeq += 1;
+    const tap: Tap = { result, at: this.playClock.now(), predictsBump, seq: this.tapSeq };
     // Every other tap keeps the run of the thing it went to going, whatever
     // it then does; only the end of a real interaction counts (tappedThing).
     if (thing && !predictsBump) {
       this.notice(thing, true, tap.at);
     }
-    if (this.story.handlesTap(result)) {
-      this.apply(this.story.tap(result, tap.at));
+    // Near the dresser the story may take the tap (scene 2).
+    const told = storyTap(result, point, DRESSER_ZONE);
+    if (this.story.handlesTap(told)) {
+      this.apply(this.story.tap(told, tap.at));
       return;
     }
     this.active = active;
+    const busy = actionCat(action);
+    const moves = movesCat(action);
+    if (busy && ((this.storyTurn && moves) || this.scripted.has(busy) || this.claimed.has(busy))) {
+      // During the story's turn a movement tap for either cat is answered at
+      // once (voice, happy look) and becomes its movement intent, carried out
+      // when the turn is over; a cat at work (or claimed for a step) answers
+      // a tap on itself the same way and leaves its intent alone.
+      this.actor(busy).cheer();
+      gameSound.catTapped(busy);
+      if (moves) {
+        this.waiting.intend(busy, action.kind === 'wait' ? { ...tap, result: action.tap } : tap);
+      }
+      return;
+    }
+    // A newer movement tap for the cat: an older intent is done with, even if
+    // this one comes to nothing.
+    if (busy && moves) {
+      this.waiting.started(busy, tap);
+      // Nor does an older walk still under way resume after a step any more.
+      const walking = this.walkTaps.get(busy);
+      if (walking && walking.seq < tap.seq) {
+        this.walkTaps.delete(busy);
+      }
+    }
     this.execute(action, tap);
   };
 
@@ -654,6 +936,7 @@ export class RoomScene extends Phaser.Scene {
           // Already below the window: straight up.
           const earlier = this.climbing.get(action.cat) ?? [];
           this.climbing.delete(action.cat);
+          this.waiting.started(action.cat, tap);
           this.jumpUp(cat, [...earlier, tap]);
           return true;
         }
@@ -667,6 +950,7 @@ export class RoomScene extends Phaser.Scene {
         const cat = this.actor(action.cat);
         // The floor tap it jumps down for is still this tap.
         const after: Tap = { ...tap, result: action.after };
+        this.waiting.started(action.cat, tap);
         cat.jumpTo(action.landing, 'floor', () => this.landed(cat, after));
         return true;
       }
@@ -686,7 +970,7 @@ export class RoomScene extends Phaser.Scene {
         const cat = this.actor(action.cat);
         gameSound.catTapped(action.cat);
         // Kept with the time it was made at, for whatever it starts later.
-        this.waiting[action.cat] = { ...tap, result: action.tap };
+        this.waiting.intend(action.cat, { ...tap, result: action.tap });
         if (!cat.isJumping() && action.point.x !== cat.getPosition().x) {
           cat.face(action.point.x < cat.getPosition().x ? -1 : 1);
         }
@@ -704,12 +988,28 @@ export class RoomScene extends Phaser.Scene {
     return { action, started: this.execute(action, tap) };
   }
 
-  /** Hands the turn to the other cat's remembered tap, if it has one. */
-  private release(cat: CatActor): void {
-    const tap = this.waiting[cat.name];
-    if (tap) {
-      delete this.waiting[cat.name];
-      this.replay(cat, tap);
+  /**
+   * Hands the turn to the cat's remembered tap, if it has one. During the
+   * story's turn nothing is handed out (TapQueue keeps it until the turn is
+   * over). Returns whether the cat now does something.
+   */
+  private release(cat: CatActor): boolean {
+    const tap = this.waiting.turn(cat.name, this.storyTurn);
+    return tap ? this.replay(cat, tap).started : false;
+  }
+
+  /**
+   * A scripted movement (a step of the story, making room for one) takes a
+   * cat that was on its way to the windowsill: the latest tap that sent it
+   * there is remembered again, unless a newer tap already waits, so it is
+   * taken up once the cat's turn comes back instead of vanishing.
+   */
+  private suspendClimb(cat: CatActor): void {
+    const climb = this.climbing.get(cat.name);
+    this.climbing.delete(cat.name);
+    const latest = climb?.[climb.length - 1];
+    if (latest) {
+      this.waiting.intend(cat.name, latest);
     }
   }
 
@@ -734,8 +1034,8 @@ export class RoomScene extends Phaser.Scene {
    * Returns whether the cat goes on with something.
    */
   private landed(cat: CatActor, after?: Tap): boolean {
-    const tap = this.waiting[cat.name] ?? after;
-    delete this.waiting[cat.name];
+    // During the story's turn both are kept for when it is over.
+    const tap = this.waiting.turn(cat.name, this.storyTurn, after);
     const replayed = tap ? this.replay(cat, tap) : undefined;
     // Only a walk or jump that really started keeps the turn; a reaction, an
     // empty route or a tap that came to nothing hands it on (handsOnTurn).
@@ -772,6 +1072,9 @@ export class RoomScene extends Phaser.Scene {
       }
       return false;
     }
+    // It moves for this tap now: an intent no newer than it is done with.
+    this.waiting.started(walker.name, tap);
+    this.walkTaps.set(walker.name, tap);
     this.walkLegs(walker, other, route.points, route.reached, tap);
     // The walk has started (any earlier one of this cat was cut short just
     // now): it owns its tap's head-bump prediction from here on.
@@ -801,6 +1104,7 @@ export class RoomScene extends Phaser.Scene {
       undefined,
       // Cut short by another motion: no head bump from this walk.
       () => {
+        this.forgetWalkTap(walker.name, tap);
         this.bumpWalks.ended(walker.name, false, tap.at);
       },
     );
@@ -814,19 +1118,31 @@ export class RoomScene extends Phaser.Scene {
    * bump; a walk cut short just stops. Returns whether the walker goes on
    * with something. `tap`: the tap the walk came from.
    */
+  /** A walk for `tap` is over or cut short: it is no longer the tap the cat walks for. */
+  private forgetWalkTap(cat: CatName, tap: Tap): void {
+    if (this.walkTaps.get(cat) === tap) {
+      this.walkTaps.delete(cat);
+    }
+  }
+
   private arrived(walker: CatActor, other: CatActor, reached: boolean, tap: Tap): boolean {
     const climb = this.climbing.get(walker.name);
     this.climbing.delete(walker.name);
     if (climb !== undefined && reached) {
+      // Up onto the sill: a jump is never cut short, so the tap is done with.
+      this.forgetWalkTap(walker.name, tap);
       this.jumpUp(walker, climb);
       return true;
     }
-    const next = afterWalk(reached, this.waiting[other.name] !== undefined);
+    const next = afterWalk(reached, this.waiting.has(other.name));
     if (next === 'greet' && this.approachForHeadbump(walker, other, tap)) {
-      // Stepping to the head bump; it settles the prediction itself.
+      // Stepping to the head bump; it settles the prediction itself. The tap
+      // stays the walk's until the approach and the bump are over, so a
+      // story turn beginning on the approach puts it back (beginTurn).
       return true;
     }
     // The walk ends here without a head bump.
+    this.forgetWalkTap(walker.name, tap);
     this.bumpWalks.ended(walker.name, false, tap.at);
     if (next === 'release') {
       this.release(other);
@@ -861,17 +1177,19 @@ export class RoomScene extends Phaser.Scene {
     walker.walkTo(
       spot,
       () => {
-        if (!other.isIdle() || this.waiting[other.name]) {
+        if (!other.isIdle() || this.waiting.has(other.name)) {
           // No second greeting: only hand over a waiting turn.
           return this.arrived(walker, other, false, tap);
         }
         this.bumpWalks.ended(walker.name, true, tap.at);
         // The head bump counts once it is over, when both cats have come to
-        // rest, for the run of the tap that walked the cat here.
+        // rest, for the run of the tap that walked the cat here; then the tap
+        // is done with.
         let moving = 2;
         const settled = (): void => {
           moving -= 1;
           if (moving === 0) {
+            this.forgetWalkTap(walker.name, tap);
             this.notice('headbump', false, tap.at);
           }
         };
@@ -881,11 +1199,452 @@ export class RoomScene extends Phaser.Scene {
         return true;
       },
       towards,
-      // Cut short on the step to the head bump: no head bump after all.
+      // Cut short on the step to the head bump: no head bump after all (a
+      // story turn has put the tap back first; replayed, its walk predicts
+      // the bump afresh).
       () => {
+        this.forgetWalkTap(walker.name, tap);
         this.bumpWalks.ended(walker.name, false, tap.at);
       },
     );
     return true;
+  }
+
+  // -------------------------------------------------------------------------
+  // Scene 2: the glasses. What happens comes from src/game/glasses.ts.
+
+  /** Naval pushes the basket aside, whichever cat the child plays. */
+  private pushBasket(): void {
+    const naval = this.actor('naval');
+    const stance = contactStance(
+      'naval',
+      pushStance(ROOM_LAYOUT, catReach('naval', naval.rig), AREAS.naval),
+      PUSH_POSES,
+    );
+    this.sendOnStep(naval, stance, 'contact', () => {
+      naval.hold('push', PUSH_LEAN, () => {
+        gameSound.basketPushed();
+        this.dresser?.pushBasket(() => {
+          const dresser = this.dresser;
+          if (dresser) {
+            this.updateFurniture(dresser.staging());
+          }
+          this.apply(this.story.report({ kind: 'basket-pushed' }, this.playClock.now()));
+          // He steps back out of Misia's way; then his step is over.
+          this.sendOnStep(
+            naval,
+            watchStance(ROOM_LAYOUT, catReach('naval', naval.rig), AREAS.naval),
+            'free',
+            () => {
+              this.endStep(naval);
+            },
+          );
+        });
+      });
+    });
+  }
+
+  /**
+   * Misia reaches under the dresser, comes out with the glasses and carries
+   * them to Mrs Helenka, whichever cat the child plays.
+   */
+  private fetchGlasses(): void {
+    const misia = this.actor('misia');
+    const reach = catReach('misia', misia.rig);
+    const fetch = contactStance('misia', fetchStance(ROOM_LAYOUT, reach, AREAS.misia), FETCH_POSES);
+    this.sendOnStep(misia, fetch, 'contact', () => {
+      gameSound.catCrawls('misia');
+      misia.hold('reach-under', REACH_UNDER, () => {
+        gameSound.glassesPicked();
+        misia.setCarrying(true);
+        this.carrier = misia;
+        // In her mouth: the glasses' grip on her mouth anchor, in front of her lip.
+        this.dresser?.pickUp(() => ({
+          at: misia.mouth(),
+          facing: misia.facing(),
+          depth: misia.drawnDepth() + CARRIED_DEPTH,
+        }));
+        const dresser = this.dresser;
+        if (dresser) {
+          this.updateFurniture(dresser.staging());
+        }
+        // She comes up with them in `carry`, then walks over in the carry gait.
+        misia.hold('carry', CARRY_LIFT, () => {
+          this.offerGlasses(misia, reach);
+        });
+      });
+    });
+  }
+
+  /**
+   * Where Mrs Helenka's hand holds the glasses at the hand-over: from where
+   * she stands and the way she faces when she takes them, worked out now.
+   */
+  private handOverHand(): Point | undefined {
+    const helenka = this.helenka;
+    return helenka && handAtHandOver(HELENKA_ART, helenka.getPosition(), HAND_OVER_FACING);
+  }
+
+  /**
+   * Misia carries the glasses to Mrs Helenka's hand and holds them up; they
+   * are delivered only once Mrs Helenka stands ready to take them (facing
+   * the hand-over side, no turn or pose change under way) and Misia still
+   * stands at the stance for the hand as it is then; until then she waits
+   * and checks again every STEP_RETRY ms, walking over again if the hand
+   * has moved.
+   */
+  private offerGlasses(misia: CatActor, reach: number): void {
+    const stance = (): Stance =>
+      contactStance(
+        'misia',
+        handOverStance(this.handOverHand() ?? misia.getPosition(), reach, AREAS.misia),
+        HAND_OVER_POSES,
+      );
+    const deliver = (): void => {
+      if (this.carrier !== misia) {
+        return;
+      }
+      if (!atStance(misia.getPosition(), stance().at, 'contact')) {
+        this.offerGlasses(misia, reach);
+        return;
+      }
+      if (this.helenka && !this.helenka.readyToTake()) {
+        this.time.delayedCall(STEP_RETRY, deliver);
+        return;
+      }
+      this.apply(this.story.report({ kind: 'glasses-delivered' }, this.playClock.now()));
+    };
+    this.sendOnStep(misia, stance, 'contact', () => {
+      // She stands holding them up to the hand, then they are delivered.
+      misia.hold('carry', CARRY_OFFER, deliver);
+    });
+  }
+
+  /** The glasses pass from Misia's mouth to Mrs Helenka's hand; Misia's step is over. */
+  private handGlassesOver(): void {
+    const carrier = this.carrier;
+    this.carrier = undefined;
+    carrier?.setCarrying(false);
+    const helenka = this.helenka;
+    const dresser = this.dresser;
+    if (!helenka || !dresser) {
+      if (carrier) {
+        this.endStep(carrier);
+      }
+      return;
+    }
+    // Into her near hand (she eases into `take`): grip on her hold-near anchor.
+    dresser.handTo(
+      () => ({
+        at: helenka.hand(),
+        facing: helenka.facing(),
+        depth: helenka.drawnDepth() - IN_HAND_DEPTH,
+      }),
+      () => {
+        this.awaitingClear = true;
+        if (!carrier) {
+          return;
+        }
+        // The last part of Misia's step: she steps clear of the glasses in
+        // the hand (as they hang once Mrs Helenka holds them in `take`), so
+        // nothing covers them; then her step is over.
+        // Worked out from how she holds them now, at every (re)plan.
+        const away = (): Stance =>
+          stepAwayStance(
+            carrier.getPosition(),
+            dresser.heldRectAt(
+              handAtHandOver(HELENKA_ART, helenka.getPosition(), helenka.facing()),
+              helenka.facing(),
+            ),
+            [asideRect(ROOM_LAYOUT, 'basket')],
+            (at) => catBodyBox(at, 'misia', carrier.rig),
+            AREAS.misia,
+          );
+        this.sendOnStep(carrier, away, 'free', () => {
+          this.endStep(carrier);
+        });
+      },
+    );
+  }
+
+  /**
+   * A hint while the child has not found the glasses (scene 2). Returns
+   * whether it was shown now: the companion gives its look only at rest (on
+   * the floor or the windowsill). The narrator's line waits only for
+   * short-lived states; when it cannot be heard now (audio still locked, no
+   * exported audio) it is skipped, so the hints never stall.
+   */
+  private hint(hint: GlassesHint, attempt: number, final: boolean): boolean {
+    // Every kind under one rule (answerHint): the last ask only confirms.
+    return answerHint(final, {
+      begun: () =>
+        hint === 'narrator'
+          ? // The narrator's line has begun only once its voice has started
+            // (availability.ts); the confirm-only ask asks for nothing new.
+            gameSound.narratorHints('glasses', attempt, true) === 'played'
+          : this.hintBegun?.hint === hint && this.hintBegun.attempt === attempt,
+      start: () => {
+        const shown = this.startHint(hint, attempt);
+        if (shown) {
+          this.hintBegun = { hint, attempt };
+        }
+        return shown;
+      },
+    });
+  }
+
+  /** Starts a hint now if it can be shown; returns whether it was. */
+  private startHint(hint: GlassesHint, attempt: number): boolean {
+    switch (hint) {
+      case 'wiggle': {
+        const shown = this.dresser?.wiggle() ?? false;
+        if (shown) {
+          gameSound.glassesWiggled();
+        }
+        return shown;
+      }
+      case 'look': {
+        // The companion: the cat the child is not playing right now.
+        const companion = this.cats.find((cat) => cat.name !== this.active);
+        return companion?.lookAt(DRESSER_MIDDLE, this.scripted.has(companion.name)) ?? false;
+      }
+      case 'narrator':
+        return gameSound.narratorHints('glasses', attempt) !== 'later';
+    }
+    return false;
+  }
+
+  /**
+   * Sends a cat on a step of the story: to `stance`, facing its way, then
+   * `then`, within the story's turn (requestStep): movement taps for either
+   * cat are only kept until the turn is over (turnPartOver). The way there keeps free play's
+   * clearance from the other cat (planStep in src/game/step-walk.ts): round
+   * it, or it is asked to make room first, or the cat stops right beside
+   * the stance; the cats never overlap. A cat on the windowsill jumps down
+   * first; while either cat lands, settles or walks to make room, it waits.
+   */
+  private sendOnStep(
+    cat: CatActor,
+    stanceNow: Stance | (() => Stance),
+    kind: StanceKind,
+    then: () => void,
+    escalation = new StepEscalation(this.playClock.now()),
+  ): void {
+    this.scripted.add(cat.name);
+    // Worked out afresh at every (re)plan when given as a function: a stance
+    // that depends on how someone stands now is never taken from earlier.
+    const stance = typeof stanceNow === 'function' ? stanceNow() : stanceNow;
+    const retry = (): void => {
+      // Scene time: it stands still while the page is hidden.
+      this.time.delayedCall(STEP_RETRY, () => {
+        this.sendOnStep(cat, stanceNow, kind, then, escalation);
+      });
+    };
+    const other = this.other(cat);
+    // A step is planned from rest (the turn stopped both cats' walks), one
+    // cat moving at a time: a jump started before the turn lands first, a
+    // walk made to make room ends first (stepStart). Motion is judged
+    // whatever the other cat's perch: one jumping up onto the sill is moving
+    // all the same.
+    const start = stepStart(cat.motion(), other && this.status(other));
+    if (start !== 'plan') {
+      retry();
+      return;
+    }
+    const onFloor = other && other.getPerch() === 'floor' ? other : undefined;
+    const otherCat = onFloor && {
+      at: onFloor.getPosition(),
+      area: AREAS[onFloor.name],
+      motion: onFloor.motion(),
+      onStep: this.scripted.has(onFloor.name),
+    };
+    if (cat.getPerch() === 'sill') {
+      // Down from the sill onto a free spot of the floor below it.
+      const now = this.playClock.now();
+      const landing = planStep(
+        SILL.floor,
+        SILL.floor,
+        AREAS[cat.name],
+        otherCat,
+        'free',
+        undefined,
+        escalation.stage(now),
+      );
+      if (landing.kind === 'wait' && landing.blocked) {
+        escalation.blocked(now);
+      }
+      escalation.used(landing);
+      if (landing.kind === 'walk' && landing.reposition !== true) {
+        // Landed, it comes to rest; then the step is planned from there.
+        cat.jumpTo(landing.at, 'floor', () => {
+          retry();
+          return false;
+        });
+      } else if (landing.kind === 'make-room' && onFloor) {
+        this.makeRoom(onFloor, landing.route);
+        retry();
+      } else {
+        retry();
+      }
+      return;
+    }
+    // Escalating while nothing fits (StepEscalation in step-walk.ts), so the
+    // step always starts within a bounded time.
+    const now = this.playClock.now();
+    const plan = planStep(
+      cat.getPosition(),
+      stance.at,
+      AREAS[cat.name],
+      otherCat,
+      kind,
+      stance.allowed,
+      escalation.stage(now),
+      stance.clearOf,
+    );
+    escalation.used(plan);
+    if (onFloor && claimsOther(escalation.stage(now), otherCat)) {
+      this.claimed.add(onFloor.name);
+    }
+    if (plan.kind === 'walk' && plan.reposition !== true) {
+      // On its way to the stance: the other cat is free to play again.
+      this.claimed.clear();
+    }
+    if (plan.kind === 'make-room' && onFloor) {
+      this.makeRoom(onFloor, plan.route);
+      retry();
+      return;
+    }
+    if (plan.kind !== 'walk') {
+      if (plan.kind === 'wait' && plan.blocked) {
+        escalation.blocked(now);
+      }
+      retry();
+      return;
+    }
+    const reposition = plan.reposition === true;
+    const arrive = (): boolean => {
+      // The one place a step's action starts: only at its stance (a move
+      // to a better place to start from is planned on from there).
+      const at = typeof stanceNow === 'function' ? stanceNow() : stance;
+      // The other cat may have come nearer meanwhile (free play): where it
+      // stands must still keep the full end-point rule (for a contact
+      // stance, its own pose rule too), else plan again.
+      const near = other && other.getPerch() === 'floor' ? other.getPosition() : undefined;
+      const taken =
+        near !== undefined &&
+        (tooClose(near, cat.getPosition()) ||
+          (kind === 'contact' && at.clearOf !== undefined && !at.clearOf(near)));
+      if (reposition || taken || !atStance(cat.getPosition(), at.at, kind)) {
+        retry();
+        return false;
+      }
+      cat.face(at.facing);
+      then();
+      return true;
+    };
+    // Each leg's arrival says whether the cat goes on (next leg or its
+    // action): when `arrive` declines (a move to a better place to start
+    // from, or not at the stance), the cat comes to rest, so the retry finds
+    // it resting and plans on.
+    const walkOn = ([next, ...rest]: readonly Point[]): boolean => {
+      if (!next) {
+        return arrive();
+      }
+      cat.walkTo(next, () => walkOn(rest));
+      return true;
+    };
+    walkOn(plan.route);
+  }
+
+  /** A cat as the other cat's step sees it: its motion, and whether it is on a step itself. */
+  private status(cat: CatActor): CatStatus {
+    return { motion: cat.motion(), onStep: this.scripted.has(cat.name), perch: cat.getPerch() };
+  }
+
+  /**
+   * The other cat walks out of the way of a step of the story (see
+   * sendOnStep), then rests: a tap it got stays its intent until the
+   * story's turn is over.
+   */
+  private makeRoom(cat: CatActor, route: readonly Point[]): void {
+    const walkOn = ([next, ...rest]: readonly Point[]): void => {
+      if (next) {
+        cat.walkTo(next, () => {
+          if (rest.length > 0) {
+            walkOn(rest);
+            return true;
+          }
+          return false;
+        });
+      }
+    };
+    walkOn(route);
+  }
+
+  /**
+   * A step of the story is asked for: it starts at once with its own turn,
+   * or, while another step's turn runs, when that turn is over.
+   */
+  private requestStep(parts: readonly TurnPart[], start: () => void): void {
+    if (this.storyTurn) {
+      this.pendingSteps.push({ parts, start });
+      return;
+    }
+    this.beginTurn(parts);
+    start();
+  }
+
+  /**
+   * The story's turn begins: a walking cat stops where it is (the walk it
+   * was on for a tap resumes after the turn, unless a newer movement tap
+   * replaces it; a way to the windowsill likewise), a jumping cat lands.
+   */
+  private beginTurn(parts: readonly TurnPart[]): void {
+    this.storyTurn = true;
+    this.turnLeft = new Set(parts);
+    for (const cat of this.cats) {
+      this.suspendClimb(cat);
+      if (cat.isWalking()) {
+        const walking = this.walkTaps.get(cat.name);
+        if (walking) {
+          this.waiting.intend(cat.name, walking);
+        }
+        cat.stopWalk();
+      }
+    }
+  }
+
+  /** A cat's step of the story is over: one part of the story's turn (turnPartOver). */
+  private endStep(cat: CatActor): void {
+    this.scripted.delete(cat.name);
+    this.claimed.clear();
+    cat.endStep();
+    this.turnPartOver(cat.name);
+  }
+
+  /**
+   * A part of the story's turn is over (STEP_TURN). The one place a turn
+   * ends: once nothing of it is left, the next step asked for meanwhile
+   * gets its turn now; else each cat's intent is carried out once under
+   * free play's rules, the child's cat first.
+   */
+  private turnPartOver(part: TurnPart): void {
+    this.turnLeft.delete(part);
+    if (!this.storyTurn || this.turnLeft.size > 0) {
+      return;
+    }
+    this.storyTurn = false;
+    const next = this.pendingSteps.shift();
+    if (next) {
+      this.beginTurn(next.parts);
+      next.start();
+      return;
+    }
+    const first = this.actor(this.active);
+    const second = this.other(first);
+    this.release(first);
+    if (second) {
+      this.release(second);
+    }
   }
 }

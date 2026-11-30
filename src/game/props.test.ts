@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { CAT_NAMES, RIGS, ROOM_LAYOUT } from './art';
-import { catReach, FLOOR_LINE, FLOOR_TOP, walkArea, type Point } from './play';
+import { catReach, FLOOR_LINE, FLOOR_TOP, spotArtDepth, walkArea, type Point } from './play';
 import {
+  asideRect,
+  dresserAtStart,
+  frontFurniture,
+  type DresserStaging,
   boxPivot,
   boxSpot,
   CUP_MIN_NUDGE,
@@ -367,5 +371,35 @@ describe('props are hit on their painted pixels only', () => {
       expect(propArtDepth(spot, corner)).toBeUndefined();
       expect(propArtDepth(spot, middle)).toBe(1);
     }
+  });
+});
+
+/** The basket among the front furniture, staged as given. */
+const basketSpot = (staging: DresserStaging) => {
+  const spot = frontFurniture(ROOM_LAYOUT, STAND_IN_MASKS, {}, staging).find(({ parts }) =>
+    parts.some((part) => part.id === 'basket'),
+  );
+  if (!spot) {
+    throw new Error('no basket among the front furniture');
+  }
+  return spot;
+};
+
+describe('the basket by the dresser (scene 2)', () => {
+  it('is hit where it is drawn now, also while it slides aside', () => {
+    const start = dresserAtStart(ROOM_LAYOUT);
+    const aside = asideRect(ROOM_LAYOUT, 'basket');
+    const size = propRect(ROOM_LAYOUT, 'basket');
+    const halfway = { x: (start.basket.x + aside.x) / 2, y: (start.basket.y + aside.y) / 2 };
+    const sliding = basketSpot({ basket: halfway, glasses: 'peek' });
+    // Its left edge has left the start: a point just inside it there is clear now...
+    expect(
+      spotArtDepth(sliding, { x: start.basket.x + 2, y: start.basket.y + 60 }),
+    ).toBeUndefined();
+    // ...and its right edge reaches past where it stood.
+    const right = halfway.x + size.width - 2;
+    expect(right).toBeGreaterThan(start.basket.x + size.width);
+    expect(spotArtDepth(sliding, { x: right, y: halfway.y + 60 })).toBeDefined();
+    expect(spotArtDepth(basketSpot(start), { x: right, y: halfway.y + 60 })).toBeUndefined();
   });
 });

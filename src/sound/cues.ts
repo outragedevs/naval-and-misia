@@ -19,6 +19,11 @@ export const Cue = {
   boxTail: 'obj-box-tail',
   door: 'obj-door',
   helenkaSteps: 'hum-steps',
+  basketPush: 'obj-basket-push',
+  glassesWiggle: 'obj-glasses-wiggle',
+  glassesPick: 'obj-glasses-pick',
+  glassesOn: 'obj-glasses-on',
+  crawl: 'cat-crawl',
 } as const;
 
 /** Mrs Helenka's hums by mood: no words, only mumbles. */
@@ -26,6 +31,12 @@ export const HELENKA_HUM = {
   enter: 'hum-helenka-enter',
   puzzled: 'hum-helenka-puzzled',
   tender: 'hum-helenka-tender',
+  delighted: 'hum-helenka-delighted',
+} as const;
+
+/** The narrator's lines, by the hint they give. */
+export const NARRATOR = {
+  glasses: 'n-hint-glasses',
 } as const;
 
 /** Each cat's voice when tapped: its trills and meows. */
@@ -53,4 +64,11 @@ export const USED_CUES: readonly string[] = [
   HELENKA_HUM.enter,
   HELENKA_HUM.puzzled,
   HELENKA_HUM.tender,
+  HELENKA_HUM.delighted,
+  Cue.basketPush,
+  Cue.glassesWiggle,
+  Cue.glassesPick,
+  Cue.glassesOn,
+  Cue.crawl,
+  NARRATOR.glasses,
 ];

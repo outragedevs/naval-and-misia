@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  arrivedFileStarts,
   chainedStart,
   lateAllowance,
   LATE_LIMIT,
@@ -9,7 +10,8 @@ import {
   startPlan,
   waitsWhilePaused,
 } from './late';
-import { Timing } from './events';
+import { NARRATOR_FILE_WAIT, Timing } from './events';
+import { GlassesTiming } from '../game/glasses';
 import { PENDING_ONE_SHOT_MAX_AGE_MS } from './pending';
 
 const maxAge = PENDING_ONE_SHOT_MAX_AGE_MS / 1000;
@@ -120,5 +122,52 @@ describe('a fade shortened by a later stop', () => {
     // And a room restart (its own short fade) likewise.
     const leave = shortenedFade({ end, now: walkAway, fadeOut: Timing.leave });
     expect((leave ?? end) - walkAway).toBeLessThanOrEqual(0.5);
+  });
+});
+
+describe("the narrator's line waits for its file as long as its request may wait", () => {
+  const narrator = { ...oneShot, queued: false, delay: 0, fileWait: NARRATOR_FILE_WAIT };
+  const ordinary = { ...oneShot, queued: false, delay: 0, fileWait: null };
+
+  it('one number: its start limit is its file wait, and covers the hint wait', () => {
+    expect(startLimit(narrator)).toBe(NARRATOR_FILE_WAIT / 1000);
+    expect(NARRATOR_FILE_WAIT).toBeGreaterThanOrEqual(GlassesTiming.hintGiveUp);
+  });
+
+  it.each([
+    ['narrator line, file ready at 5.7 s', narrator, 5.7, true],
+    ['narrator line, file ready at the end of its wait', narrator, NARRATOR_FILE_WAIT / 1000, true],
+    ['narrator line, file later than its wait', narrator, NARRATOR_FILE_WAIT / 1000 + 0.1, false],
+    ['ordinary one-shot, 0.4 s late', ordinary, 0.4, true],
+    ['ordinary one-shot, 0.6 s late', ordinary, 0.6, false],
+    ['ordinary one-shot, file ready at 5.7 s', ordinary, 5.7, false],
+  ] as const)('%s', (_name, traits, late, starts) => {
+    expect(startLimit(traits)).toBe(
+      traits.fileWait === null ? LATE_LIMIT : NARRATOR_FILE_WAIT / 1000,
+    );
+    expect(
+      arrivedFileStarts({
+        requestToken: 3,
+        channelToken: 3,
+        due: 10,
+        now: 10 + late,
+        limit: startLimit(traits),
+      }),
+    ).toBe(starts);
+  });
+
+  it('a cancelled request never starts, however soon its file arrives', () => {
+    // A dresser tap, a step or the room left stops the channel: its token moves on.
+    for (const late of [0, 0.2, 5.7]) {
+      expect(
+        arrivedFileStarts({
+          requestToken: 3,
+          channelToken: 4,
+          due: 10,
+          now: 10 + late,
+          limit: startLimit(narrator),
+        }),
+      ).toBe(false);
+    }
   });
 });
