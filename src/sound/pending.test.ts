@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actionsFor, type SoundEvent } from './events';
+import { actionsFor, STROKING, type SoundEvent } from './events';
 import {
   duePending,
   enqueuePending,
@@ -37,6 +37,15 @@ function yawnAt(now: number): number {
 }
 
 describe('pending sound actions', () => {
+  it('starts a queued sound at the level a later level change set for its channel', () => {
+    let queue = enqueuePending([], actionsFor({ type: 'comfort-purr', deep: true }, never), 0);
+    queue = enqueuePending(queue, actionsFor({ type: 'comfort-purr-calm' }, never), 100);
+    const [purr] = duePending(queue, 200);
+    expect(purr?.action).toMatchObject({ channel: 'purr', level: 0.7 });
+    // Other channels are untouched, and a level change alone queues nothing.
+    expect(enqueuePending([], actionsFor({ type: 'comfort-purr-calm' }, never), 0)).toEqual([]);
+  });
+
   it('keeps a tap that came before the catalog and plays it when ready', () => {
     const queue = queueOf([[0, { type: 'cat-tap', cat: 'naval' }]]);
     expect(channels(queue, 300)).toEqual(['voice:naval']);
@@ -58,6 +67,24 @@ describe('pending sound actions', () => {
       [200, { type: 'arrive', cat: 'naval', rest: 'stand' }],
     ]);
     expect(channels(arrived, 300)).toEqual([]);
+  });
+
+  it('a tagged stop cancels only the queued play it belongs to', () => {
+    const tender = { type: 'helenka-hum', mood: 'tender' } as const;
+    // Her tender hum at the cats, still waiting as she leaves them: dropped.
+    const left = queueOf([
+      [0, { ...tender, tag: STROKING }],
+      [100, { type: 'hum-end' }],
+    ]);
+    expect(channels(left, 200)).toEqual([]);
+    // A tap on her in between: her answer has replaced it and still plays.
+    const answered = queueOf([
+      [0, { ...tender, tag: STROKING }],
+      [100, tender],
+      [200, { type: 'hum-end' }],
+    ]);
+    expect(channels(answered, 300)).toEqual(['helenka:voice']);
+    expect(duePending(answered, 300)[0]?.action.tag).toBeUndefined();
   });
 
   it('a stop only cancels its own channel', () => {
@@ -119,7 +146,7 @@ describe('pending sound actions', () => {
   });
 
   it('does not queue a play that would leave a busy channel alone', () => {
-    const [ambience] = actionsFor({ type: 'unlock' }, never);
+    const [ambience] = actionsFor({ type: 'unlock', ambience: 'day' }, never);
     if (!ambience) throw new Error('missing action');
     const queue = enqueuePending(enqueuePending([], [ambience], 0), [ambience], 100);
     expect(queue).toEqual([{ at: 0, action: ambience }]);

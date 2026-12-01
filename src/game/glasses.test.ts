@@ -26,7 +26,7 @@ import { handAtHandOver, HAND_OVER_FACING, helenkaSpot, nearHand } from './helen
 import { anchorInRig, anchorInRoom } from './held';
 import { catReach, rigAnchor, walkArea, type TapResult } from './play';
 import { asideRect, propRect } from './props';
-import type { GlassesHint, StoryEffect, StoryTap } from './story';
+import type { StoryEffect, StoryHint, StoryTap } from './story';
 import { NarratorRequests } from '../sound/availability';
 import { NARRATOR_FILE_WAIT } from '../sound/events';
 import { dropsLateFile } from '../sound/late';
@@ -38,7 +38,7 @@ const HELENKA = helenkaSpot(ROOM_LAYOUT, { rig: HELENKA_RIG, poses: HELENKA_POSE
 function lastAttempt(effects: readonly StoryEffect[]): number {
   let attempt = -1;
   for (const effect of effects) {
-    if (effect.kind === 'glasses-hint') {
+    if (effect.kind === 'hint') {
       attempt = effect.attempt;
     }
   }
@@ -55,18 +55,18 @@ function run(
   beat: GlassesBeat,
   from: number,
   to: number,
-  shown: (hint: GlassesHint) => boolean = () => true,
+  shown: (hint: StoryHint) => boolean = () => true,
 ): StoryEffect[] {
   const effects: StoryEffect[] = [];
   for (let now = from; now <= to; now += 16) {
     const frame = beat.update(now);
     effects.push(...frame);
     for (const effect of frame) {
-      if (effect.kind === 'glasses-hint' && shown(effect.hint)) {
+      if (effect.kind === 'hint' && shown(effect.hint)) {
         effects.push(
           ...beat.report({ kind: 'hint-shown', hint: effect.hint, attempt: effect.attempt }, now),
         );
-      } else if (effect.kind === 'glasses-hint' && effect.final === true) {
+      } else if (effect.kind === 'hint' && effect.final === true) {
         // The last ask, not shown: answered at once, as the scene does.
         effects.push(...beat.report({ kind: 'hint-given-up', attempt: effect.attempt }, now));
       }
@@ -80,7 +80,7 @@ const inRange = (value: number, low: number, high: number) => value >= low && va
 
 const kinds = (effects: readonly StoryEffect[]) => effects.map((effect) => effect.kind);
 const hints = (effects: readonly StoryEffect[]) =>
-  effects.flatMap((effect) => (effect.kind === 'glasses-hint' ? [effect.hint] : []));
+  effects.flatMap((effect) => (effect.kind === 'hint' ? [effect.hint] : []));
 const DRESSER: StoryTap = { kind: 'dresser' };
 
 describe('a tap near the dresser', () => {
@@ -478,9 +478,7 @@ describe('scene 2: the glasses', () => {
     );
     expect(longest).toBeLessThanOrEqual(perHint);
     // The look is first asked for a full gap after the wiggle was skipped.
-    const lookAt = effects.findIndex(
-      (effect) => effect.kind === 'glasses-hint' && effect.hint === 'look',
-    );
+    const lookAt = effects.findIndex((effect) => effect.kind === 'hint' && effect.hint === 'look');
     expect(lookAt).toBeGreaterThan(0);
   });
 
@@ -516,7 +514,7 @@ describe('scene 2: the glasses', () => {
             // narrator-cancel: the request on its way is stopped.
             channel.busy = false;
           }
-          if (effect.kind !== 'glasses-hint') {
+          if (effect.kind !== 'hint') {
             continue;
           }
           if (effect.hint !== 'narrator') {
@@ -699,7 +697,7 @@ function firstAt(
   from: number,
   to: number,
   kind: StoryEffect['kind'],
-  shown: (hint: GlassesHint) => boolean = () => true,
+  shown: (hint: StoryHint) => boolean = () => true,
 ): { at: number; frame: readonly StoryEffect[] } {
   for (let now = from; now <= to; now += 16) {
     const frame = run(beat, now, now, shown);

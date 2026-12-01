@@ -21,6 +21,7 @@ import {
   handsOnTurn,
   headbumpSpot,
   headContact,
+  MIN_CAT_GAP,
   planTap,
   resolveTap,
   startPosition,
@@ -41,6 +42,7 @@ import {
   asideRect,
   frontFurniture,
   FRONT_FURNITURE,
+  frontProps,
   HIT_DRAWINGS,
   overlaps,
   propRect,
@@ -71,27 +73,56 @@ import {
   type CatStatus,
   type StanceKind,
 } from '../game/step-walk';
-import { HAND_OVER_FACING, handAtHandOver, helenkaSpot, helenkaStart } from '../game/helenka';
+import {
+  HAND_OVER_FACING,
+  handAtHandOver,
+  helenkaRow,
+  helenkaSpot,
+  helenkaStage,
+  helenkaStart,
+  farHand,
+  nearHand,
+} from '../game/helenka';
 import { PlayClock } from '../game/clock';
 import {
   FreePlayBeat,
   HelenkaEntersBeat,
   Story,
   tappedThing,
-  type GlassesHint,
   type Interaction,
   type StoryEffect,
+  type StoryHint,
 } from '../game/story';
 import {
   backgroundEdges,
   edgeFill,
-  LIGHT_NAME,
-  sunnyPropFiles,
+  LIGHT_FILES,
+  roomPropFiles,
   artSafeArea,
-  sunnyProps,
+  roomProps,
+  shownIn,
+  START_LIGHT,
   visibleArtRect,
   type EdgeFill,
+  type RoomLight,
 } from '../game/room';
+import {
+  boxLaunch,
+  clipWait,
+  boxSeat,
+  boxTap,
+  boxZone,
+  ComfortBeat,
+  ComfortTiming,
+  comfortStance,
+  HeldPress,
+  strokedCats,
+  strokeSpot,
+  SunBeat,
+  SunShow,
+  SunWaitMax,
+  windowSpot,
+} from '../game/sun';
 import type { EdgePaint } from '../game/art';
 import { PerFrame } from '../game/frame';
 import { movesCat, TapQueue } from '../game/tap-queue';
@@ -101,10 +132,11 @@ import { LAYOUT_KEY, readLayout } from '../game/responsive';
 import { fitTextureScale, textureColumn, textureLimit } from '../game/texture';
 import { partUrl, roomUrl } from './assets';
 import { CatActor } from './CatActor';
-import { RoomProps } from './RoomProps';
+import { RoomProps, TREMBLE_TIME } from './RoomProps';
 import { HelenkaActor } from './HelenkaActor';
 import { freezeWhileHidden } from './freeze';
 import { DresserView } from './DresserView';
+import { WindowView } from './WindowView';
 import { BumpWalks } from '../game/bump-walks';
 import { WakeBeat } from '../game/wake';
 import { buildAtlas } from './atlas';
@@ -140,6 +172,30 @@ const AREAS: Readonly<Record<CatName, ReturnType<typeof walkArea>>> = {
 
 /** Where a tap counts as a tap near the dresser (scene 2). */
 const DRESSER_ZONE = dresserZone(ROOM_LAYOUT);
+
+/** Where a tap counts as a tap on the cardboard box (scene 4). */
+const BOX_ZONE = boxZone(ROOM_LAYOUT);
+
+/** Her hands in `bend-down`, relative to her anchor, facing right: what she strokes with. */
+const STROKE_HANDS = {
+  near: nearHand({ rig: HELENKA_RIG, poses: HELENKA_POSES }, 'bend-down'),
+  far: farHand({ rig: HELENKA_RIG, poses: HELENKA_POSES }, 'bend-down'),
+};
+
+/** Each cat's half width (its widest reach either side of its anchor). */
+const CAT_REACHES = {
+  naval: catReach('naval', RIGS.naval),
+  misia: catReach('misia', RIGS.misia),
+};
+
+/** The middle of the box, which the child's cat looks at for a hint (scene 4). */
+const BOX_MIDDLE = (() => {
+  const rect = propRect(ROOM_LAYOUT, 'box');
+  return rect.x + rect.width / 2;
+})();
+
+/** Both light states, the one the room opens in first. */
+const LIGHTS: readonly RoomLight[] = ['morning', 'sunny'];
 
 /** The middle of the dresser, which a cat looks at for a hint. */
 const DRESSER_MIDDLE = (() => {
@@ -206,7 +262,7 @@ const WANTED_TEXTURE_SCALE = MAX_RENDER_SCALE;
 
 const Key = {
   background: 'room:bg',
-  light: 'room:light',
+  light: (light: RoomLight) => `room:light:${LIGHT_FILES[light]}`,
   prop: (name: string) => `room:prop:${name}`,
   propAtlas: 'room:props',
 } as const;
@@ -215,9 +271,9 @@ const Key = {
 function roomTextureKeys(): string[] {
   return [
     Key.background,
-    Key.light,
+    ...LIGHTS.map(Key.light),
     Key.propAtlas,
-    ...sunnyPropFiles().map(Key.prop),
+    ...roomPropFiles().map(Key.prop),
     ...CHARACTERS.flatMap((name) => [
       atlasKey(name),
       ...rigOf(name).parts.map((part) => partTextureKey(name, part.id)),
@@ -242,7 +298,11 @@ interface SceneLayer {
   readonly fillDepth: number;
   /** Opaque layers may overlap their stretched columns; translucent ones may not. */
   readonly opaque: boolean;
-  fill: Phaser.GameObjects.GameObject[];
+  /** The layer's image itself. */
+  readonly image: Phaser.GameObjects.Image;
+  /** How much of the layer shows (the lights cross-fade, scene 3): its image and its fill alike. */
+  alpha: number;
+  fill: (Phaser.GameObjects.Image | Phaser.GameObjects.Rectangle)[];
 }
 
 /**
@@ -253,6 +313,35 @@ interface SceneLayer {
  */
 export class RoomScene extends Phaser.Scene {
   private layers: SceneLayer[] = [];
+  /** The light layers by light state (also in `layers`); set in create(). */
+  private lightLayers: Partial<Record<RoomLight, SceneLayer>> = {};
+  /** Whether the player asked for reduced motion (read in create()). */
+  private reducedMotion = false;
+  /** The light state the room shows (or cross-fades to) now. */
+  private light: RoomLight = START_LIGHT;
+  /** The lights' cross-fade while it runs. */
+  private lightTween: Phaser.Tweens.Tween | undefined;
+  /** Scene 3's window (curtains, sash, sun patch); set in create(). */
+  private windowView: WindowView | undefined;
+  /**
+   * The companion hiding in the box (scenes 3 and 4), fixed at the gust; a
+   * cat of the story's from then until the comforting is over.
+   */
+  private hiding: CatName | undefined;
+  /**
+   * The press whose tap on the box started the comforting: its pointer and
+   * the press itself, ended for good by its own button's release (Phaser
+   * reuses a pointer object for later presses, HeldPress).
+   */
+  private comfortFinger:
+    { readonly pointer: Phaser.Input.Pointer; readonly press: HeldPress } | undefined;
+  /**
+   * Settles the deep comforting purr to its softer level, once; set while it
+   * purrs deep, so the release of its press settles it at once (onRelease).
+   */
+  private comfortCalm: (() => void) | undefined;
+  /** The pointer of the tap being handled now (onTap), if any. */
+  private tapping: Phaser.Input.Pointer | undefined;
   private cats: CatActor[] = [];
   /** The cat floor taps walk; set again on every entry (see create()). */
   private active: CatName = FIRST_ACTIVE_CAT;
@@ -285,7 +374,7 @@ export class RoomScene extends Phaser.Scene {
   /** Steps requested while a turn runs: each gets its own turn after it, in order. */
   private pendingSteps: { readonly parts: readonly TurnPart[]; readonly start: () => void }[] = [];
   /** The hint attempt that began showing last, for its confirm-only last ask (answerHint). */
-  private hintBegun: { readonly hint: GlassesHint; readonly attempt: number } | undefined;
+  private hintBegun: { readonly hint: StoryHint; readonly attempt: number } | undefined;
   /** The order of the child's taps (Tap.seq); counts on across restarts. */
   private tapSeq = 0;
   /**
@@ -378,8 +467,10 @@ export class RoomScene extends Phaser.Scene {
     ]);
     const scale = this.textureScale;
     this.load.svg(Key.background, roomUrl('bg/room-bg.svg'), { scale });
-    this.load.svg(Key.light, roomUrl(`light/light-${LIGHT_NAME}.svg`), { scale });
-    for (const name of sunnyPropFiles()) {
+    for (const light of LIGHTS) {
+      this.load.svg(Key.light(light), roomUrl(`light/light-${LIGHT_FILES[light]}.svg`), { scale });
+    }
+    for (const name of roomPropFiles()) {
       this.load.svg(Key.prop(name), roomUrl(`props/${name}.svg`), { scale });
     }
     for (const name of CHARACTERS) {
@@ -390,22 +481,31 @@ export class RoomScene extends Phaser.Scene {
   }
 
   create(): void {
-    const lightEdges = ROOM_LAYOUT.light.edge[LIGHT_NAME];
-    if (!lightEdges) {
-      throw new Error(`layout.json has no edges for the ${LIGHT_NAME} light`);
-    }
     this.layers = [
       this.addLayer(Key.background, ROOM_LAYOUT.background, backgroundEdges(ROOM_LAYOUT), {
         depth: Depth.background,
         fillDepth: Depth.backgroundFill,
         opaque: true,
       }),
-      this.addLayer(Key.light, ROOM_LAYOUT.light, lightEdges, {
+    ];
+    // Both lights, cross-faded in scene 3; the room opens in the morning's.
+    this.light = START_LIGHT;
+    this.lightTween = undefined;
+    this.lightLayers = {};
+    for (const light of LIGHTS) {
+      const edges = ROOM_LAYOUT.light.edge[LIGHT_FILES[light]];
+      if (!edges) {
+        throw new Error(`layout.json has no edges for the ${LIGHT_FILES[light]} light`);
+      }
+      const layer = this.addLayer(Key.light(light), ROOM_LAYOUT.light, edges, {
         depth: Depth.light,
         fillDepth: Depth.lightFill,
         opaque: false,
-      }),
-    ];
+      });
+      this.setLayerAlpha(layer, light === START_LIGHT ? 1 : 0);
+      this.lightLayers[light] = layer;
+      this.layers.push(layer);
+    }
 
     // Read the parts' alpha while the part images still exist: packing them
     // into the cats' atlases below removes them.
@@ -421,7 +521,7 @@ export class RoomScene extends Phaser.Scene {
     );
 
     // A handful of atlases instead of dozens of small textures.
-    buildAtlas(this.textures, Key.propAtlas, sunnyPropFiles().map(Key.prop), this.maxTextureSide);
+    buildAtlas(this.textures, Key.propAtlas, roomPropFiles().map(Key.prop), this.maxTextureSide);
     for (const name of CHARACTERS) {
       buildAtlas(
         this.textures,
@@ -433,11 +533,15 @@ export class RoomScene extends Phaser.Scene {
 
     const fronts: FrontProp[] = [];
     const images = new Map<string, Phaser.GameObjects.Image>();
-    for (const prop of sunnyProps(ROOM_LAYOUT)) {
+    for (const prop of roomProps(ROOM_LAYOUT)) {
       const image = this.add.image(prop.x, prop.y, Key.propAtlas, Key.prop(prop.name));
       image.setOrigin(0, 0).setScale(1 / this.textureScale);
       // z first; the draw order breaks ties as compose.py's stable sort does.
       image.setDepth(prop.z + prop.order / 1000);
+      // The room opens in the morning; the other state's drawings wait unseen.
+      image.setVisible(shownIn(prop.shows, START_LIGHT));
+      // Named for inspection in tests and the debugger.
+      image.setName(prop.name);
       if (prop.front) {
         fronts.push({ z: prop.z, bottom: prop.y + image.displayHeight });
       }
@@ -452,6 +556,7 @@ export class RoomScene extends Phaser.Scene {
     };
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.reducedMotion = reducedMotion;
     this.props = new RoomProps(
       this,
       {
@@ -502,9 +607,27 @@ export class RoomScene extends Phaser.Scene {
       this.textureScale,
       reducedMotion,
     );
+    // Scene 3's window: the curtains and the sash of both states, the sun patch.
+    this.windowView = new WindowView(
+      this,
+      {
+        curtainLeftClosed: image('curtain-left-closed'),
+        curtainLeftOpen: image('curtain-left-open'),
+        curtainRightClosed: image('curtain-right-closed'),
+        curtainRightOpen: image('curtain-right-open'),
+        sashClosed: image('window-sash-closed'),
+        sashAjar: image('window-sash-ajar'),
+        sunPatch: image('sun-patch'),
+      },
+      reducedMotion,
+    );
     this.scripted = new Set();
     this.carrier = undefined;
     this.awaitingClear = false;
+    this.hiding = undefined;
+    this.comfortFinger = undefined;
+    this.comfortCalm = undefined;
+    this.tapping = undefined;
     // Furniture in front of the cats hides what is behind it from taps.
     this.furnitureSource = {
       masks: propMasks,
@@ -531,6 +654,9 @@ export class RoomScene extends Phaser.Scene {
     this.events.on(Phaser.Scenes.Events.RENDER, this.onRender);
     // Pointer down, not up: the cat answers the moment the finger lands.
     this.input.on(Phaser.Input.Events.POINTER_DOWN, this.onTap);
+    // A button let go, over the game or outside it: the press it made is over.
+    this.input.on(Phaser.Input.Events.POINTER_UP, this.onRelease);
+    this.input.on(Phaser.Input.Events.POINTER_UP_OUTSIDE, this.onRelease);
 
     const layout = readLayout(this.registry);
     if (layout) {
@@ -541,6 +667,37 @@ export class RoomScene extends Phaser.Scene {
     // Scene 0, the wake-up, comes first; free play begins once both cats
     // are awake (WakeBeat hands it what the child does from then on).
     const freePlay = new FreePlayBeat();
+    const helenkaArt = { rig: HELENKA_RIG, poses: HELENKA_POSES };
+    const sun = new SunBeat(
+      {
+        stroke: () =>
+          strokeSpot(
+            this.cats.map((cat) => ({
+              name: cat.name,
+              at: cat.destination(),
+              facing: cat.facing(),
+              onFloor: cat.getPerch() === 'floor' && !cat.isJumping(),
+            })),
+            this.active,
+            helenkaRow(frontProps(ROOM_LAYOUT)),
+            helenkaStage(ROOM_LAYOUT),
+            windowSpot(ROOM_LAYOUT, helenkaArt).x,
+            STROKE_HANDS,
+            CAT_REACHES,
+          ),
+        // Who her hands lie on now, asked as her hand comes down.
+        strokes: () => this.strokedNow(),
+        window: windowSpot(ROOM_LAYOUT, helenkaArt),
+        home: helenkaSpot(ROOM_LAYOUT, helenkaArt),
+      },
+      // How long her delighted hum, the curtains and the window are heard
+      // (undefined without audio): the stages that end with them wait so.
+      () => ({
+        delighted: gameSound.heardLength({ type: 'helenka-hum', mood: 'delighted' }),
+        curtains: gameSound.heardLength({ type: 'curtains' }),
+        window: gameSound.heardLength({ type: 'window' }),
+      }),
+    );
     this.story = new Story([
       new WakeBeat(
         {
@@ -564,8 +721,12 @@ export class RoomScene extends Phaser.Scene {
       // Under reduced motion her search is played once per wait, then she
       // stands still, as the cats' decorative idles are left out then.
       new GlassesBeat({ repeat: !reducedMotion }),
+      sun,
+      new ComfortBeat(() => sun.companion()),
     ]);
     this.bumpWalks = new BumpWalks(this.story);
+    // The morning's ambience: the room (again) opens with the window closed.
+    gameSound.setAmbience('morning');
     this.apply(this.story.start(this.playClock.now()));
     // While the page is not shown, nothing in the room advances.
     freezeWhileHidden(this);
@@ -574,11 +735,15 @@ export class RoomScene extends Phaser.Scene {
       this.registry.events.off(LAYOUT_EVENT, this.onLayoutChange);
       this.events.off(Phaser.Scenes.Events.RENDER, this.onRender);
       this.input.off(Phaser.Input.Events.POINTER_DOWN, this.onTap);
+      this.input.off(Phaser.Input.Events.POINTER_UP, this.onRelease);
+      this.input.off(Phaser.Input.Events.POINTER_UP_OUTSIDE, this.onRelease);
       for (const cat of this.cats) {
         cat.destroy();
       }
       this.props?.destroy();
       this.dresser?.destroy();
+      this.windowView?.destroy();
+      this.lightTween?.stop();
       this.helenka?.destroy();
       // A purr or yawn still waiting belongs to this room, not the next one.
       gameSound.roomLeft();
@@ -595,7 +760,58 @@ export class RoomScene extends Phaser.Scene {
     // Exactly the layer's bounds, even when a lowered texture scale rounds the
     // texture size, so the edge fill meets the layer without a seam.
     image.setOrigin(0, 0).setDisplaySize(bounds.width, bounds.height).setDepth(options.depth);
-    return { key, bounds, edges, ...options, fill: [] };
+    return { key, bounds, edges, ...options, image, alpha: 1, fill: [] };
+  }
+
+  /** Shows a layer (its image and its edge fill) at `alpha`: a light cross-fading. */
+  private setLayerAlpha(layer: SceneLayer, alpha: number): void {
+    layer.alpha = alpha;
+    const shown = alpha > 0;
+    layer.image.setAlpha(alpha).setVisible(shown);
+    for (const object of layer.fill) {
+      object.setAlpha(alpha).setVisible(shown);
+    }
+  }
+
+  /**
+   * The room's light turns to `light` (scene 3: sunny), cross-fading the
+   * light pictures (at once under reduced motion); the sun patch comes with
+   * the sunny light, and the day's ambience with the open window.
+   */
+  private changeLight(light: RoomLight): void {
+    if (light === this.light) {
+      return;
+    }
+    const from = this.lightLayers[this.light];
+    const to = this.lightLayers[light];
+    this.light = light;
+    if (light === 'sunny') {
+      this.windowView?.sunIn();
+      gameSound.setAmbience('day');
+    }
+    this.lightTween?.stop();
+    if (!from || !to) {
+      return;
+    }
+    if (this.reducedMotion) {
+      this.setLayerAlpha(from, 0);
+      this.setLayerAlpha(to, 1);
+      return;
+    }
+    this.lightTween = this.tweens.addCounter({
+      from: 0,
+      to: 1,
+      duration: SunShow.light,
+      ease: 'Sine.easeInOut',
+      onUpdate: (tween) => {
+        const t = tween.getValue() ?? 1;
+        this.setLayerAlpha(from, 1 - t);
+        this.setLayerAlpha(to, t);
+      },
+      onComplete: () => {
+        this.lightTween = undefined;
+      },
+    });
   }
 
   /** Shutdown handler; an arrow function so `this` stays bound. */
@@ -641,6 +857,7 @@ export class RoomScene extends Phaser.Scene {
         band.alpha,
       );
       rect.setOrigin(0, 0).setDepth(layer.fillDepth);
+      rect.setAlpha(layer.alpha).setVisible(layer.alpha > 0);
       layer.fill.push(rect);
     }
     const texture = this.textures.get(layer.key);
@@ -664,7 +881,9 @@ export class RoomScene extends Phaser.Scene {
       column
         .setOrigin(0, 0)
         .setScale(stretch.width, layer.bounds.height / source.height)
-        .setDepth(layer.fillDepth);
+        .setDepth(layer.fillDepth)
+        .setAlpha(layer.alpha)
+        .setVisible(layer.alpha > 0);
       layer.fill.push(column);
     }
   }
@@ -734,6 +953,13 @@ export class RoomScene extends Phaser.Scene {
     const helenka = this.helenka;
     for (const effect of effects) {
       switch (effect.kind) {
+        case 'sound-end':
+          if (effect.sound === 'stroke') {
+            gameSound.strokeEnded();
+          } else {
+            gameSound.humEnded();
+          }
+          break;
         case 'sound':
           switch (effect.sound) {
             case 'door':
@@ -754,7 +980,72 @@ export class RoomScene extends Phaser.Scene {
             case 'glasses-on':
               gameSound.glassesOn();
               break;
+            case 'stroke':
+              // Asked for only once her hand lies on a cat (SunBeat).
+              gameSound.catsStroked();
+              break;
+            case 'stroke-hum':
+              gameSound.strokeHum();
+              break;
+            case 'curtains':
+              gameSound.curtainsOpened();
+              break;
+            case 'window':
+              gameSound.windowOpened();
+              break;
+            case 'gust':
+              gameSound.gustBlew();
+              break;
           }
+          break;
+        case 'cats-upright':
+          for (const cat of this.cats) {
+            cat.keepUpright(effect.on);
+          }
+          break;
+        case 'cats-stroked': {
+          // A cat her hand lies on now shows its happy face (whatever it
+          // does); any other one, at rest, looks at her hand.
+          const hand = this.strokingHandX();
+          for (const cat of this.cats) {
+            if (effect.cats.includes(cat.name)) {
+              cat.cheer();
+            } else if (hand !== undefined) {
+              cat.lookAt(hand, this.scripted.has(cat.name));
+            }
+          }
+          break;
+        }
+        case 'curtains-open':
+          this.windowView?.openCurtains();
+          break;
+        case 'window-open':
+          this.windowView?.openWindow();
+          break;
+        case 'light':
+          this.changeLight(effect.light);
+          break;
+        case 'gust':
+          // The curtains sway as long as the gust is heard.
+          this.windowView?.gust(
+            clipWait(SunShow.gust, gameSound.heardLength({ type: 'gust' }), SunWaitMax.gust),
+          );
+          this.startHide();
+          break;
+        case 'comfort':
+          // The finger whose tap started it, if a tap did (it may be held).
+          this.comfortFinger = this.tapping && {
+            pointer: this.tapping,
+            press: new HeldPress({
+              id: this.tapping.id,
+              downTime: this.tapping.downTime,
+              button: this.tapping.button,
+            }),
+          };
+          this.startComfort();
+          break;
+        case 'cat-voice':
+          gameSound.catTapped(effect.cat);
           break;
         case 'push-basket':
           this.requestStep(STEP_TURN['push-basket'], () => {
@@ -775,7 +1066,7 @@ export class RoomScene extends Phaser.Scene {
           // The fetch's show is over: its turn may end now (STEP_TURN).
           this.turnPartOver('glasses-on');
           break;
-        case 'glasses-hint':
+        case 'hint':
           // Counted only once it was shown; else asked for again later. The
           // last ask is answered at once either way, so the attempt is given
           // up before anything it set going can start.
@@ -879,6 +1170,15 @@ export class RoomScene extends Phaser.Scene {
     ];
   }
 
+  /** A button of a pointer went up: the comforting press ends if it was its own (HeldPress). */
+  private readonly onRelease = (pointer: Phaser.Input.Pointer): void => {
+    // Phaser has just set `button` to the button this release is of; a
+    // cancelled touch comes here too. Ended now: the purr settles at once.
+    if (this.comfortFinger?.press.released({ id: pointer.id, button: pointer.button })) {
+      this.comfortCalm?.();
+    }
+  };
+
   private readonly onTap = (pointer: Phaser.Input.Pointer): void => {
     // Only a tap or its primary-click equivalent plays; touch reports button 0.
     if (pointer.button !== 0) {
@@ -925,10 +1225,15 @@ export class RoomScene extends Phaser.Scene {
     if (thing && !predictsBump) {
       this.notice(thing, true, tap.at);
     }
-    // Near the dresser the story may take the tap (scene 2).
-    const told = storyTap(result, point, DRESSER_ZONE);
+    // Near the dresser (scene 2) or the box (scene 4) the story may take the tap.
+    const told = boxTap(storyTap(result, point, DRESSER_ZONE), point, BOX_ZONE);
     if (this.story.handlesTap(told)) {
-      this.apply(this.story.tap(told, tap.at, point));
+      this.tapping = pointer;
+      try {
+        this.apply(this.story.tap(told, tap.at, point));
+      } finally {
+        this.tapping = undefined;
+      }
       return;
     }
     if (active !== this.active) {
@@ -938,11 +1243,18 @@ export class RoomScene extends Phaser.Scene {
     }
     const busy = actionCat(action);
     const moves = movesCat(action);
-    if (busy && ((this.storyTurn && moves) || this.scripted.has(busy) || this.claimed.has(busy))) {
+    if (
+      busy &&
+      ((this.storyTurn && moves) ||
+        this.scripted.has(busy) ||
+        this.claimed.has(busy) ||
+        this.waiting.isTaken(busy))
+    ) {
       // During the story's turn a movement tap for either cat is answered at
       // once (voice, happy look) and becomes its movement intent, carried out
       // when the turn is over; a cat at work (or claimed for a step) answers
-      // a tap on itself the same way and leaves its intent alone.
+      // a tap on itself the same way and leaves its intent alone. A cat the
+      // story has taken over keeps none (TapQueue rule 5).
       this.actor(busy).cheer();
       gameSound.catTapped(busy);
       if (moves) {
@@ -1121,7 +1433,8 @@ export class RoomScene extends Phaser.Scene {
     if (!other) {
       return false;
     }
-    const obstacles = other.getPerch() === 'sill' ? [] : [other.getPosition()];
+    // Off the floor (on the windowsill, in the box) the other cat is out of the way.
+    const obstacles = other.getPerch() !== 'floor' ? [] : [other.getPosition()];
     const route = walkRoute(walker.getPosition(), target, obstacles, AREAS[walker.name]);
     if (route.points.length === 0) {
       // Nowhere to go without coming too close: no walk at all (not even a
@@ -1427,21 +1740,251 @@ export class RoomScene extends Phaser.Scene {
     );
   }
 
+  // -------------------------------------------------------------------------
+  // Scenes 3 and 4: sun and gust, comforting. What happens comes from
+  // src/game/sun.ts.
+
+  /** Where Mrs Helenka's stroking (near) hand is along the floor, while she is in the room. */
+  private strokingHandX(): number | undefined {
+    const helenka = this.helenka;
+    if (!helenka?.isShown()) {
+      return undefined;
+    }
+    return helenka.getPosition().x + helenka.facing() * STROKE_HANDS.near.x;
+  }
+
   /**
-   * A hint while the child has not found the glasses (scene 2). Returns
-   * whether it was shown now: the companion gives its look only at rest (on
-   * the floor or the windowsill). The narrator's line waits only for
-   * short-lived states; when it cannot be heard now (audio still locked, no
-   * exported audio) it is skipped, so the hints never stall.
+   * The cats her stroking hand reaches now, where she stands (scene 3): the
+   * cats may have moved while she walked over, or be up on the windowsill
+   * or in the air (strokedCats).
    */
-  private hint(hint: GlassesHint, attempt: number, final: boolean): boolean {
+  private strokedNow(): CatName[] {
+    const helenka = this.helenka;
+    if (!helenka?.isShown()) {
+      return [];
+    }
+    return strokedCats(
+      this.cats.map((cat) => ({
+        name: cat.name,
+        at: cat.getPosition(),
+        facing: cat.facing(),
+        onFloor: cat.getPerch() === 'floor' && !cat.isJumping(),
+        drawn: { rig: cat.rig, pose: cat.shownPose() },
+      })),
+      helenka.getPosition(),
+      helenka.facing(),
+      STROKE_HANDS,
+      this.active,
+    );
+  }
+
+  /**
+   * The gust startles the companion: the cat the child does not play at
+   * this moment, fixed from now on (the story hears its name at once). From
+   * this moment the story has it (TapQueue rule 5): whatever it was on its
+   * way to do for the child (a walk, a kept tap, the floor tap a jump down
+   * was for, landing later) is dropped and refused until the comforting is
+   * over. It gets a step of its own: it starts (`scared`, `cat-startled`;
+   * a cat in the air lands first, so the start is always seen), runs to the
+   * front of the box and hops in, where it stays in `scared`, ears and eyes
+   * showing over the box's front edge, until the comforting (scene 4). One
+   * on the windowsill starts up there and jumps down on its way.
+   */
+  private startHide(): void {
+    const cat = this.cats.find((candidate) => candidate.name !== this.active);
+    if (!cat) {
+      return;
+    }
+    this.hiding = cat.name;
+    // The story has this cat now, before any turn begins or jump lands.
+    this.waiting.takeOver(cat.name);
+    this.apply(
+      this.story.report({ kind: 'companion-hiding', cat: cat.name }, this.playClock.now()),
+    );
+    this.requestStep([cat.name], () => {
+      this.walkTaps.delete(cat.name);
+      this.climbing.delete(cat.name);
+      this.scripted.add(cat.name);
+      const run = (): void => {
+        this.sendOnStep(
+          cat,
+          () => boxLaunch(ROOM_LAYOUT, AREAS[cat.name]),
+          'free',
+          () => {
+            cat.jumpTo(boxSeat(ROOM_LAYOUT, cat.name), 'box', () => {
+              gameSound.boxEntered(cat.name);
+              // In the box, facing the room, ears flat and eyes wide.
+              cat.face(1);
+              cat.stay('scared');
+              this.claimed.clear();
+              // Its step is over, but it stays the story's (scripted) until
+              // the comforting is over.
+              this.turnPartOver(cat.name);
+              this.apply(this.story.report({ kind: 'companion-hidden' }, this.playClock.now()));
+              return true;
+            });
+          },
+        );
+      };
+      // A jump is never cut short: the start comes once it has landed.
+      const startle = (): void => {
+        if (cat.isJumping()) {
+          this.time.delayedCall(STEP_RETRY, startle);
+          return;
+        }
+        gameSound.catStartled(cat.name);
+        cat.hold('scared', SunShow.startle, run);
+      };
+      startle();
+    });
+  }
+
+  /**
+   * Scene 4: the child's cat walks to the box (whichever cat the child
+   * plays, from wherever it is) and lies down beside it, facing it
+   * (`sleep` stands in for lying down), and purrs deep (`cat-purr-deep`,
+   * louder while the finger that tapped the box stays down, and the purr
+   * goes on up to ComfortTiming.holdLonger longer while it does; released
+   * or cancelled, it settles to the softer level at once). Then the
+   * companion hops out of the box in front of it, the child's cat gets up
+   * and both bump heads, then both are happy; free play goes on (sunny).
+   */
+  private startComfort(): void {
+    const name = this.hiding;
+    if (!name) {
+      this.apply(this.story.report({ kind: 'comforted' }, this.playClock.now()));
+      return;
+    }
+    const hider = this.actor(name);
+    const child = this.other(hider);
+    if (!child) {
+      return;
+    }
+    const landing = boxLaunch(ROOM_LAYOUT, AREAS[hider.name]).at;
+    // The head bump: the companion on the left facing right, the child's
+    // cat on the right facing left.
+    const gap = headContact(bumping(hider), bumping(child), 0) ?? MIN_CAT_GAP;
+    const stance = comfortStance(landing, gap, AREAS[child.name]);
+    // The story has the child's cat now too (TapQueue rule 5): a tap it was
+    // kept to do, or the floor tap a jump down was for, never sends it away
+    // from the box once the head bump is over.
+    this.waiting.takeOver(child.name);
+    // Only the press that tapped the box extends the purr, while it lasts.
+    const finger = this.comfortFinger;
+    const held = (): boolean =>
+      finger !== undefined &&
+      finger.press.held({
+        id: finger.pointer.id,
+        downTime: finger.pointer.downTime,
+        isDown: finger.pointer.isDown,
+        canceled: finger.pointer.wasCanceled,
+        buttons: finger.pointer.buttons,
+      });
+    this.requestStep([child.name, hider.name], () => {
+      this.sendOnStep(child, stance, 'contact', () => {
+        const deep = held();
+        gameSound.comfortPurr(deep);
+        // The louder purr lasts only while that press does: its release or
+        // cancellation settles it to its softer level at once (onRelease);
+        // the check every STEP_RETRY ms catches a press that ends unseen.
+        const calm = (): void => {
+          if (this.comfortCalm !== calm) {
+            return;
+          }
+          this.comfortCalm = undefined;
+          gameSound.comfortPurrCalm();
+        };
+        const settle = (): void => {
+          if (this.comfortCalm !== calm) {
+            return;
+          }
+          if (held()) {
+            this.time.delayedCall(STEP_RETRY, settle);
+            return;
+          }
+          calm();
+        };
+        if (deep) {
+          this.comfortCalm = calm;
+          settle();
+        }
+        const lyingSince = this.playClock.now();
+        const purrOn = (): void => {
+          // The finger still down: the purr goes on a little longer.
+          if (
+            held() &&
+            this.playClock.now() - lyingSince < ComfortTiming.lie + ComfortTiming.holdLonger
+          ) {
+            this.time.delayedCall(STEP_RETRY, purrOn);
+            return;
+          }
+          // The companion's jump ends the purr: nothing left to settle.
+          if (this.comfortCalm === calm) {
+            this.comfortCalm = undefined;
+          }
+          this.comeOut(child, hider, landing);
+        };
+        child.hold('sleep', ComfortTiming.lie, purrOn);
+      });
+    });
+  }
+
+  /** The companion hops out of the box; both cats bump heads, then are happy (scene 4). */
+  private comeOut(child: CatActor, hider: CatActor, landing: Point): void {
+    hider.jumpTo(landing, 'floor', () => {
+      // Landed: the jump's cue ends here, before the head bump.
+      gameSound.jumpEnded(hider.name);
+      hider.hold('stand', ComfortTiming.getUp, () => {});
+      child.hold('stand', ComfortTiming.getUp, () => {
+        let moving = 2;
+        const settled = (): void => {
+          moving -= 1;
+          if (moving === 0) {
+            this.comfortHappy(child, hider);
+          }
+        };
+        const towards = child.getPosition().x >= hider.getPosition().x ? 1 : -1;
+        hider.headbump(towards, settled);
+        child.headbump(towards === 1 ? -1 : 1, settled);
+        gameSound.catsHeadbump(hider.name, child.name);
+      });
+      return true;
+    });
+  }
+
+  /** Both cats are happy after the head bump; then the room is free play's again (scene 4). */
+  private comfortHappy(child: CatActor, hider: CatActor): void {
+    child.react();
+    hider.react();
+    this.time.delayedCall(ComfortTiming.happy, () => {
+      this.hiding = undefined;
+      this.comfortFinger = undefined;
+      // The story lets both cats go: they are the child's to play with again.
+      this.waiting.giveBack(hider.name);
+      this.waiting.giveBack(child.name);
+      this.apply(this.story.report({ kind: 'comforted' }, this.playClock.now()));
+      this.endStep(child);
+      this.endStep(hider);
+    });
+  }
+
+  /**
+   * A hint while the child has not found the glasses (scene 2) or not
+   * tapped the box (scene 4). Returns whether it was shown now: a cat gives
+   * its look only at rest (on the floor or the windowsill). The narrator's
+   * line waits only for short-lived states; when it cannot be heard now
+   * (audio still locked, no exported audio) it is skipped, so the hints
+   * never stall.
+   */
+  private hint(hint: StoryHint, attempt: number, final: boolean): boolean {
+    const line = this.hintLine(hint);
     // Every kind under one rule (answerHint): the last ask only confirms.
     return answerHint(final, {
       begun: () =>
-        hint === 'narrator'
+        line !== undefined
           ? // The narrator's line has begun only once its voice has started
             // (availability.ts); the confirm-only ask asks for nothing new.
-            gameSound.narratorHints('glasses', attempt, true) === 'played'
+            gameSound.narratorHints(line, attempt, true) === 'played'
           : this.hintBegun?.hint === hint && this.hintBegun.attempt === attempt,
       start: () => {
         const shown = this.startHint(hint, attempt);
@@ -1453,8 +1996,31 @@ export class RoomScene extends Phaser.Scene {
     });
   }
 
+  /**
+   * The narrator's line of a hint, if it is one: the glasses' (scene 2), or
+   * the one about the cat scared in the box (scene 4, named by its suffix).
+   */
+  private hintLine(hint: StoryHint): 'glasses' | 'scared-naval' | 'scared-misia' | undefined {
+    switch (hint) {
+      case 'narrator':
+        return 'glasses';
+      case 'scared-line':
+        return this.hiding === 'misia' ? 'scared-misia' : 'scared-naval';
+      case 'wiggle':
+      case 'look':
+      case 'tremble':
+      case 'box-look':
+        return undefined;
+    }
+    return undefined;
+  }
+
   /** Starts a hint now if it can be shown; returns whether it was. */
-  private startHint(hint: GlassesHint, attempt: number): boolean {
+  private startHint(hint: StoryHint, attempt: number): boolean {
+    const line = this.hintLine(hint);
+    if (line !== undefined) {
+      return gameSound.narratorHints(line, attempt) !== 'later';
+    }
     switch (hint) {
       case 'wiggle': {
         const shown = this.dresser?.wiggle() ?? false;
@@ -1468,8 +2034,29 @@ export class RoomScene extends Phaser.Scene {
         const companion = this.cats.find((cat) => cat.name !== this.active);
         return companion?.lookAt(DRESSER_MIDDLE, this.scripted.has(companion.name)) ?? false;
       }
+      case 'tremble': {
+        // The box shivers as long as its rattle is heard.
+        const shown =
+          this.props?.tremble(
+            clipWait(
+              TREMBLE_TIME,
+              gameSound.heardLength({ type: 'box-tremble' }),
+              SunWaitMax.tremble,
+            ),
+          ) ?? false;
+        if (shown) {
+          gameSound.boxTrembled();
+        }
+        return shown;
+      }
+      case 'box-look': {
+        // The child's cat looks at the box its friend hides in.
+        const cat = this.actor(this.active);
+        return cat.lookAt(BOX_MIDDLE, this.scripted.has(cat.name));
+      }
       case 'narrator':
-        return gameSound.narratorHints('glasses', attempt) !== 'later';
+      case 'scared-line':
+        return false;
     }
     return false;
   }

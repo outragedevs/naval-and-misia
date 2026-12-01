@@ -2,6 +2,8 @@ import Phaser from 'phaser';
 import type { CatName, RoomLayout } from '../game/art';
 import {
   catBodyDepth,
+  catDepth,
+  jumpPoint,
   rigAnchor,
   shadowOffset,
   walkDuration,
@@ -19,6 +21,7 @@ import {
 } from '../game/rig';
 import { PendingCompletions } from '../game/completions';
 import { drawnUpright } from '../game/shape';
+import { behindRim, BOX_JUMP_LIFT, boxRim } from '../game/sun';
 import { companionLook, companionLooks } from '../game/glasses';
 import type { Motion } from '../game/step-walk';
 import { RigView } from './RigView';
@@ -34,8 +37,11 @@ type Activity = 'idle' | 'fidgeting' | 'walking' | 'jumping' | 'reacting' | 'hol
 /** Pose a cat rests in between actions. */
 type RestPose = 'stand' | 'sit';
 
-/** Where a cat is: on the floor or up on the windowsill. */
-export type Perch = 'floor' | 'sill';
+/**
+ * Where a cat is: on the floor, up on the windowsill, or hiding in the
+ * cardboard box (scene 3 and 4).
+ */
+export type Perch = 'floor' | 'sill' | 'box';
 
 /** Timing of the cat's motions in milliseconds. */
 const Timing = {
@@ -71,7 +77,7 @@ const Timing = {
 const BREATH = { x: 0.012, y: 0.028 } as const;
 
 /** How far a jump rises above the straight line between its ends, in art units. */
-const JUMP_LIFT = { up: 70, down: 36 } as const;
+const JUMP_LIFT = { up: 70, down: 36, box: BOX_JUMP_LIFT } as const;
 
 /**
  * One cat's behaviour: shows poses through a {@link RigView} and animates
@@ -85,6 +91,8 @@ export class CatActor {
   private rest: RestPose = 'stand';
   private activity: Activity = 'idle';
   private perch: Perch = 'floor';
+  /** Drawn behind the box's front edge: in the box, or jumping in or out below its rim. */
+  private behindRim = false;
   /**
    * Head bumps waiting to be over: told when the cat has come to rest, also
    * one cut short by a tap (src/game/completions.ts).
@@ -122,6 +130,8 @@ export class CatActor {
   private cheerTimer: Phaser.Time.TimerEvent | undefined;
   /** Carries something in its mouth (scene 2): stands in `carry`, walks in the carry gait. */
   private carrying = false;
+  /** Rests standing for now, wherever it comes to rest on the floor (scene 3). */
+  private upright = false;
 
   constructor(
     private readonly scene: Phaser.Scene,
@@ -214,8 +224,16 @@ export class CatActor {
     return this.activity === 'idle' || this.activity === 'fidgeting';
   }
 
+  /**
+   * The depth the cat is drawn and hit at (see catBodyDepth). In the box
+   * (and on its way in or out, until its paws clear the rim, behindRim) its
+   * own ground line counts, above the floor's first row: so it is drawn in
+   * front of the box and behind the box's front edge, which hides its paws.
+   */
   depth(): number {
-    return catBodyDepth(this.layout, this.position.y, this.fronts);
+    return this.behindRim
+      ? catDepth(this.layout, this.position.y, this.fronts)
+      : catBodyDepth(this.layout, this.position.y, this.fronts);
   }
 
   private pose(name: string): PoseState {
@@ -251,7 +269,8 @@ export class CatActor {
     this.actionTimer?.remove();
     this.actionTimer = undefined;
     this.view.setSquash(1, 1);
-    this.view.setShadowVisible(true);
+    // No shadow on the floor while it sits in the box.
+    this.view.setShadowVisible(this.perch !== 'box');
     if (sound) {
       gameSound.catStopped(this.name);
     }
@@ -383,7 +402,7 @@ export class CatActor {
         if (goesOn) {
           return;
         }
-        this.rest = Math.random() < 0.5 ? 'sit' : 'stand';
+        this.rest = !this.upright && Math.random() < 0.5 ? 'sit' : 'stand';
         gameSound.catArrived(this.name, this.rest);
         this.settle();
       },
@@ -392,7 +411,8 @@ export class CatActor {
 
   /**
    * Jumps in an arc to `target`: onto the windowsill (`to` sill), where it
-   * sits, or down to the floor (`to` floor). On landing `onLand` may start
+   * sits, into the cardboard box (`to` box, over its rim) or down to the floor
+   * (`to` floor). On landing `onLand` may start
    * the next action and return true; otherwise the cat settles. A jump is
    * never cut short by a tap: the scene keeps taps for a cat in the air until
    * it has landed (see planTap in src/game/play.ts).
@@ -400,6 +420,7 @@ export class CatActor {
   jumpTo(target: Point, to: Perch, onLand?: () => boolean): void {
     this.interrupt();
     this.activity = 'jumping';
+    const box = to === 'box' || this.perch === 'box';
     this.perch = to;
     this.target = target;
     gameSound.catJumped(this.name);
@@ -411,7 +432,8 @@ export class CatActor {
     this.animateTo(this.pose('walk-a'), Timing.jumpSquash);
     this.view.setShadowVisible(false);
     const up = to === 'sill';
-    const lift = up ? JUMP_LIFT.up : JUMP_LIFT.down;
+    const lift = box ? JUMP_LIFT.box : up ? JUMP_LIFT.up : JUMP_LIFT.down;
+    const rim = boxRim(this.layout);
     const travel = { t: 0 };
     this.moveTween = this.scene.tweens.add({
       targets: travel,
@@ -420,10 +442,10 @@ export class CatActor {
       ease: 'Linear',
       onUpdate: () => {
         const t = travel.t;
-        this.position = {
-          x: start.x + (target.x - start.x) * t,
-          y: start.y + (target.y - start.y) * t - lift * 4 * t * (1 - t),
-        };
+        this.position = jumpPoint(start, target, lift, t);
+        if (box) {
+          this.behindRim = behindRim(this.behindRim, to === 'box', this.position.y, rim);
+        }
         this.view.place(this.position, this.depth());
         if (!this.reducedMotion) {
           // Stretched in the middle of the flight, plain at both ends.
@@ -435,9 +457,10 @@ export class CatActor {
         this.moveTween = undefined;
         this.position = target;
         this.target = undefined;
+        this.behindRim = to === 'box';
         this.view.place(target, this.depth());
         this.view.setSquash(1, 1);
-        this.view.setShadowVisible(true);
+        this.view.setShadowVisible(to !== 'box');
         this.landingSquash();
         this.activity = 'reacting';
         // Not a leg of a walk: a walk started now is a fresh one, with its
@@ -504,6 +527,16 @@ export class CatActor {
     });
   }
 
+  /**
+   * A step of the story (scenes 3 and 4): the cat eases into `pose` (`scared`
+   * in the box) and stays in it until its next action.
+   */
+  stay(pose: string): void {
+    this.interrupt();
+    this.activity = 'holding';
+    this.animateTo(this.pose(pose), Timing.poseChange);
+  }
+
   /** What the cat is doing, as a step of the story sees it (stepStart). */
   motion(): Motion {
     switch (this.activity) {
@@ -534,6 +567,23 @@ export class CatActor {
     this.settle();
   }
 
+  /**
+   * Scene 3, while Mrs Helenka bends down and strokes: resting on the floor
+   * it stands (one sitting, or just sitting down, gets up now), so her hand
+   * finds its back where her stance was planned for. It stays free: a tap
+   * takes it from there as ever.
+   */
+  keepUpright(on: boolean): void {
+    this.upright = on;
+    const resting = this.isIdle() || this.activity === 'reacting';
+    if (on && this.perch === 'floor' && this.rest === 'sit' && resting) {
+      this.interrupt(false);
+      this.activity = 'reacting';
+      this.rest = 'stand';
+      this.settle();
+    }
+  }
+
   /** After a step of the story: the cat stands and comes to rest. */
   endStep(): void {
     // A step can end inside its last walk's arrival: what starts next (a
@@ -547,7 +597,8 @@ export class CatActor {
   }
 
   /**
-   * A hint (scene 2): the cat gives its look towards `x` (companionLook):
+   * A hint (scene 2, and the child's cat in scene 4): the cat gives its look
+   * towards `x` (companionLook):
    * it turns if it faces away and holds its look for a moment, then goes
    * back: the `look` pose on the floor, wide eyes and pricked ears over its
    * sitting pose on the windowsill. Under reduced motion the change switches
@@ -558,7 +609,8 @@ export class CatActor {
     if (!companionLooks({ resting: this.activity === 'idle', scripted })) {
       return false;
     }
-    const plan = companionLook(this.facing(), this.position.x, x, this.perch, this.reducedMotion);
+    const perch = this.perch === 'sill' ? 'sill' : 'floor';
+    const plan = companionLook(this.facing(), this.position.x, x, perch, this.reducedMotion);
     if (plan.turn !== undefined) {
       this.face(plan.turn);
     }

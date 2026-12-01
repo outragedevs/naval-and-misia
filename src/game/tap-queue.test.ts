@@ -436,6 +436,11 @@ describe('the tap queue under random play', () => {
   });
 });
 
+/** A tap of Misia with the given order. */
+function misiaTap(seq: number): ModelTap {
+  return { seq, cat: 'misia' };
+}
+
 /** A tap of Naval with the given order. */
 function navalTap(seq: number): ModelTap {
   return { seq, cat: 'naval' };
@@ -464,5 +469,31 @@ describe('the tap queue rules', () => {
     queue.intend('naval', navalTap(1));
     expect(queue.turn('naval', true, navalTap(2))).toBeUndefined();
     expect(queue.turn('naval', false)).toEqual(navalTap(2));
+  });
+
+  it('lets a cat the story took over drop and refuse every pending movement, whatever path it comes by', () => {
+    const queue = new TapQueue<ModelTap>();
+    // A kept tap from before the gust is dropped.
+    queue.intend('misia', misiaTap(1));
+    queue.intend('naval', navalTap(2));
+    queue.takeOver('misia');
+    expect(queue.isTaken('misia')).toBe(true);
+    expect(queue.has('misia')).toBe(false);
+    // A walk the story's turn stops, a kept tap, the floor tap a jump down
+    // was for (landing after the take-over): all refused, in a turn or not.
+    queue.intend('misia', misiaTap(3));
+    expect(queue.turn('misia', true, misiaTap(4))).toBeUndefined();
+    expect(queue.turn('misia', false, misiaTap(5))).toBeUndefined();
+    expect(queue.has('misia')).toBe(false);
+    // The other cat keeps its own as usual.
+    expect(queue.turn('naval', false)).toEqual(navalTap(2));
+    // Given back (the comforting is over): it keeps taps again.
+    queue.giveBack('misia');
+    queue.intend('misia', misiaTap(6));
+    expect(queue.turn('misia', false)).toEqual(misiaTap(6));
+    // A new room starts with no cat taken over.
+    queue.takeOver('naval');
+    queue.clear();
+    expect(queue.isTaken('naval')).toBe(false);
   });
 });

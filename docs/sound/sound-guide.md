@@ -382,7 +382,29 @@ for its turn without footsteps and answers the tap with its voice, as a
 tapped cat does; its footsteps start when its walk does. Footsteps keep their next file
 scheduled ahead on the audio clock, right where the current one ends, so a
 busy moment never opens a gap in a walk; footsteps and the ambience loop start however late
-their file arrives, as long as what they belong to goes on. A cue with several
+their file arrives, as long as what they belong to goes on. When the ambience changes
+(scene 3 opens the window), the morning loop plays on until the day loop's
+file is ready to start, then fades out as the day fades in; if the day file
+never arrives or cannot be decoded, the morning stays; a morning still
+loading when the window opens may still start until the day does, and never
+after; a second change while one waits replaces the one waiting, and a
+change back to the loop that already plays or loads (a room restart asking
+for the morning while the day still loads, or after it failed) only drops
+the one waiting, so the morning goes on without a second copy
+(`ChannelRequests` in `src/sound/handover.ts`). Scenes 3 and 4 keep each
+sound with its action: a stage that ends with a sound lasts as long as its
+decoded clip is heard, within bounds, and keeps its fixed time without audio
+(`heardLength`, `clipWait`); a clip with a quiet lead-in starts at its sound
+(`offset`: the window's latch click, the startled mew); her strokes start
+only once her bending hand has come down on a cat still there, and they and
+her tender hum fade as her hand and she leave the cats (`stroke-end`,
+`hum-end`); those stops carry the tag of the sounds they end (`stroking`),
+so a tap answer that took her voice channel in between, or is queued for it
+before audio runs, stays untouched; a jump into or out of the box ends its cue at the landing
+(`box-in`, `jump-end`). The comforting purr is louder while the finger that
+tapped the box stays down and settles to its softer level as that press
+is released or cancelled, keeping its timing (a `level` action, `levelPlan` in
+`src/sound/late.ts`). A cue with several
 variants never plays the same one twice in a row; a variant whose file fails
 to load does not count as played, and a variant scheduled ahead (the next
 footsteps file) counts only once its start has passed, so another cat's

@@ -97,7 +97,7 @@ export interface PendingLine {
  * really started on the channel; while its file is on its way the answer is
  * `later`. `asked`: a line asked for earlier; `starts`, `busy`: the
  * channel now; `availability`: lineAvailability now; `attempt`: the story's
- * hint attempt (the `glasses-hint` effect's); `confirmOnly`: the attempt's
+ * hint attempt (the `hint` effect's); `confirmOnly`: the attempt's
  * last ask before it is given up, which only confirms a line that has
  * started and asks for nothing new. Returns the answer,
  * whether to ask the engine to play now, and the pending line after this.

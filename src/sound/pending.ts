@@ -5,7 +5,8 @@
  * still worth playing once both are ready.
  *
  * - A stop cancels every queued play on its channel: a walk that ended while
- *   waiting gets no footsteps. Stops themselves are not kept, since nothing
+ *   waiting gets no footsteps; one with a tag only a play with that tag, as
+ *   for a sound already playing (a tap answer queued since stays). Stops themselves are not kept, since nothing
  *   can be playing yet.
  * - A play that replaces its channel (`restart`) replaces any queued play on
  *   that channel; one that does not is dropped if its channel already has one.
@@ -60,7 +61,15 @@ export function enqueuePending(
   for (const action of actions) {
     const sameChannel = (entry: PendingPlay): boolean => entry.action.channel === action.channel;
     if (action.op === 'stop') {
-      next = next.filter((entry) => !sameChannel(entry));
+      next = next.filter(
+        (entry) =>
+          !sameChannel(entry) || (action.tag !== undefined && entry.action.tag !== action.tag),
+      );
+    } else if (action.op === 'level') {
+      // A queued sound of the channel will start at the new level.
+      next = next.map((entry) =>
+        sameChannel(entry) ? { ...entry, action: { ...entry.action, level: action.level } } : entry,
+      );
     } else if (action.restart) {
       next = next.filter((entry) => !sameChannel(entry));
       next.push({ at: now, action });

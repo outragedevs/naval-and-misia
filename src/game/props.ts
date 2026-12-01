@@ -17,7 +17,7 @@ import {
   type FrontProp,
   type Point,
 } from './play';
-import { artSafeArea, asidePosition, propPosition, sunnyProps } from './room';
+import { artSafeArea, asidePosition, propPosition, roomProps } from './room';
 import type { DrawnPart } from './shape';
 
 /** The props that answer a tap in scene 1. */
@@ -172,16 +172,16 @@ export const PROP_TOUCH_MARGIN = 44;
 /** Margin around the cardboard box, which is large already. */
 export const BOX_TOUCH_MARGIN = 24;
 
-/** The front props of the sunny room as `catDepth` needs them. */
+/** The front props of the room as `catDepth` needs them (the same in both light states). */
 export function frontProps(layout: RoomLayout): FrontProp[] {
-  return sunnyProps(layout)
+  return roomProps(layout)
     .filter((prop) => prop.front)
     .map((prop) => ({ z: prop.z, bottom: prop.y + sizeOf(prop.name).height }));
 }
 
-/** The front props of the sunny room with the boxes they cover. */
+/** The front props of the room with the boxes they cover. */
 function frontRects(layout: RoomLayout): { rect: Rect; prop: FrontProp }[] {
-  return sunnyProps(layout)
+  return roomProps(layout)
     .filter((prop) => prop.front)
     .map((prop) => {
       const rect: Rect = { x: prop.x, y: prop.y, ...sizeOf(prop.name) };

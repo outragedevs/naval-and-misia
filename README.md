@@ -25,8 +25,8 @@ The full list is in [`docs/design-principles.md`](docs/design-principles.md).
 
 ## What the room does today
 
-Scenes 0 to 2 of the scenario, the wake-up, free cat play and the glasses,
-are playable:
+Scenes 0 to 4 of the scenario, the wake-up, free cat play, the glasses, sun
+and gust, and comforting, are playable:
 
 - The room opens with both cats asleep on the rug. A tap on a cat wakes it
   with a yawn and makes it the child's cat; the narrator names it, and the
@@ -60,6 +60,15 @@ are playable:
   Each cat does its own part, whichever cat the child plays. If the child
   does not notice the glasses, the temple arm wiggles, the other cat looks at
   the dresser, then the narrator says a short line.
+- The room has been in the dim morning light with the curtains closed. Now
+  Mrs Helenka strokes the cats, opens the curtains and the window, and the
+  sun comes in. A gust tugs the curtain, and the other cat is startled and
+  hides in the cardboard box.
+- One tap on the box sends the child's cat to lie down beside it and purr
+  (holding the finger makes the purr deeper); the friend comes out with a
+  head bump, and free play goes on in the sunny room. Without a tap, the box
+  trembles, the child's cat looks at it, the narrator says the friend seems
+  scared, and later the child's cat goes to comfort it by itself.
 
 Where the finger lands on painted art, whatever is drawn in front answers, a
 cat or a prop; transparent parts of a drawing never count. Only off all art do
@@ -151,6 +160,8 @@ src/
     props.ts         pure rules of the props that answer taps
     helenka.ts       pure rules for Mrs Helenka: her row, entrance and spot
     story.ts         the story as ordered beats (free play, Helenka enters, ...)
+    sun.ts           scenes 3 and 4 as beats: sun and gust, comforting
+    hints.ts         the escalating hints scenes 2 and 4 share
   scenes/            Phaser scenes (Boot, Room), the actors (cats, Helenka),
                      RigView (any rigged character) and the props' animations
   content/           scenario data, kept separate from engine code

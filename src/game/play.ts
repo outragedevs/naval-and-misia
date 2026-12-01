@@ -765,6 +765,17 @@ export function catBodyDepth(
   return catDepth(layout, Math.max(groundY, FLOOR_TOP), fronts);
 }
 
+/**
+ * Where a jump from `start` to `target` is at `t` (0 to 1): on the straight
+ * line between them, raised by up to `lift` in the middle.
+ */
+export function jumpPoint(start: Point, target: Point, lift: number, t: number): Point {
+  return {
+    x: start.x + (target.x - start.x) * t,
+    y: start.y + (target.y - start.y) * t - lift * 4 * t * (1 - t),
+  };
+}
+
 /** Walking speed in art units per second. */
 export const WALK_SPEED = 240;
 

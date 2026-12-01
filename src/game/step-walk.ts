@@ -150,12 +150,12 @@ export interface CatStatus {
   readonly motion: Motion;
   readonly onStep: boolean;
   /**
-   * Where it is: on the floor, or on the windowsill (from the moment it
-   * jumps up). Perch decides only whether it is an obstacle on the floor
-   * for planning, never whether it moves: a cat jumping onto the sill is
-   * still moving.
+   * Where it is: on the floor, on the windowsill (from the moment it
+   * jumps up) or in the cardboard box (scenes 3 and 4). Perch decides only
+   * whether it is an obstacle on the floor for planning, never whether it
+   * moves: a cat jumping onto the sill is still moving.
    */
-  readonly perch: 'floor' | 'sill';
+  readonly perch: 'floor' | 'sill' | 'box';
 }
 
 /** Whether a cat stands still (it may still be busy with a pose or a reaction). */

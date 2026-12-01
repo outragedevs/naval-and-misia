@@ -7,8 +7,8 @@
  * Hints follow when the child does not notice the glasses. No Phaser imports;
  * the scene (RoomScene) only plays out what this asks for.
  */
-import { NARRATOR_FILE_WAIT } from '../sound/narrator-wait';
 import type { CatName, RoomLayout } from './art';
+import { HINT_TIMING, HintRounds, hintGiveUpOf, longestHintWait, type HintPlan } from './hints';
 import type { Rect } from './layout';
 import { clampToRect, FLOOR_TOP, type Point, type TapResult } from './play';
 import { asideRect, overlaps, propRect } from './props';
@@ -36,39 +36,15 @@ export const GlassesTiming = {
   /**
    * Hints after this long without a tap near the dresser: the temple arm
    * wiggles, then the other cat looks at it, then the narrator's line, each
-   * {@link GlassesTiming.nextHint} after the last was shown; after the line, a quiet
-   * {@link GlassesTiming.hintsAgain} before they start over.
-   */
-  firstHint: 9_000,
-  nextHint: 9_000,
-  hintsAgain: 24_000,
-  /**
-   * How many full sequences of hints (wiggle, look, narrator, quiet pause) a
-   * wait gets: when the last one's quiet pause ends with no tap near the
+   * `nextHint` after the last was shown; after the line, a quiet
+   * `hintsAgain` before they start over. Each wait gets `hintRounds` full
+   * sequences: when the last one's quiet pause ends with no tap near the
    * dresser, the step starts by itself, exactly as a tap would start it (a
-   * missed choice gently leads onward; the session ends on its own). Hints
-   * skipped or given up count, so the sequences end by time.
+   * missed choice gently leads onward). Hints skipped or given up count, so
+   * the sequences end by time. The model and its numbers are shared with
+   * scene 4 (HINT_TIMING in hints.ts).
    */
-  hintRounds: 2,
-  /**
-   * How often a hint that could not be shown yet (the companion busy, the
-   * narrator's voice not free) is asked for again; the next one waits.
-   */
-  hintRetry: 500,
-  /**
-   * The longest a hint may wait to be shown, from when it was first due; then
-   * it is skipped and the next one follows as if it had been given, so
-   * nothing (a companion kept busy, a sound that never comes) can stall the
-   * hints. Game time: it does not run while the page is hidden.
-   */
-  hintGiveUp: 6_000,
-  /**
-   * The same for the narrator's line: exactly as long as its file may take
-   * to arrive (NARRATOR_FILE_WAIT, after which the sound engine drops it),
-   * so a line whose file comes in time is heard and counted, and one that
-   * comes later is never heard at all.
-   */
-  narratorGiveUp: NARRATOR_FILE_WAIT,
+  ...HINT_TIMING,
   /** How long the companion holds its look. */
   lookHold: 1_400,
   /**
@@ -116,6 +92,13 @@ export const SEARCH: readonly SearchStep[] = [
 /** The hints in the order they come (design principle 11). */
 export const HINTS: readonly GlassesHint[] = ['wiggle', 'look', 'narrator'];
 
+/** Scene 2's hints as the shared hint model runs them (hints.ts). */
+export const GLASSES_HINTS: HintPlan<GlassesHint> = {
+  order: HINTS,
+  narrator: 'narrator',
+  timing: GlassesTiming,
+};
+
 /**
  * The longest a wait for a tap near the dresser lasts, in play time, before
  * its step starts by itself: every hint of every sequence given up as late
@@ -124,14 +107,12 @@ export const HINTS: readonly GlassesHint[] = ['wiggle', 'look', 'narrator'];
  * firstHint + hintRounds × (2 × nextHint + hintsAgain) instead.
  */
 export function longestWait(): number {
-  const t = GlassesTiming;
-  const hints = HINTS.reduce((sum, hint) => sum + hintGiveUp(hint) + t.hintRetry, 0);
-  return t.firstHint + t.hintRounds * (hints + (HINTS.length - 1) * t.nextHint + t.hintsAgain);
+  return longestHintWait(GLASSES_HINTS);
 }
 
 /** How long a hint may wait to be shown before it is given up (see GlassesTiming). */
 export function hintGiveUp(hint: GlassesHint): number {
-  return hint === 'narrator' ? GlassesTiming.narratorGiveUp : GlassesTiming.hintGiveUp;
+  return hintGiveUpOf(GLASSES_HINTS, hint);
 }
 
 // ---------------------------------------------------------------------------
@@ -197,7 +178,7 @@ export interface Stance {
 }
 
 /** The row the cats stand on for scene 2's steps: the floor's front row. */
-const STEP_ROW = FLOOR_TOP + 8;
+export const STEP_ROW = FLOOR_TOP + 8;
 
 /**
  * Where Naval stands to push the basket: left of it, facing it, his front
@@ -461,18 +442,8 @@ export class GlassesBeat extends QuietBeat {
   private stage: Stage = 'blocked';
   private searchStep = 0;
   private nextSearch = Infinity;
-  private hint = 0;
-  private nextHint = Infinity;
-  /** When the hint due now was first asked for; Infinity before that. */
-  private hintDueSince = Infinity;
-  /** The current hint attempt's number (see the `glasses-hint` effect). */
-  private attempt = 0;
-  /** Whether the current attempt has been asked for and is not over yet. */
-  private asking = false;
-  /** The current attempt's last ask (`final`) went out and was not answered yet. */
-  private finalAsked = false;
-  /** Full hint sequences over in this wait (see GlassesTiming.hintRounds). */
-  private rounds = 0;
+  /** The hints of the current wait (hints.ts). */
+  private readonly hints = new HintRounds(GLASSES_HINTS);
   private nextTake = Infinity;
   /** When she took the glasses (stage `taking`). */
   private takenAt = Infinity;
@@ -509,13 +480,7 @@ export class GlassesBeat extends QuietBeat {
   private waitFrom(now: number): void {
     this.searchStep = 0;
     this.nextSearch = now;
-    this.hint = 0;
-    this.rounds = 0;
-    this.nextHint = now + GlassesTiming.firstHint;
-    this.hintDueSince = Infinity;
-    this.attempt += 1;
-    this.asking = false;
-    this.finalAsked = false;
+    this.hints.begin(now);
   }
 
   private waiting(): boolean {
@@ -531,38 +496,13 @@ export class GlassesBeat extends QuietBeat {
     if (this.waiting() && now >= this.nextSearch) {
       effects.push(...this.search(now));
     }
-    if (this.waiting() && now >= this.nextHint && this.rounds >= GlassesTiming.hintRounds) {
-      // The last sequence's quiet pause is over: the step starts by itself,
-      // as a tap near the dresser would start it (nothing else is said).
-      return [...effects, ...this.startWaitedStep(now)];
-    }
-    if (this.waiting() && now >= this.nextHint) {
-      this.hintDueSince = Math.min(this.hintDueSince, now);
-      if (this.finalAsked) {
-        // The last ask was never answered (no scene to answer it): skipped
-        // all the same, so nothing can stall the hints.
-        effects.push(...this.cancelAsking());
-        this.hintGiven(now);
-      } else if (now - this.hintDueSince >= hintGiveUp(this.dueHint())) {
-        // Waited long enough: one last ask, confirm only. The scene answers
-        // at once, `hint-shown` (a line that started since the last ask
-        // counts) or `hint-given-up` (skipped, what it set going dropped),
-        // so nothing can start between this ask and the drop.
-        this.asking = true;
-        this.finalAsked = true;
-        effects.push({
-          kind: 'glasses-hint',
-          hint: this.dueHint(),
-          attempt: this.attempt,
-          final: true,
-        });
-        this.nextHint = now;
-      } else {
-        // Asked for again and again until the scene reports it shown (see
-        // report): a hint counts only once it was given.
-        this.asking = true;
-        effects.push({ kind: 'glasses-hint', hint: this.dueHint(), attempt: this.attempt });
-        this.nextHint = now + GlassesTiming.hintRetry;
+    if (this.waiting()) {
+      const hints = this.hints.update(now);
+      effects.push(...hints.effects);
+      if (hints.over) {
+        // The last sequence's quiet pause is over: the step starts by itself,
+        // as a tap near the dresser would start it (nothing else is said).
+        return [...effects, ...this.startWaitedStep(now)];
       }
     }
     if (this.stage === 'taking' && now >= this.nextTake) {
@@ -619,65 +559,19 @@ export class GlassesBeat extends QuietBeat {
    */
   private startStep(stage: Stage, now: number): StoryEffect[] {
     // The wait is over: a hint still asked for is dropped.
-    const cancel = this.cancelAsking();
+    const cancel = this.hints.stop();
     this.stage = stage;
     this.nextSearch = Infinity;
-    this.nextHint = Infinity;
     if (this.facing !== 1) {
       this.turnAt = now + GlassesTiming.straighten;
     }
     return [...cancel, { kind: 'helenka-pose', pose: 'stand' }];
   }
 
-  /** The hint due is over (shown or skipped): the next one is timed from now. */
-  private hintGiven(now: number): void {
-    this.hint = (this.hint + 1) % HINTS.length;
-    if (this.hint === 0) {
-      // A whole sequence is over; its quiet pause follows.
-      this.rounds += 1;
-    }
-    this.nextHint = now + (this.hint === 0 ? GlassesTiming.hintsAgain : GlassesTiming.nextHint);
-    this.hintDueSince = Infinity;
-    this.attempt += 1;
-    this.asking = false;
-    this.finalAsked = false;
-  }
-
-  /** The attempt asked for ends unshown: what it set going is dropped. */
-  private cancelAsking(): StoryEffect[] {
-    this.finalAsked = false;
-    if (!this.asking) {
-      return [];
-    }
-    this.asking = false;
-    this.attempt += 1;
-    return [{ kind: 'hint-cancel' }];
-  }
-
-  /** The hint due next. */
-  private dueHint(): GlassesHint {
-    return HINTS[this.hint] ?? 'wiggle';
-  }
-
   override report(event: StoryReport, now: number): StoryEffect[] {
-    if (
-      event.kind === 'hint-shown' &&
-      this.waiting() &&
-      event.attempt === this.attempt &&
-      event.hint === this.dueHint()
-    ) {
-      this.hintGiven(now);
-      return [];
-    }
-    if (
-      event.kind === 'hint-given-up' &&
-      this.waiting() &&
-      this.finalAsked &&
-      event.attempt === this.attempt
-    ) {
-      const effects = this.cancelAsking();
-      this.hintGiven(now);
-      return effects;
+    const hinted = this.waiting() ? this.hints.report(event, now) : undefined;
+    if (hinted) {
+      return hinted;
     }
     if (event.kind === 'basket-pushed' && this.stage === 'pushing') {
       this.stage = 'open';

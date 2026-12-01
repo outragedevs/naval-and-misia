@@ -4,6 +4,7 @@ import {
   chainedStart,
   lateAllowance,
   LATE_LIMIT,
+  levelPlan,
   ongoing,
   startLimit,
   shortenedFade,
@@ -19,6 +20,26 @@ const oneShot = { repeat: false, loop: false, hold: false } as const;
 const purr = { repeat: false, loop: true, hold: true } as const;
 const steps = { repeat: true, loop: false, hold: false } as const;
 const ambience = { repeat: false, loop: true, hold: false } as const;
+
+describe('a level change of a playing voice', () => {
+  const voice = { start: 10, fadeIn: 0.6, hold: 7, ramp: 0.4 };
+  it('ramps to the new level and keeps the hold’s fade-out where it was', () => {
+    expect(levelPlan({ ...voice, now: 12 })).toEqual({ reach: 12.4, fadeStart: 17.6 });
+  });
+  it('settles within the ramp also from a fade-in still under way, its fade-out unmoved', () => {
+    expect(levelPlan({ ...voice, now: 10.1 })).toEqual({ reach: 10.5, fadeStart: 17.6 });
+    expect(levelPlan({ ...voice, now: 10 })).toEqual({ reach: 10.4, fadeStart: 17.6 });
+    // Not started yet: it fades in to the new level.
+    expect(levelPlan({ ...voice, now: 9 })).toEqual({ reach: 10.6, fadeStart: 17.6 });
+  });
+  it('reaches the level as the fade-out starts when there is no room for the ramp', () => {
+    expect(levelPlan({ ...voice, now: 17.4 })).toEqual({ reach: 17.6, fadeStart: 17.6 });
+  });
+  it('leaves a voice already fading out alone, and has no fade-out for an endless sound', () => {
+    expect(levelPlan({ ...voice, now: 18 })).toBeNull();
+    expect(levelPlan({ ...voice, hold: null, now: 12 })).toEqual({ reach: 12.4, fadeStart: null });
+  });
+});
 
 describe('start plan', () => {
   it('starts a sound on its original moment, or now if that has just passed', () => {
@@ -147,8 +168,7 @@ describe("the narrator's line waits for its file as long as its request may wait
     );
     expect(
       arrivedFileStarts({
-        requestToken: 3,
-        channelToken: 3,
+        live: true,
         due: 10,
         now: 10 + late,
         limit: startLimit(traits),
@@ -157,12 +177,11 @@ describe("the narrator's line waits for its file as long as its request may wait
   });
 
   it('a cancelled request never starts, however soon its file arrives', () => {
-    // A dresser tap, a step or the room left stops the channel: its token moves on.
+    // A dresser tap, a step or the room left stops the channel: the request is no longer live.
     for (const late of [0, 0.2, 5.7]) {
       expect(
         arrivedFileStarts({
-          requestToken: 3,
-          channelToken: 4,
+          live: false,
           due: 10,
           now: 10 + late,
           limit: startLimit(narrator),

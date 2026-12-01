@@ -277,8 +277,8 @@ walking. The story moves on only with such taps:
   planner falls back to beside it. Mrs Helenka holds them up
   until Misia is clear and puts them on a second later, or after 3 s if
   Misia could not get away (`glassesOnAt`); she is delighted (`delighted`,
-  then `stand`, wearing them from then on). Scene 2 is over then; the room
-  stays playable.
+  wearing them from then on). Scene 2 is over then; scene 3 goes on from
+  there, and the room stays playable.
 
 Whichever cat the child plays, Naval pushes and Misia fetches. A step gets
 a turn: from its request (a tap near the dresser, or the step starting by
@@ -428,6 +428,131 @@ the curtains and the window, and sunlight comes in. A gust tugs the curtain;
 the companion cat is startled and hides in the cardboard box, ears flat, eyes
 visible.
 
+**In the game today** (`SunBeat` in `src/game/sun.ts`, played out by
+`RoomScene` and `WindowView`): the room opens in compose.py's morning (all
+of scenes 0 to 2 happen in it): the dim light (`light-dim`), both curtains
+closed, the window sash closed, no sun patch, and the morning ambience
+(`amb-morning`; `ROOM_PROPS` and `START_LIGHT` in `src/game/room.ts`). What
+scenes 0 to 2 show of the glasses is unchanged (`glasses-peek`, the basket
+in front of the gap). The bowl and the six treats of compose.py's sunny room
+belong to scenes 5 and 6 and are not shown yet. Where a prop has a position
+of its own for a light state in `layout.json`, the room uses it (of the
+props shown, only the basket has one; scene 2 pushes it there).
+
+Scene 3 begins the moment she puts the glasses on and plays by itself; it
+needs no tap, waits for no sound (it runs the same without audio) and never
+for the cats: they play on meanwhile, and the child may still make the other
+cat theirs.
+
+Where a stage ends with a sound, it lasts as long as that sound is heard
+(its decoded clip, `gameSound.heardLength`), never shorter than the fixed
+time given below and never longer than a bound (`clipWait`, `SunWaitMax` in
+`src/game/sun.ts`); without audio, or before a file is decoded, the fixed
+time applies, so no stage ever waits on audio.
+
+1. She stays delighted (scene 2's `delighted` pose and hum) for 2.6 s, or
+   as long as her delighted hum (`hum-helenka-delighted`, 5.4 s, at most
+   6 s), so the tender hum at the cats never cuts it short.
+2. She walks to the child's cat and strokes it for 2.6 s: `bend-down`
+   **stands in** for a pat (a dedicated pat pose is the owner's decision),
+   with `hum-stroke` and her tender hum (`hum-helenka-tender`, whose cue is
+   made for stroking a cat; the delight itself already has its hum at the
+   end of scene 2). Where she stands (`strokeSpot`) puts one of her hands
+   on the cat's back in both axes: the stretch between hind legs and
+   shoulders and its fur line, measured on the exported art (`CAT_BACK`,
+   `onBack`). The stance is planned for a standing cat: one sitting on the
+   floor gets up as she bends down, and one coming to rest then stands
+   (`cats-upright`), until she straightens up; taps still move it. Whether a
+   hand lies on the back is judged in the pose the cat is drawn in, also
+   between two poses (its torso carries the back, `onBack`); on a cat curled
+   up asleep it never does. From her row she steps forward as far as the hand needs (a cat
+   nearer the viewer has its back lower), but stays just behind the cat, so
+   it is drawn in front of her. She prefers its tail side, then its head
+   side, the near hand before the far one, keeps her whole drawing on the
+   stage and never stands where her body would hide the other cat, nor,
+   when the other cat sits on the windowsill, where her head and shoulders
+   leaning forward would cover more than half of it (`HELENKA_LEAN`; a cat
+   up there is never stroked). With the child's cat right below the
+   windowsill and the other cat up on it, every stance that reaches the
+   child's cat would hide the one on the windowsill: she then stands clear
+   of it on her row and strokes nobody. When the
+   child's cat cannot be reached that way, or is up on the windowsill or in
+   the air, she strokes the other cat; with no cat on the floor she goes
+   below the window. She bends down on arrival (her tender hum starts);
+   once her hand has come down, when the 0.52 s bend is over
+   (`HELENKA_POSE_CHANGE`), the scene checks which cats a hand really lies
+   on (they may have walked off, forward or up meanwhile, even during the
+   bend, `strokedCats`): those show their happy faces, any other cat at
+   rest looks at her hand, and `hum-stroke` starts then, only when a hand
+   is on a cat. The 2.6 s of stroking count from that moment; should the
+   cat walk away from under her hand meanwhile (nothing holds it), the
+   strokes fade then (0.3 s), once. To find her stance she tries both
+   sides of the cat, both hands, every 5 units along its back and every 4
+   units of depth, and takes the first that reaches the back and hides no
+   other cat.
+   With the cats where they stand, she reaches nobody only in two rare
+   cases (src/game/stroke.test.ts): a cat in the last 32 units by a side
+   wall on the back rows with its tail to that wall (her leaning head would
+   leave the stage), about 0.3 % of the places a single cat can stand; and
+   with both cats on the floor, where in addition the other cat stands in
+   the way of every stance, about 0.07 % of their placements (in about 6 %
+   she strokes the other cat instead of the child's).
+3. She straightens up (0.9 s), walks below the window and reaches up: her
+   raised hand (the far one in `reach-up`) ends at the handle of the
+   window's right casement as it stands open (`windowSpot`, `SASH_HANDLE`
+   from `window-sash-ajar`), so it reads as pulling the window open. 0.8 s
+   later the curtains open (`obj-curtains`: the closed drawings cross-fade
+   into the open ones in 0.7 s with its first swish; its rings settle while
+   they hang open); once the curtains' sound has ended (1 s without audio,
+   2.55 s with it, at most 3 s; both share a channel, so the window would
+   cut it) the window opens (`obj-window`, started at its latch click 1.95 s
+   into the file: closed sash into the ajar one, 0.5 s), and the light
+   cross-fades from `light-dim` to `light-sunny` in 1.6 s while the sun patch
+   fades in on the floor; the ambience fades from `amb-morning` into `amb-day`
+   over 2.5 s, still at half the level of everything else. The morning loop
+   plays on until the day loop is ready to start (downloaded and decoded),
+   so a slow file leaves no gap; if the day file fails, the morning stays. A
+   morning still loading when the window opens may still start until the
+   day starts, and never after (`ChannelRequests` in
+   `src/sound/handover.ts`).
+4. 1.4 s later, or once the window's click and creak are heard out (1.7 s,
+   at most 4 s), she lowers her arms, straightens up (0.9 s) and walks back
+   to her place by the dresser.
+5. 1.2 s after she is back the gust comes (`obj-gust`): both open curtain
+   drawings swing a little round their top edge, out and back twice, for as
+   long as the gust is heard (1.1 s without audio, 2.75 s with it, at most
+   3 s; a small swing held as long under reduced motion).
+6. The companion is fixed at this moment: the cat the child does not play
+   then. From now on the story has it: whatever it was on its way to do for
+   the child (a walk, a kept tap, the floor tap a jump down was for) is
+   dropped, and it takes no movement until the comforting is over
+   (`TapQueue` rule 5). It is startled (`cat-startled`, started at its mew
+   0.95 s into the file and faded out before the clip's own steps, since the
+   run has its footsteps; `scared` held for 0.6 s; a cat in the air lands
+   first and then startles, so the start is
+   always seen; one on the windowsill startles there and jumps down on its
+   way), runs to the front of the box as a step of the story (planned like
+   scene 2's steps: round the other cat, which is asked to make room if
+   needed; movement taps for the child's cat during that turn are kept for
+   after it) and hops into the box (`obj-box-in`; the jump's own cue, which
+   lands on wood 1.5 s too late, stops as it lands in the cardboard). It jumps in only from the
+   front of the box or a short hop beside it on that row (`BOX_LAUNCH_NEAR`,
+   40 art units); while the other cat stands or still reacts there, it waits
+   for it to make room instead of jumping in from far aside. There it stays in `scared`, facing the room, its
+   shadow off, drawn in front of the box and behind the box's front edge
+   (`box` and `box-front`), so its paws are hidden and its ears and eyes show
+   (`boxSeat`). Both jumps, in and out (scene 4), go over the rim
+   (`BOX_JUMP_LIFT`): the cat changes from in front of the front edge to
+   behind it, or back, only while its paws are above the rim (`behindRim`).
+   No tail detail: whose tail sticks out of the box is the
+   owner's decision. Misia fits the box's opening; Naval is bigger than it,
+   so his ears and back show over its top and left edge.
+
+From the gust on, a tap on the companion is answered with its voice only,
+and it never becomes the child's cat while it hides. Without taps, scene 3
+takes about 20 s of play time from the glasses going on (depending on where
+the cats are).
+
 ## 4. Comforting (empathy)
 
 One tap on the box is enough: the child's cat lies down next to it and purrs.
@@ -439,6 +564,52 @@ and gives a head bump.
 1. The box trembles slightly.
 2. The child's cat looks at the box.
 3. The narrator says one short line suggesting the friend is scared.
+
+**In the game today** (`ComfortBeat` in `src/game/sun.ts`): scene 4 begins
+as soon as the companion sits in the box. A tap on the box counts when it
+lands on the box or its front edge, on the wall or floor around them within
+44 art units (`boxZone`, `boxTap`), or on the companion hiding in it; taps on
+the child's cat, toys and Mrs Helenka stay theirs.
+
+- The tap starts the comforting, a step of the story for both cats. From
+  this moment the story has the child's cat too: what it was on its way to
+  do for the child is dropped, and taps during the comforting are answered
+  (voice, happy look) but not kept, so nothing sends it away from the box
+  once the head bump is over (`TapQueue` rule 5). The child's cat
+  (whichever it is, from wherever it is) walks to the front row
+  right of the box, facing it, and lies down: `sleep` **stands in** for
+  lying down beside it. It purrs (`cat-purr-deep`) for 2.8 s; while the
+  finger that tapped the box stays down the purr is louder (settling to its
+  softer level within 0.4 s from the release that ends that press) and goes on up to
+  3 s longer (`ComfortTiming`; only that press counts, until it is released
+  or cancelled, or, with a mouse, until the button that tapped is let go,
+  for good, even if it is pressed again while another button stays down,
+  `HeldPress`); holding is never needed. Then the companion hops out of the
+  box in front of the box (its jump's cue ends as it lands, before the head
+  bump), the child's cat gets up (0.3 s),
+  and both bump heads (`headbump`, with the head bump's sound and purr),
+  then both look happy (`happy`, 1.3 s). Then the room is free play's again,
+  in the sunny state: the box wobbles at a tap as in scene 1, and both cats
+  take taps again.
+- Taps on the box while it plays are heard (the companion's voice) and
+  change nothing.
+- Hints while the child does not tap the box, with the hint model and the
+  numbers of scene 2 (`HintRounds` and `HINT_TIMING` in `src/game/hints.ts`,
+  which `GlassesBeat` uses too): 9 s after the companion is in the box the
+  box trembles (`obj-box-tremble`, a small sideways shiver of the box and its
+  front edge, as long as its rattle is heard: 0.36 s without audio, 1.8 s
+  with it, at most 1.8 s; a small step held as long, half a second at least,
+  under reduced motion); 9 s
+  later the child's cat looks at the box (only while it rests, as in scene
+  2); 9 s later the narrator says `n-hint-scared-<companion>` once: the
+  suffix names the cat in the box ("Misiulka" or "Navalek" "seems a little
+  scared"), so the line is about the friend who hides. A quiet 24 s follows.
+  Each hint counts only once it was really given and is given up after 6 s
+  (the line after 8 s, its file's wait); the line is skipped when it cannot
+  be heard (no audio, audio still locked). After two full rounds the child's
+  cat goes to comfort its friend by itself, exactly as after a tap: no
+  failure, no dead end. That is 93 s with every hint shown at once, at most
+  136 s (`longestComfortWait()`), play time only.
 
 ## 5. Sun patch
 

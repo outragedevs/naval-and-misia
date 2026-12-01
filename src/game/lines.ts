@@ -38,7 +38,8 @@ interface Asking extends Omit<LineRequest, 'giveUp'> {
 
 /**
  * Asks for one line at a time: once now, then every {@link LINE_RETRY} ms
- * until it is answered for good. After its give-up time one last ask only
+ * until it is answered for good. When its give-up time is over (not only at
+ * the next regular ask, also when it was cut, `limit`) one last ask only
  * confirms a line that has started; unanswered or not started, it is
  * dropped (`hint-cancel`, which drops a line not started yet and never cuts
  * one already speaking). `over` hears how each line ended. One more line
@@ -90,6 +91,8 @@ export class LineAsker {
     const asking = this.asking;
     if (asking && !asking.finalAsked) {
       asking.giveUp = Math.min(asking.giveUp, now - asking.due + giveUp);
+      // Its last ask comes when its time is up, not at the next regular ask.
+      this.nextAsk = Math.min(this.nextAsk, asking.due + asking.giveUp);
     }
   }
 
@@ -103,7 +106,9 @@ export class LineAsker {
     if (!asking) {
       return [];
     }
-    this.nextAsk = now + LINE_RETRY;
+    // Asked again in a while, but never past the end of its give-up time.
+    const end = asking.due + asking.giveUp;
+    this.nextAsk = now < end ? Math.min(now + LINE_RETRY, end) : now + LINE_RETRY;
     if (asking.finalAsked) {
       // The last ask was never answered (no scene to answer it): dropped.
       return this.end('dropped', now);

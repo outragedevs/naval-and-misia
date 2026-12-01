@@ -89,23 +89,22 @@ export function startLimit(
 /**
  * Whether a file that has arrived may still start its sound: not once the
  * request was cancelled or replaced on its channel (a stop, a dresser tap's
- * narrator-cancel, the room left: `requestToken` is no longer the channel's
- * `channelToken`), else as `startPlan` decides with `limit` (`startLimit`).
+ * narrator-cancel, the room left, a handover that took over: `live` is
+ * false, ChannelRequests), else as `startPlan` decides with `limit`
+ * (`startLimit`).
  */
 export function arrivedFileStarts({
-  requestToken,
-  channelToken,
+  live,
   due,
   now,
   limit,
 }: {
-  readonly requestToken: number;
-  readonly channelToken: number;
+  readonly live: boolean;
   readonly due: number;
   readonly now: number;
   readonly limit: number;
 }): boolean {
-  return requestToken === channelToken && startPlan({ due, now, limit }).action === 'start';
+  return live && startPlan({ due, now, limit }).action === 'start';
 }
 
 export type StartPlan =
@@ -178,4 +177,38 @@ export function dropsLateFile(
   waited: number,
 ): boolean {
   return action.fileWait !== null && waited >= action.fileWait;
+}
+
+/**
+ * How a playing voice's level changes to a new one (LevelAction): it
+ * reaches the new level at `reach`, `ramp` seconds from now, from wherever
+ * its level is (a fade-in still under way goes straight to the new level; a
+ * voice that has not started fades in to it), and a hold's fade-out, if it
+ * has one, still starts at `fadeStart`, from the new level. Null when the voice is
+ * already fading out (or its hold has ended): it is left alone. `start`,
+ * `now`: audio-clock seconds; `fadeIn`: the fade-in it really has.
+ */
+export function levelPlan({
+  now,
+  start,
+  fadeIn,
+  hold,
+  ramp,
+}: {
+  readonly now: number;
+  readonly start: number;
+  readonly fadeIn: number;
+  readonly hold: number | null;
+  readonly ramp: number;
+}): { readonly reach: number; readonly fadeStart: number | null } | null {
+  const fadeStart = hold === null ? null : start + fadeIn + hold;
+  if (fadeStart !== null && fadeStart <= now) {
+    return null;
+  }
+  const reach = now < start ? Math.max(now + ramp, start + fadeIn) : now + ramp;
+  if (fadeStart !== null && reach >= fadeStart) {
+    // No room for the ramp before the fade-out: reach the level as it starts.
+    return { reach: fadeStart, fadeStart };
+  }
+  return { reach, fadeStart };
 }

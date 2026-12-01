@@ -21,9 +21,17 @@
  *    visible sequence is over, STEP_TURN in glasses.ts) nothing takes either
  *    cat's intent; after the turn each is handed out once, the child's cat
  *    first.
+ * 5. A cat the story takes over for good (the companion hiding in the box,
+ *    from the gust until the comforting is over; the child's cat, from the
+ *    start of the comforting until it is over: scenes 3 and 4) drops its
+ *    pending intent and refuses every new one, from whatever path it comes
+ *    (a kept tap, a walk the story's turn stopped, the floor tap a jump down
+ *    was for): nothing the child asked of it before runs while the story
+ *    has it, and it is never handed a movement until the story lets it go.
  *
  * So after any sequence of taps each cat ends at the destination of its
- * newest movement tap, carried out exactly once.
+ * newest movement tap, carried out exactly once (rule 5 aside: a cat the
+ * story took over forgets what it was asked before).
  */
 import type { CatName } from './art';
 import type { TapAction } from './play';
@@ -46,12 +54,18 @@ export function movesCat(action: TapAction): boolean {
 
 export class TapQueue<T extends { readonly seq: number }> {
   private readonly intents = new Map<CatName, T>();
+  /** Cats the story has taken over (rule 5). */
+  private readonly taken = new Set<CatName>();
 
   /**
    * A movement tap the cat cannot carry out now (rule 1): it becomes the
-   * cat's pending intent unless a newer one is pending.
+   * cat's pending intent unless a newer one is pending, or the story has
+   * taken the cat over (rule 5).
    */
   intend(cat: CatName, tap: T): void {
+    if (this.taken.has(cat)) {
+      return;
+    }
     const pending = this.intents.get(cat);
     if (!pending || tap.seq >= pending.seq) {
       this.intents.set(cat, tap);
@@ -82,7 +96,7 @@ export class TapQueue<T extends { readonly seq: number }> {
       this.intend(cat, fallback);
     }
     const tap = this.intents.get(cat);
-    if (storyTurn) {
+    if (storyTurn || this.taken.has(cat)) {
       return undefined;
     }
     this.intents.delete(cat);
@@ -94,8 +108,28 @@ export class TapQueue<T extends { readonly seq: number }> {
     return this.intents.has(cat);
   }
 
-  /** The room starts afresh: nothing is pending. */
+  /**
+   * The story takes the cat over (rule 5): its pending intent is dropped,
+   * and every new one is refused until {@link TapQueue.giveBack}.
+   */
+  takeOver(cat: CatName): void {
+    this.taken.add(cat);
+    this.intents.delete(cat);
+  }
+
+  /** The story lets the cat go again: from now on it keeps the child's taps as before. */
+  giveBack(cat: CatName): void {
+    this.taken.delete(cat);
+  }
+
+  /** Whether the story has taken the cat over (rule 5). */
+  isTaken(cat: CatName): boolean {
+    return this.taken.has(cat);
+  }
+
+  /** The room starts afresh: nothing is pending, the story holds no cat. */
   clear(): void {
     this.intents.clear();
+    this.taken.clear();
   }
 }

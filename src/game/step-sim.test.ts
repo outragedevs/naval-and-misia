@@ -63,7 +63,7 @@ import {
   type Point,
 } from './play';
 import { asideRect, insideRect, overlaps, propRect, windowsill } from './props';
-import type { GlassesHint, StoryEffect } from './story';
+import type { StoryEffect, StoryHint } from './story';
 import {
   atStance,
   claimsOther,
@@ -562,7 +562,7 @@ interface RunOptions {
    * itself after its hint sequences (`firstTap`, `secondTap` are ignored);
    * `shown` says whether the scene could show a hint asked for.
    */
-  readonly noTap?: { readonly shown: (hint: GlassesHint) => boolean } | undefined;
+  readonly noTap?: { readonly shown: (hint: StoryHint) => boolean } | undefined;
 }
 
 /**
@@ -758,7 +758,7 @@ function play(
   })();
   const apply = (effects: readonly StoryEffect[], now: number): void => {
     for (const effect of effects) {
-      if (effect.kind === 'glasses-hint' && beat && noTap) {
+      if (effect.kind === 'hint' && beat && noTap) {
         const answer = noTap.shown(effect.hint)
           ? beat.report({ kind: 'hint-shown', hint: effect.hint, attempt: effect.attempt }, now)
           : effect.final === true
