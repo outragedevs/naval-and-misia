@@ -1,7 +1,20 @@
+import { existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import type { BrowserContext, Page } from '@playwright/test';
+import { E2E_OUT_DIR } from '../playwright.config';
+
+/** The requests for the build's sound index (its name carries a hash, see vite.config.ts). */
+export const SOUND_INDEX_REQUESTS = '**/audio/index-*.json';
+
+/** The file name of the build's sound index; null when it has no sound export. */
+function soundIndexName(): string | null {
+  const folder = join(import.meta.dirname, '..', E2E_OUT_DIR, 'audio');
+  const names = existsSync(folder) ? readdirSync(folder) : [];
+  return names.find((name) => /^index-[0-9a-f]{12}\.json$/.test(name)) ?? null;
+}
 
 /**
- * The exported files of `cues`, read from the build's `audio/index.json`;
+ * The exported files of `cues`, read from the build's sound index;
  * null when the build has no sound export. The private audio is not in the
  * repository, so a clean checkout (and CI) builds without it, and a host may
  * answer the missing index with its HTML fallback (status 200): only a JSON
@@ -12,40 +25,51 @@ export async function exportedCueFiles(
   page: Page,
   cues: readonly string[],
 ): Promise<string[] | null> {
-  return page.evaluate(async (pool) => {
-    const response = await fetch('./audio/index.json');
-    if (!response.ok || !(response.headers.get('content-type') ?? '').includes('json')) {
-      return null;
-    }
-    let index: unknown;
-    try {
-      index = await response.json();
-    } catch {
-      return null;
-    }
-    const all = typeof index === 'object' && index !== null && 'cues' in index ? index.cues : null;
-    if (typeof all !== 'object' || all === null) {
-      return null;
-    }
-    const byId = new Map<string, unknown>(Object.entries(all));
-    const files: string[] = [];
-    for (const id of pool) {
-      const cue = byId.get(id);
-      const variants =
-        typeof cue === 'object' && cue !== null && 'variants' in cue && Array.isArray(cue.variants)
-          ? (cue.variants as unknown[])
-          : [];
-      for (const variant of variants) {
-        if (typeof variant === 'object' && variant !== null && 'file' in variant) {
-          files.push(String(variant.file));
+  const name = soundIndexName();
+  if (name === null) {
+    return null;
+  }
+  return page.evaluate(
+    async ({ pool, indexName }) => {
+      const response = await fetch(`./audio/${indexName}`);
+      if (!response.ok || !(response.headers.get('content-type') ?? '').includes('json')) {
+        return null;
+      }
+      let index: unknown;
+      try {
+        index = await response.json();
+      } catch {
+        return null;
+      }
+      const all =
+        typeof index === 'object' && index !== null && 'cues' in index ? index.cues : null;
+      if (typeof all !== 'object' || all === null) {
+        return null;
+      }
+      const byId = new Map<string, unknown>(Object.entries(all));
+      const files: string[] = [];
+      for (const id of pool) {
+        const cue = byId.get(id);
+        const variants =
+          typeof cue === 'object' &&
+          cue !== null &&
+          'variants' in cue &&
+          Array.isArray(cue.variants)
+            ? (cue.variants as unknown[])
+            : [];
+        for (const variant of variants) {
+          if (typeof variant === 'object' && variant !== null && 'file' in variant) {
+            files.push(String(variant.file));
+          }
         }
       }
-    }
-    return files;
-  }, cues);
+      return files;
+    },
+    { pool: cues, indexName: name },
+  );
 }
 
-/** The answer of a host without the sound export to `audio/index.json`: its page. */
+/** The answer of a host without the sound export to the sound index: its page. */
 const NO_INDEX = {
   status: 200,
   contentType: 'text/html',
@@ -54,12 +78,12 @@ const NO_INDEX = {
 
 /**
  * Makes the build look like one without the sound export, the way a clean
- * checkout's preview answers: `audio/index.json` comes back as the app's
+ * checkout's preview answers: the sound index comes back as the app's
  * HTML with status 200, so the game finds no sound index and stays silent.
  * Leaves the exported files themselves alone.
  */
 export async function hideSoundExport(target: Page | BrowserContext): Promise<void> {
-  await target.route('**/audio/index.json', (route) => route.fulfill(NO_INDEX));
+  await target.route(SOUND_INDEX_REQUESTS, (route) => route.fulfill(NO_INDEX));
 }
 
 /**

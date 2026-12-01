@@ -158,7 +158,7 @@ export function parseInstallRecord(text: string): InstallRecord | null {
  * none (Cache Storage was cleared while the registration stayed): its own
  * install start if this worker instance still knows it, else the oldest
  * possible record (time 0). Only the active worker refills, and it is older
- * than any version installing or waiting behind it, so every later version
+ * than any version installing behind it, so every later version
  * may delete the rebuilt cache. `null` when a record exists already, which
  * is then left as it is.
  */
@@ -178,18 +178,19 @@ export function startedBefore(a: InstallRecord, b: InstallRecord): boolean {
 }
 
 /**
- * The caches the worker owning `own` may delete when it activates: this
- * app's version caches of the same scope whose install started before its
- * own. A cache of a worker that started installing later (still precaching,
- * or installed and waiting) is kept, and so is every cache without a record
- * (made before the registry existed, or whose record is gone): its age is
- * unknown. Without its own record the worker deletes nothing. Caches of other
- * scopes and other apps are never touched.
+ * The caches the worker owning `own` may delete: this app's version caches of
+ * the same scope whose install started before its own, except those in
+ * `keep` (the previous build and caches open pages use, see `cleanupPlan`).
+ * A cache of a worker that started installing later (still precaching) is
+ * kept, and so is every cache without a record (made before the registry
+ * existed, or whose record is gone): its age is unknown. Without its own record the worker deletes nothing. Caches
+ * of other scopes and other apps are never touched.
  */
 export function deletableCaches(
   own: string,
   names: readonly string[],
   records: ReadonlyMap<string, InstallRecord>,
+  keep: ReadonlySet<string> = new Set(),
 ): string[] {
   const scope = cacheScope(own);
   const mine = records.get(own);
@@ -200,11 +201,196 @@ export function deletableCaches(
     const record = records.get(name);
     return (
       name !== own &&
+      !keep.has(name) &&
       cacheScope(name) === scope &&
       record !== undefined &&
       startedBefore(record, mine)
     );
   });
+}
+
+/**
+ * Message a page sends its worker at start and when its worker changes, with
+ * the URL of the script it runs and a `MessagePort` for the answer. Must match `BUILD_QUESTION` in ./handover.ts (the page side, which
+ * cannot import this module).
+ */
+export const BUILD_QUESTION = 'naval-i-misia:build?';
+
+/**
+ * A worker's answer to `BUILD_QUESTION`: the older cache the asking page's
+ * record names (`null`: this build's, or no usable record).
+ */
+export interface BuildAnswer {
+  readonly older: string | null;
+}
+
+/**
+ * A message that is `BUILD_QUESTION`, with the URL of the script the page runs
+ * (`null` if it does not say); `null` for any other message.
+ */
+export function parseBuildQuestion(data: unknown): { readonly script: string | null } | null {
+  if (typeof data !== 'object' || data === null || Reflect.get(data, 'type') !== BUILD_QUESTION) {
+    return null;
+  }
+  const script: unknown = Reflect.get(data, 'script');
+  return { script: typeof script === 'string' && script !== '' ? script : null };
+}
+
+/**
+ * Name of the cache that records, for each page, the version cache it was
+ * served from (written by the worker that serves the page, before it answers
+ * it), so its later requests get the files of that build (see
+ * `recordedBuild`). Like the install registry, it does not start with
+ * `CACHE_PREFIX`.
+ */
+export const CLIENT_REGISTRY = 'naval-i-misia:clients';
+
+/**
+ * Path prefix of a scope's keys in the client registry. Each scope has its
+ * own keys, so the workers of two deploys on one origin (the root deploy's
+ * scope covers `/other/`) never overwrite each other's record for a page.
+ */
+function clientPath(scope: string): string {
+  return `/naval-i-misia-clients/${encodeURIComponent(scope)}/`;
+}
+
+/** The client registry key (a URL, as Cache Storage needs) for a page of `scope`. */
+export function clientRecordUrl(clientId: string, scope: string): string {
+  return new URL(`${clientPath(scope)}${encodeURIComponent(clientId)}`, scope).href;
+}
+
+/** The page id a client registry key of `scope` stands for, or `null` for other URLs. */
+export function clientIdOf(recordUrl: string, scope: string): string | null {
+  const { pathname } = new URL(recordUrl);
+  const prefix = clientPath(scope);
+  if (!pathname.startsWith(prefix) || pathname.length === prefix.length) {
+    return null;
+  }
+  try {
+    return decodeURIComponent(pathname.slice(prefix.length));
+  } catch {
+    return null;
+  }
+}
+
+/** What a stored client record holds: the page's build and when it was written. */
+export interface PageRecord {
+  readonly cache: string;
+  /** `Date.now()` when it was written; 0 if unknown. */
+  readonly at: number;
+}
+
+/** A stored client record, or `null` if the text is not one. */
+export function parsePageRecord(text: string): PageRecord | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    !('cache' in value) ||
+    typeof value.cache !== 'string' ||
+    cacheScope(value.cache) === null
+  ) {
+    return null;
+  }
+  const at =
+    'at' in value && typeof value.at === 'number' && Number.isFinite(value.at) ? value.at : 0;
+  return { cache: value.cache, at };
+}
+
+/** One client record: a page, the version cache serving it and when it was written. */
+export interface ClientRecord extends PageRecord {
+  readonly clientId: string;
+}
+
+/**
+ * How long a record of a page that is not among the open pages is kept: a
+ * page is recorded while its navigation is answered, a moment before it
+ * counts as open, and a browser may hide a page for a while (back/forward
+ * cache) before it shows it again.
+ */
+export const RECORD_GRACE = 24 * 60 * 60_000;
+
+/**
+ * Splits the client records of `scope` into the caches still used by an open
+ * page (`live`: the ids of every page and worker of the origin) and the
+ * records of pages that are gone (`stale`: not open and written more than
+ * `RECORD_GRACE` before `now`). Records of other scopes are left out of
+ * both: their own worker looks after them.
+ */
+export function cachesInUse(
+  records: readonly ClientRecord[],
+  live: ReadonlySet<string>,
+  scope: string,
+  now: number,
+): { inUse: Set<string>; stale: string[] } {
+  const inUse = new Set<string>();
+  const stale: string[] = [];
+  for (const { clientId, cache, at } of records) {
+    if (cacheScope(cache) !== scope) {
+      continue;
+    }
+    if (live.has(clientId)) {
+      inUse.add(cache);
+    } else if (now - at > RECORD_GRACE) {
+      stale.push(clientId);
+    }
+  }
+  return { inUse, stale };
+}
+
+/**
+ * The build a page's record names, as a version cache of `scope`; `null`
+ * without a usable record (none, unreadable, or of another scope: another
+ * deploy's worker served the page, the root deploy's scope covers
+ * `/other/`).
+ */
+export function recordedBuild(scope: string, recorded: string | null): string | null {
+  return recorded !== null && cacheScope(recorded) === scope ? recorded : null;
+}
+
+/**
+ * What a cleanup by the worker owning `own` may delete, or `null` for
+ * nothing. Nothing while a game page is open (`open`) that no record names:
+ * it may use any cache. Otherwise the caches `deletableCaches` allows, except
+ * the previous build's (the latest install before its own) and every cache an
+ * open page's record names; and the records of pages that are gone.
+ */
+export function cleanupPlan({
+  own,
+  names,
+  installs,
+  pages,
+  live,
+  open,
+  now,
+}: {
+  readonly own: string;
+  readonly names: readonly string[];
+  readonly installs: ReadonlyMap<string, InstallRecord>;
+  readonly pages: readonly ClientRecord[];
+  /** The ids of every page and worker of the origin. */
+  readonly live: ReadonlySet<string>;
+  /** The ids of the open game pages of the scope. */
+  readonly open: readonly string[];
+  readonly now: number;
+}): { caches: string[]; stale: string[] } | null {
+  const scope = cacheScope(own);
+  const recorded = new Set(pages.map((page) => page.clientId));
+  if (scope === null || open.some((id) => !recorded.has(id))) {
+    return null;
+  }
+  const { inUse, stale } = cachesInUse(pages, live, scope, now);
+  const older = deletableCaches(own, names, installs);
+  const started = (name: string): InstallRecord => installs.get(name) ?? { started: 0, tie: 0 };
+  const [previous] = older
+    .slice()
+    .sort((one, two) => (startedBefore(started(two), started(one)) ? -1 : 1));
+  return { caches: older.filter((name) => name !== previous && !inUse.has(name)), stale };
 }
 
 /** Lower-case hex of a byte buffer, e.g. a digest. */

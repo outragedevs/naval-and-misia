@@ -1,5 +1,15 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -68,10 +78,9 @@ async function buildInto({
  * plays), in the shape the build's sound guard accepts (see
  * src/sound/export-guard.ts), and returns the exported file's name.
  */
-function writeSoundExport(publicDir: string): string {
+function writeSoundExport(publicDir: string, content = 'not really audio'): string {
   const recipe = 'test recipe';
-  const source = 'a'.repeat(64);
-  const content = 'not really audio';
+  const source = createHash('sha256').update(`master of ${content}`).digest('hex');
   const file = `cat-yawn.${audioFileVersion(recipe, false, source)}.mp3`;
   write(join(publicDir, 'audio', file), content);
   const index = {
@@ -128,9 +137,21 @@ describe('precache list of a build', () => {
     expect(paths).toContain('manifest.webmanifest');
     expect(paths.some((path) => /^assets\/index-[^/]+\.js$/.test(path))).toBe(true);
     expect(paths.some((path) => /^assets\/icon-192-[^/]+\.png$/.test(path))).toBe(true);
-    expect(paths).toEqual(
-      expect.arrayContaining(['audio/index.json', `audio/${audioFile}`, 'sounds/meow#2.mp3']),
-    );
+    expect(paths).toEqual(expect.arrayContaining([`audio/${audioFile}`, 'sounds/meow#2.mp3']));
+    expect(paths.some((path) => /^audio\/index-[0-9a-f]{12}\.json$/.test(path))).toBe(true);
+    expect(paths).not.toContain('audio/index.json');
+  });
+
+  it('ships the sound index only under a name that carries its hash, which the game asks for', () => {
+    const outDir = join(dir, 'out');
+    const source = readFileSync(join(dir, 'public', 'audio', 'index.json'));
+    const name = `index-${createHash('sha256').update(source).digest('hex').slice(0, 12)}.json`;
+    expect(readdirSync(join(outDir, 'audio')).toSorted()).toEqual([audioFile, name].toSorted());
+    expect(readFileSync(join(outDir, 'audio', name))).toEqual(source);
+    const script = paths.find((path) => /^assets\/index-[^/]+\.js$/.test(path)) ?? '';
+    const code = readFileSync(join(outDir, script), 'utf8');
+    expect(code).toContain(name);
+    expect(code).not.toContain('audio/index.json');
     expect(paths).not.toContain('sw.js');
   });
 
@@ -186,7 +207,91 @@ describe('precache list with a separate Rolldown output directory', () => {
   }, 60_000);
 });
 
+/** The name a build ships `publicDir`'s sound index under. */
+function builtIndex(publicDir: string): string {
+  const source = readFileSync(join(publicDir, 'audio', 'index.json'));
+  return `index-${createHash('sha256').update(source).digest('hex').slice(0, 12)}.json`;
+}
+
+describe('the sound index in a watching build', () => {
+  it('is read anew for every rebuild: the game asks for the index that is shipped', async () => {
+    const { dir, remove } = tempDir('watch');
+    // File watchers report real paths (the temp folder may be a link).
+    const publicDir = join(realpathSync(dir), 'public');
+    const outDir = join(realpathSync(dir), 'out');
+    const first = writeSoundExport(publicDir);
+    /** Whether `outDir` holds a finished build with the sound now in `publicDir`. */
+    const shipped = (file: string): void => {
+      const name = builtIndex(publicDir);
+      expect(readdirSync(join(outDir, 'audio')).toSorted()).toEqual([file, name].toSorted());
+      const paths = precachedPaths(join(outDir, 'sw.js'));
+      expect(paths.filter((path) => path.startsWith('audio/')).toSorted()).toEqual(
+        [`audio/${file}`, `audio/${name}`].toSorted(),
+      );
+      const script = paths.find((path) => /^assets\/index-[^/]+\.js$/.test(path)) ?? '';
+      const names = readFileSync(join(outDir, script), 'utf8').match(/index-[0-9a-f]{12}\.json/g);
+      expect(new Set(names)).toEqual(new Set([name]));
+    };
+    const watcher = await build({
+      root: ROOT,
+      configFile: join(ROOT, 'vite.config.ts'),
+      logLevel: 'silent',
+      base: '/',
+      publicDir,
+      build: { outDir, emptyOutDir: true, watch: {} },
+    });
+    if (!('on' in watcher)) {
+      throw new Error('not a watching build');
+    }
+    try {
+      let finished: (() => void) | undefined;
+      watcher.on('event', (event) => {
+        if (event.code === 'END' && existsSync(join(outDir, 'audio', builtIndex(publicDir)))) {
+          finished?.();
+        }
+      });
+      /** The end of the (re)build that ships the index now in `publicDir`. */
+      const nextBuild = (): Promise<void> =>
+        new Promise((resolveBuild) => {
+          finished = resolveBuild;
+        });
+      await nextBuild();
+      shipped(first);
+      // Another export: its file first, the index last, as the export does it.
+      rmSync(join(publicDir, 'audio', first));
+      const rebuilt = nextBuild();
+      const second = writeSoundExport(publicDir, 'another take');
+      await rebuilt;
+      expect(second).not.toBe(first);
+      shipped(second);
+    } finally {
+      await watcher.close();
+      remove();
+    }
+  }, 60_000);
+});
+
 describe('the sound guard in a build with the service worker', () => {
+  it('refuses a linked sound index before reading it', async (context) => {
+    const { dir, remove } = tempDir('linked-index');
+    try {
+      const publicDir = join(dir, 'public');
+      mkdirSync(join(publicDir, 'audio'), { recursive: true });
+      mkdirSync(join(dir, 'elsewhere'));
+      try {
+        // A link to a folder: reading it would fail in its own way.
+        symlinkSync(join(dir, 'elsewhere'), join(publicDir, 'audio', 'index.json'));
+      } catch {
+        context.skip('this system does not allow creating symlinks');
+      }
+      await expect(buildInto({ outDir: join(dir, 'out'), publicDir })).rejects.toThrow(
+        /holds symbolic links \(index\.json\)/,
+      );
+    } finally {
+      remove();
+    }
+  }, 60_000);
+
   it('builds without exported sound as before: nothing of audio/ in the list', async () => {
     const { dir, remove } = tempDir('silent');
     try {

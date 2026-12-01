@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  builtIndexName,
   distAudioProblems,
   symlinkProblem,
   unfinishedExport,
@@ -109,6 +110,24 @@ describe('built audio folder', () => {
 
   it('accepts exactly the index and the files it names', () => {
     expect(check(clean)).toEqual([]);
+  });
+
+  it('takes the index under the name the build ships it by, and no other', () => {
+    const indexName = builtIndexName('0123456789abcdef');
+    expect(indexName).toBe('index-0123456789ab.json');
+    const named = (names: readonly string[]) =>
+      distAudioProblems({
+        entries: asFiles(names),
+        indexName,
+        indexText,
+        version,
+        hashOf,
+        readIndex,
+        usedCues: USED_CUES,
+        soundExported: true,
+      });
+    expect(named([indexName, ...clean.slice(1)])).toEqual([]);
+    expect(named([indexName, ...clean])).toEqual(['index.json: not named by the index']);
   });
 
   it('fails on a copied lock or working folder', () => {

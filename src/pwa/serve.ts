@@ -110,40 +110,67 @@ export async function fromCache(context: ServeContext, url: string): Promise<Res
  * if it is this build's file (see `canRefill`) with a content type the
  * browser accepts for it (see `acceptableType`), stores it again under `key`
  * so the next start works offline. The network response is always served;
- * a failed hash read or cache write is ignored.
+ * a failed hash read or cache write is ignored. `verified` says whether the
+ * answer is this build's file.
  */
-export async function refill(
+async function refillChecked(
   context: ServeContext,
   request: Request,
   key: string,
-): Promise<Response> {
+): Promise<{ readonly response: Response; readonly verified: boolean }> {
   const response = await context.fetch(request);
   const entry = context.entries.get(key);
   if (!entry || !isCacheable(response)) {
-    return response;
+    return { response, verified: false };
   }
+  let verified = false;
   try {
     const actual = await sha256Hex(await response.clone().arrayBuffer());
     if (
       canRefill(entry, response, actual) &&
       acceptableType(entry.path, response.headers.get('Content-Type'))
     ) {
+      verified = true;
       await (await context.open()).put(key, response.clone());
       await context.recordCache?.();
     }
   } catch {
     // Best effort: the next visit tries again.
   }
-  return response;
+  return { response, verified };
 }
 
-/** The precached page; the network (refilling) when it is missing or unreadable. */
+/** The answer of `refillChecked`. */
+export async function refill(
+  context: ServeContext,
+  request: Request,
+  key: string,
+): Promise<Response> {
+  return (await refillChecked(context, request, key)).response;
+}
+
+/**
+ * The precached page; the network (refilling) when it is missing or
+ * unreadable. `recordPage` (which notes that the new page belongs to this
+ * build) runs before the page is answered, so every later request of that
+ * page finds the record; a failed record still answers the page. A page from
+ * the network that is not verified as this build's (the host may already
+ * serve the next one) is answered without a record.
+ */
 export async function servePage(
   context: ServeContext,
   request: Request,
   pageUrl: string,
+  recordPage?: () => Promise<void>,
 ): Promise<Response> {
-  return (await fromCache(context, pageUrl)) ?? refill(context, request, pageUrl);
+  const cached = await fromCache(context, pageUrl);
+  const { response, verified } = cached
+    ? { response: cached, verified: true }
+    : await refillChecked(context, request, pageUrl);
+  if (verified) {
+    await recordPage?.().catch(() => undefined);
+  }
+  return response;
 }
 
 /**
@@ -182,6 +209,8 @@ export interface RecordSlot {
  * cache for an older one. If `install` fails, the cache is deleted with its
  * record only when this install created it; otherwise the previous record
  * is put back (or removed if there was none) and the cache is left alone.
+ * The records are bookkeeping: failing to read or write one never fails an
+ * install (without its record a worker deletes no cache).
  */
 export async function installWithRecord({
   created,
@@ -196,19 +225,102 @@ export async function installWithRecord({
   readonly install: () => Promise<void>;
   readonly deleteCache: () => Promise<unknown>;
 }): Promise<void> {
-  const previous = await slot.read();
-  await slot.write(fresh);
+  const previous = await slot.read().then(
+    (value) => ({ known: true, value }) as const,
+    () => ({ known: false }) as const,
+  );
+  await slot.write(fresh).catch(() => undefined);
   try {
     await install();
   } catch (error: unknown) {
-    if (created) {
-      await deleteCache();
-      await slot.remove();
-    } else if (previous) {
-      await slot.write(previous);
-    } else {
-      await slot.remove();
+    try {
+      if (created) {
+        await deleteCache();
+        await slot.remove();
+      } else if (previous.known) {
+        await (previous.value ? slot.write(previous.value) : slot.remove());
+      }
+    } catch {
+      // The install's own error matters.
     }
     throw error;
   }
+}
+
+/** The outcome of a storage read: its value, or that it failed. */
+export type ReadResult<T> = { readonly ok: true; readonly value: T } | { readonly ok: false };
+
+/**
+ * Reads once and, if that throws, once more; `{ ok: false }` when both fail.
+ * Stateless, so a failed read is never remembered as a miss: the next request
+ * reads again.
+ */
+export async function readTwice<T>(read: () => Promise<T>): Promise<ReadResult<T>> {
+  for (const attempt of [1, 2]) {
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- the second read only after the first failed
+      return { ok: true, value: await read() };
+    } catch {
+      if (attempt === 2) {
+        return { ok: false };
+      }
+    }
+  }
+  return { ok: false };
+}
+
+/** Finds the build of a page (see `pageBuilds`). */
+export interface PageBuilds {
+  readonly lookup: (clientId: string) => Promise<string | null>;
+  /** Notes the build of a page this worker has just served. */
+  readonly remember: (clientId: string, build: string) => void;
+}
+
+/**
+ * Looks up the build a page's record names. A found record is kept (it never
+ * changes for a page); a missing record or a failed read answers `null` and
+ * is not kept, so the next request reads again.
+ */
+export function pageBuilds(read: (clientId: string) => Promise<string | null>): PageBuilds {
+  const found = new Map<string, string>();
+  return {
+    remember: (clientId, build) => {
+      found.set(clientId, build);
+    },
+    lookup: async (clientId) => {
+      const known = found.get(clientId);
+      if (known !== undefined || clientId === '') {
+        return known ?? null;
+      }
+      const result = await readTwice(() => read(clientId));
+      if (!result.ok || result.value === null) {
+        return null;
+      }
+      found.set(clientId, result.value);
+      return result.value;
+    },
+  };
+}
+
+/**
+ * Looks a URL up in several caches in turn, for a page of an older build; a
+ * cache that cannot be read (twice) counts as a miss. `put` stores a refill.
+ */
+export function firstOf(
+  candidates: () => Promise<readonly Pick<FileStore, 'match'>[]>,
+  put: FileStore['put'],
+): FileStore {
+  return {
+    match: async (url) => {
+      for (const store of await candidates()) {
+        // oxlint-disable-next-line no-await-in-loop -- the first cache that has it answers
+        const result = await readTwice(() => store.match(url));
+        if (result.ok && result.value) {
+          return result.value;
+        }
+      }
+      return undefined;
+    },
+    put,
+  };
 }

@@ -5,34 +5,48 @@
  *   SHA-256 is injected by the build, see `pwaPlugin` in vite.config.ts) into
  *   a cache named after the registration scope and the deploy version. A file
  *   whose contents do not match its hash fails the install.
- * - Activate: deletes the caches of the same scope whose install started
- *   before its own (an install registry records the start of each) and takes
- *   control; later installs and deploys under other scopes are left alone.
+ * - Activate: always right after a successful install (skipWaiting). Takes
+ *   control of uncontrolled pages and deletes old caches, always keeping the
+ *   previous build and every cache an open page may use.
  * - Page (app shell): a navigation to the deploy's entry URL (the scope root
  *   or its index.html) is answered from the precache, so the page always
- *   belongs to the same verified build as the cached files. Every other
- *   navigation goes to the network untouched.
- * - Other files: from this deploy's precache, else the network; a missing
- *   file of the build's list is stored again only if its contents match its
- *   hash, so only hash-verified files are ever cached. A storage error never
- *   breaks a request the network can answer (src/pwa/serve.ts). Range requests are
- *   answered from the cache (Safari media).
+ *   belongs to the same verified build as the cached files; before it is
+ *   answered, the new page is recorded as a page of this build (a client
+ *   registry); a page that could not be recorded says itself what it runs.
+ *   Every other navigation goes to the network untouched.
+ * - Other files: from this deploy's precache, else the network; for a page of
+ *   an older build (or an unknown one), from the cache its record names, then
+ *   by URL from the other caches, then from this deploy's. A missing file of
+ *   this build's list is stored again only if its contents match its hash, so
+ *   only hash-verified files are ever cached. A storage error never
+ *   breaks a request the network can answer (src/pwa/serve.ts). Range
+ *   requests are answered from the cache (Safari media).
  *
  * Updates: the browser's update check fetches a new sw.js; the new worker
- * precaches and verifies the complete new build, then waits. It does not call
- * skipWaiting(): it takes over once no page of the old version is open (the
- * next start), so a running game never loses the files it was built with. Only precached files whose contents match their hash are ever stored,
- * and no request goes to another host.
+ * precaches and verifies the complete new build, then always activates at
+ * once. A running game keeps the files it was built with; a page that has
+ * not been touched yet reloads into the new build (src/pwa/register.ts).
+ * Only precached files whose contents match their hash are ever stored, and
+ * no request goes to another host.
  *
  * Built as a classic script (no imports at run time); the DOM lib does not
  * declare the worker scope, so the few members used are declared below.
  */
 import {
+  type BuildAnswer,
   cacheName,
-  deletableCaches,
+  cacheScope,
+  cleanupPlan,
+  CLIENT_REGISTRY,
+  clientIdOf,
+  clientRecordUrl,
+  type ClientRecord,
   INSTALL_REGISTRY,
   installRecordUrl,
+  parseBuildQuestion,
+  parsePageRecord,
   parseInstallRecord,
+  recordedBuild,
   recordForRefill,
   type InstallRecord,
   PAGE_FILE,
@@ -40,8 +54,17 @@ import {
   precacheUrl,
   type PrecacheManifest,
 } from './precache';
-import { routeRequest } from './route';
-import { installBuild, installWithRecord, serveFile, servePage, type ServeContext } from './serve';
+import { isEntryPath, routeRequest, scopePath } from './route';
+import {
+  installBuild,
+  installWithRecord,
+  firstOf,
+  pageBuilds,
+  readTwice,
+  serveFile,
+  servePage,
+  type ServeContext,
+} from './serve';
 
 /** Replaced with the precache manifest by the build. */
 declare const NAVAL_PRECACHE_MANIFEST: PrecacheManifest;
@@ -52,17 +75,38 @@ interface ExtendableEventLike extends Event {
 
 interface FetchEventLike extends ExtendableEventLike {
   readonly request: Request;
+  /** The page (or worker) that sent the request; empty for navigations. */
+  readonly clientId: string;
+  /** For a navigation, the id of the page it creates (not in Safari 15). */
+  readonly resultingClientId?: string;
   respondWith(response: Promise<Response>): void;
+}
+
+interface ClientsLike {
+  claim(): Promise<void>;
+  matchAll(options?: {
+    includeUncontrolled?: boolean;
+    type?: 'window' | 'worker' | 'sharedworker' | 'all';
+  }): Promise<readonly { readonly id: string; readonly url: string }[]>;
 }
 
 interface WorkerScope {
   readonly registration: ServiceWorkerRegistration;
-  readonly clients: { claim(): Promise<void> };
+  readonly clients: ClientsLike;
+  skipWaiting(): Promise<void>;
   addEventListener(
     type: 'install' | 'activate',
     listener: (event: ExtendableEventLike) => void,
   ): void;
   addEventListener(type: 'fetch', listener: (event: FetchEventLike) => void): void;
+  addEventListener(type: 'message', listener: (event: MessageEventLike) => void): void;
+}
+
+interface MessageEventLike extends ExtendableEventLike {
+  readonly data: unknown;
+  readonly ports: readonly MessagePort[];
+  /** A page (with an `id`) or another worker. */
+  readonly source: unknown;
 }
 
 function isWorkerScope(scope: unknown): scope is WorkerScope {
@@ -100,6 +144,11 @@ function recordResponse(record: InstallRecord): Response {
   });
 }
 
+/** Opens the install registry, only where needed: it may be unusable. */
+function openInstalls(): Promise<Cache> {
+  return caches.open(INSTALL_REGISTRY);
+}
+
 /**
  * Fetches every file of this deploy (the page from the scope URL), bypassing
  * the HTTP cache and refusing redirects, and checks it; only when every file
@@ -118,19 +167,18 @@ function recordResponse(record: InstallRecord): Response {
  */
 async function precache(): Promise<void> {
   const created = !(await caches.has(CACHE));
-  const registry = await caches.open(INSTALL_REGISTRY);
   ownInstall = { started: Date.now(), tie: Math.random() };
   await installWithRecord({
     created,
     fresh: ownInstall,
     slot: {
       read: async () => {
-        const stored = await registry.match(RECORD_URL);
+        const stored = await (await openInstalls()).match(RECORD_URL);
         return stored ? parseInstallRecord(await stored.text()) : null;
       },
-      write: (record) => registry.put(RECORD_URL, recordResponse(record)),
+      write: async (record) => (await openInstalls()).put(RECORD_URL, recordResponse(record)),
       remove: async () => {
-        await registry.delete(RECORD_URL);
+        await (await openInstalls()).delete(RECORD_URL);
       },
     },
     install: async () =>
@@ -162,12 +210,8 @@ async function recordCache(): Promise<void> {
   }
 }
 
-/**
- * Deletes the caches (and their records) of workers that started installing
- * before this one; caches of later installs and unrecorded caches stay.
- */
-async function removeOlderCaches(): Promise<void> {
-  const names = await caches.keys();
+/** The install records of the caches in `names` (caches without one are left out). */
+async function installRecords(names: readonly string[]): Promise<Map<string, InstallRecord>> {
   const registry = await caches.open(INSTALL_REGISTRY);
   const records = new Map<string, InstallRecord>();
   await Promise.all(
@@ -179,12 +223,151 @@ async function removeOlderCaches(): Promise<void> {
       }
     }),
   );
-  await Promise.all(
-    deletableCaches(CACHE, names, records).map(async (name) => {
+  return records;
+}
+
+/** The client registry, or `null` when it does not exist (it is not created to look). */
+async function clientRegistry(): Promise<Cache | null> {
+  return (await caches.has(CLIENT_REGISTRY)) ? caches.open(CLIENT_REGISTRY) : null;
+}
+
+/** A stored JSON record. */
+function jsonRecord(value: unknown): Response {
+  return new Response(JSON.stringify(value), {
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+/** The build recorded for page `clientId` when it was served (see `recordedBuild`). */
+async function readClient(clientId: string): Promise<string | null> {
+  const stored = await (await clientRegistry())?.match(clientRecordUrl(clientId, SCOPE));
+  return recordedBuild(
+    SCOPE,
+    stored ? (parsePageRecord(await stored.text())?.cache ?? null) : null,
+  );
+}
+
+/** The build a page was served from, as its record says. */
+const BUILDS = pageBuilds(readClient);
+
+/** Records that page `clientId` belongs to a build, by default this one. */
+async function recordPage(clientId: string, build = CACHE): Promise<void> {
+  BUILDS.remember(clientId, build);
+  const registry = await caches.open(CLIENT_REGISTRY);
+  await registry.put(
+    clientRecordUrl(clientId, SCOPE),
+    jsonRecord({ cache: build, at: Date.now() }),
+  );
+}
+
+/**
+ * Whether a client is a page of the game. The navigations of other pages
+ * under the scope go to the network, so those pages use no version cache.
+ */
+function isGamePage(client: { readonly url: string }): boolean {
+  const path = scopePath(client.url, SCOPE);
+  return path !== null && isEntryPath(path);
+}
+
+/**
+ * The build of a page that runs the script `script`: the version cache of the
+ * scope that has it. The script's name carries a hash of its content, which
+ * names every file it loads. Builds that differ only elsewhere share it, and
+ * any of them has the page's files: this version's cache is taken if it has
+ * the script, else the only one that does; `null` for none or several.
+ */
+async function buildOfScript(script: string): Promise<string | null> {
+  const names = (await caches.keys()).filter((name) => cacheScope(name) === SCOPE);
+  const having = await Promise.all(
+    names.map(async (name) => ((await caches.match(script, { cacheName: name })) ? name : null)),
+  );
+  const found = having.filter((name) => name !== null);
+  if (found.includes(CACHE)) {
+    return CACHE;
+  }
+  return found.length === 1 ? (found[0] ?? null) : null;
+}
+
+/**
+ * Records a page that says which script it runs, if it has no record: it was
+ * loaded without a worker, or the browser does not tell a worker which page
+ * a navigation creates (Safari 15 has no `resultingClientId`). A record that
+ * exists is never changed. Then old caches can go that the page's unknown
+ * build has kept.
+ */
+async function recordByScript(clientId: string, script: string): Promise<void> {
+  if (await (await clientRegistry())?.match(clientRecordUrl(clientId, SCOPE))) {
+    return;
+  }
+  const build = (await BUILDS.lookup(clientId)) ?? (await buildOfScript(script));
+  if (build !== null) {
+    await recordPage(clientId, build);
+  }
+}
+
+/** Every page record of this scope in the client registry; throws if one cannot be read. */
+async function allPageRecords(): Promise<ClientRecord[]> {
+  const registry = await clientRegistry();
+  if (!registry) {
+    return [];
+  }
+  const records = await Promise.all(
+    (await registry.keys()).map(async (request) => {
+      const clientId = clientIdOf(request.url, SCOPE);
+      const stored = clientId === null ? undefined : await registry.match(request);
+      const record = stored ? parsePageRecord(await stored.text()) : null;
+      return clientId !== null && record !== null
+        ? { clientId, cache: record.cache, at: record.at }
+        : null;
+    }),
+  );
+  return records.filter((record) => record !== null);
+}
+
+/**
+ * Deletes old caches with their install records and the records of pages that
+ * are gone, as far as `cleanupPlan` allows. Everything is read first; if any
+ * of it cannot be read, this throws and nothing is deleted.
+ */
+async function removeOlderCaches(): Promise<void> {
+  const names = await caches.keys();
+  const installs = await installRecords(names);
+  const pages = await allPageRecords();
+  const clients = await worker.clients.matchAll({ includeUncontrolled: true, type: 'all' });
+  const plan = cleanupPlan({
+    own: CACHE,
+    names,
+    installs,
+    pages,
+    live: new Set(clients.map((client) => client.id)),
+    open: clients.filter(isGamePage).map((client) => client.id),
+    now: Date.now(),
+  });
+  if (!plan) {
+    return;
+  }
+  const registry = await caches.open(INSTALL_REGISTRY);
+  const clientRecords = await clientRegistry();
+  await Promise.all([
+    ...plan.stale.map((id) => clientRecords?.delete(clientRecordUrl(id, SCOPE))),
+    ...plan.caches.map(async (name) => {
       await caches.delete(name);
       await registry.delete(installRecordUrl(name, SCOPE));
     }),
-  );
+  ]);
+}
+
+/** The cleanup running now, so a navigation meanwhile does not start another. */
+let cleaning: Promise<void> | null = null;
+
+/** Runs `removeOlderCaches` once at a time, never failing (the next navigation tries again). */
+function cleanUp(): Promise<void> {
+  cleaning ??= removeOlderCaches()
+    .catch(() => undefined)
+    .finally(() => {
+      cleaning = null;
+    });
+  return cleaning;
 }
 
 /** This version's cache and the network, for answering requests. */
@@ -195,12 +378,93 @@ const SERVE: ServeContext = {
   recordCache,
 };
 
+/**
+ * For a page that is not known to be of this build: the cache its record
+ * names (`build`), then every other cache of the scope, in the order they
+ * were created, this version's last. Every file a page asks for by itself
+ * has a name that stands for one content (a content hash), so it does not
+ * matter which cache has it. The caches are only read, never created
+ * (`caches.match`); a refill only ever stores into this version's cache,
+ * checked against its hashes.
+ */
+function anyBuild(build: string | null): ServeContext {
+  const store = firstOf(
+    async () => {
+      const names = await readTwice(() => caches.keys());
+      const others = names.ok ? names.value.filter((name) => cacheScope(name) === SCOPE) : [];
+      const order = new Set([...(build ? [build] : []), ...others]);
+      order.delete(CACHE);
+      order.add(CACHE);
+      return Array.from(order, (name) => ({
+        match: (url: string) => caches.match(url, { cacheName: name }),
+      }));
+    },
+    async (url, response) => (await caches.open(CACHE)).put(url, response),
+  );
+  return { ...SERVE, open: () => Promise.resolve(store) };
+}
+
+/** Where the requests of page `clientId` are answered from. */
+async function contextFor(clientId: string): Promise<ServeContext> {
+  if (clientId === '') {
+    return SERVE;
+  }
+  const build = await BUILDS.lookup(clientId);
+  return build === CACHE ? SERVE : anyBuild(build);
+}
+
+/** The game page that sent a message, or `null` for anything else. */
+function sendingPage(source: unknown): string | null {
+  if (typeof source !== 'object' || source === null) {
+    return null;
+  }
+  const id: unknown = Reflect.get(source, 'id');
+  const url: unknown = Reflect.get(source, 'url');
+  return typeof id === 'string' && id !== '' && typeof url === 'string' && isGamePage({ url })
+    ? id
+    : null;
+}
+
+// Learns a page's build from the page itself if it has no record, and tells it
+// whether its record names an older build (src/pwa/register.ts).
+worker.addEventListener('message', (event) => {
+  const [port] = event.ports;
+  const question = parseBuildQuestion(event.data);
+  if (!question || !port) {
+    return;
+  }
+  const clientId = sendingPage(event.source) ?? '';
+  const { script } = question;
+  const recorded =
+    clientId !== '' && script !== null
+      ? recordByScript(clientId, script).catch(() => undefined)
+      : Promise.resolve();
+  event.waitUntil(
+    recorded
+      .then(() => BUILDS.lookup(clientId))
+      .then((build) => {
+        const older = build !== null && build !== CACHE ? build : null;
+        port.postMessage({ older } satisfies BuildAnswer);
+      })
+      .then(cleanUp),
+  );
+});
+
 worker.addEventListener('install', (event) => {
-  event.waitUntil(precache());
+  // Takes over as soon as the complete build is verified and stored, always:
+  // open pages keep finding their own build's files (see `contextFor`).
+  event.waitUntil(precache().then(() => worker.skipWaiting()));
 });
 
 worker.addEventListener('activate', (event) => {
-  event.waitUntil(removeOlderCaches().then(() => worker.clients.claim()));
+  // Takes control of pages that had no worker (a first visit, loaded from the
+  // network); they then say which build they run (src/pwa/register.ts).
+  event.waitUntil(
+    worker.clients
+      .claim()
+      .catch(() => undefined)
+      .then(cleanUp),
+  );
 });
 
 worker.addEventListener('fetch', (event) => {
@@ -211,14 +475,17 @@ worker.addEventListener('fetch', (event) => {
     mode: request.mode,
     scope: worker.registration.scope,
   });
-  switch (route) {
-    case 'pass':
-      return;
-    case 'page':
-      event.respondWith(servePage(SERVE, request, PAGE_URL));
-      return;
-    case 'file':
-      event.respondWith(serveFile(SERVE, request));
-      return;
+  if (route === 'pass') {
+    return;
+  }
+  if (route === 'page') {
+    const clientId = event.resultingClientId;
+    event.respondWith(
+      servePage(SERVE, request, PAGE_URL, clientId ? () => recordPage(clientId) : undefined),
+    );
+    // An older cache goes at a navigation after its last page has closed.
+    event.waitUntil(cleanUp());
+  } else {
+    event.respondWith(contextFor(event.clientId).then((context) => serveFile(context, request)));
   }
 });

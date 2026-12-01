@@ -3,17 +3,128 @@
  * dev server never gets one. Failures are silent apart from a console warning:
  * the game runs the same without it, only not offline.
  *
- * Every start also asks the browser to check for a new sw.js. A new build then
- * installs in the background and takes over on the next start (docs/pwa.md).
+ * Every start, and every time the page becomes visible again, asks the
+ * browser to check for a new sw.js. A new build installs in the background
+ * and activates as soon as it is complete. If play has not begun
+ * yet, the page then reloads once on its own into the new build; a game
+ * in play is never reloaded and keeps the files of its own build until its
+ * next reload or start (docs/pwa.md, see ./handover.ts).
+ *
+ * Imports only ./handover, which the worker does not import: a module shared
+ * with the worker would become a chunk that the worker, a classic script,
+ * cannot load.
  */
+import {
+  ANSWER_TIMEOUT,
+  beginPlay,
+  BUILD_QUESTION,
+  hasPlayBegun,
+  HELD_EVENTS,
+  PLAY_EVENTS,
+  reloadsForNewBuild,
+  setReloadMark,
+  startedOnOlderBuild,
+  takeReloadMark,
+} from './handover';
 
-/**
- * `SERVICE_WORKER_FILE` in ./precache. Not imported: a module shared with the
- * page would become a chunk that the worker, a classic script, cannot load.
- */
+/** `SERVICE_WORKER_FILE` in ./precache (not imported, see above). */
 const SERVICE_WORKER_FILE = 'sw.js';
 
-async function register(base: string): Promise<void> {
+const session = (): Storage => window.sessionStorage;
+
+/**
+ * Set up at once, before the game can see a tap or a worker can take over.
+ * `ownWorker` is the URL of this deploy's sw.js: only a change away from a
+ * controller with that URL replaces an older build of this deploy. A page
+ * under another deploy's scope (`/other/` inside the root deploy's) starts
+ * out controlled by that deploy's worker; its own worker taking over is a
+ * first install, nothing to reload for.
+ */
+function watchHandover(container: ServiceWorkerContainer, ownWorker: string): void {
+  const autoReloaded = takeReloadMark(session);
+  const isOwn = (): boolean => container.controller?.scriptURL === ownWorker;
+  let controlled = isOwn();
+  let reloading = false;
+
+  const onInput = (event: Event): void => {
+    if (reloading) {
+      // The page is about to go: the game does not get this tap.
+      event.stopImmediatePropagation();
+      return;
+    }
+    if (event.isTrusted && PLAY_EVENTS.includes(event.type)) {
+      beginPlay();
+    }
+  };
+  for (const type of HELD_EVENTS) {
+    window.addEventListener(type, onInput, { capture: true });
+  }
+
+  const reloadIfAllowed = (replacedController: boolean): void => {
+    if (
+      reloadsForNewBuild({
+        replacedController,
+        playBegun: hasPlayBegun(),
+        autoReloaded,
+        reloading,
+      }) &&
+      setReloadMark(session)
+    ) {
+      reloading = true;
+      window.location.reload();
+    }
+  };
+
+  // Tells the worker which build this page runs, in case it has no record of
+  // the page (see `recordByScript` in ./sw.ts). And a newer worker may have
+  // taken the page over before this script ran (its HTML came from the older
+  // build, the update finished meanwhile): no `controllerchange` reaches the
+  // page then. Its worker knows.
+  const ask = (): void => {
+    const controller = container.controller;
+    if (reloading || !controller || !isOwn()) {
+      return;
+    }
+    void askBuild(controller).then((answer) => {
+      if (startedOnOlderBuild(answer) && container.controller === controller) {
+        reloadIfAllowed(true);
+      }
+    });
+  };
+
+  container.addEventListener('controllerchange', () => {
+    const replacedController = controlled;
+    controlled = isOwn();
+    reloadIfAllowed(replacedController);
+    ask();
+  });
+
+  ask();
+}
+
+/** The worker's answer to `BUILD_QUESTION`; `null` without one in time. */
+function askBuild(worker: ServiceWorker): Promise<unknown> {
+  return new Promise((resolve) => {
+    const channel = new MessageChannel();
+    const timer = window.setTimeout(() => {
+      resolve(null);
+    }, ANSWER_TIMEOUT);
+    channel.port1.addEventListener('message', (event: MessageEvent<unknown>) => {
+      window.clearTimeout(timer);
+      resolve(event.data);
+    });
+    channel.port1.start();
+    try {
+      // The build's only game script: its name carries a hash of its content.
+      worker.postMessage({ type: BUILD_QUESTION, script: import.meta.url }, [channel.port2]);
+    } catch {
+      window.clearTimeout(timer);
+      resolve(null);
+    }
+  });
+}
+
+async function register(base: string): Promise<ServiceWorkerRegistration | null> {
   let registration: ServiceWorkerRegistration;
   try {
     registration = await navigator.serviceWorker.register(`${base}${SERVICE_WORKER_FILE}`, {
@@ -22,10 +133,18 @@ async function register(base: string): Promise<void> {
     });
   } catch (error: unknown) {
     console.warn('Service worker registration failed', error);
-    return;
+    return null;
   }
-  // A first install is already running; otherwise check for a new build. Fails
-  // when offline, which is normal for a game started from the home screen.
+  await checkForUpdate(registration);
+  return registration;
+}
+
+/**
+ * Asks the browser for a new sw.js, unless a first install is already
+ * running. Fails when offline, which is normal for a game started from the
+ * home screen.
+ */
+async function checkForUpdate(registration: ServiceWorkerRegistration): Promise<void> {
   if (registration.active) {
     await registration.update().catch(() => undefined);
   }
@@ -33,7 +152,21 @@ async function register(base: string): Promise<void> {
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   const base = import.meta.env.BASE_URL;
+  watchHandover(
+    navigator.serviceWorker,
+    new URL(`${base}${SERVICE_WORKER_FILE}`, window.location.href).href,
+  );
   window.addEventListener('load', () => {
-    void register(base);
+    void register(base).then((registration) => {
+      if (!registration) {
+        return;
+      }
+      // A home-screen app often resumes instead of starting again.
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+          void checkForUpdate(registration);
+        }
+      });
+    });
   });
 }

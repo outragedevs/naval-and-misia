@@ -16,14 +16,23 @@ export interface TestHost {
   /** Every request so far, in order. */
   readonly requests: readonly HostRequest[];
   /**
-   * From now on answers `path` with `body`, with 404 for `null`, or with a
-   * `302` to another URL for `{ redirect }`.
+   * From now on answers `path` with `body`, with 404 for `null`, with a `302`
+   * to another URL for `{ redirect }`, never for `{ stall }` (the request
+   * stays open until the host closes), or with what a function returns,
+   * called anew for every request.
    */
   replace(path: string, body: Replacement): void;
+  /**
+   * `false` drops every request from now on without an answer, as if the
+   * network were gone. Playwright's offline mode does not reach the
+   * browser's fetch of `sw.js` for an update, nor a new worker's install.
+   */
+  setReachable(reachable: boolean): void;
   close(): Promise<void>;
 }
 
-export type Replacement = string | null | { readonly redirect: string };
+export type Replacement =
+  string | null | { readonly redirect: string } | { readonly stall: true } | (() => string);
 
 export interface HostRequest {
   readonly path: string;
@@ -46,28 +55,32 @@ function contentType(path: string): string {
   return TYPES[extname(path)] ?? 'application/octet-stream';
 }
 
-/** Starts a host that serves the files below `root`, `/` as `/index.html` unless replaced. */
+/** Starts a host that serves the files below `root`, a folder as its index.html unless replaced. */
 export async function startHost(root: string): Promise<TestHost> {
   const replaced = new Map<string, Replacement>();
   const requests: HostRequest[] = [];
+  let reachable = true;
 
   async function answer(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const url = new URL(request.url ?? '/', 'http://host');
-    const path = url.pathname === '/' ? '/index.html' : url.pathname;
+    // A folder (`/`, `/other/`) is answered with its index.html.
+    const path = url.pathname.endsWith('/') ? `${url.pathname}index.html` : url.pathname;
     const dest = request.headers['sec-fetch-dest'];
     requests.push({ path: url.pathname, dest: typeof dest === 'string' ? dest : '' });
     const headers = { 'Content-Type': contentType(path), 'Cache-Control': 'no-cache' };
     // Replacements match the path as requested, so `/` and `/index.html`
     // can be answered differently (say, one redirecting to the other).
     if (replaced.has(url.pathname)) {
-      const body = replaced.get(url.pathname) ?? null;
+      const replacement = replaced.get(url.pathname) ?? null;
+      const body = typeof replacement === 'function' ? replacement() : replacement;
       if (body === null) {
         response.writeHead(404, headers).end('not found');
       } else if (typeof body === 'string') {
         response.writeHead(200, headers).end(body);
-      } else {
+      } else if ('redirect' in body) {
         response.writeHead(302, { Location: body.redirect }).end();
       }
+      // `{ stall }`: no answer at all; close() ends the connection.
       return;
     }
     const file = normalize(join(root, decodeURIComponent(path)));
@@ -84,6 +97,10 @@ export async function startHost(root: string): Promise<TestHost> {
   }
 
   const server = createServer((request, response) => {
+    if (!reachable) {
+      request.socket.destroy();
+      return;
+    }
     answer(request, response).catch(() => response.destroy());
   });
   await new Promise<void>((resolve) => {
@@ -98,6 +115,9 @@ export async function startHost(root: string): Promise<TestHost> {
     requests,
     replace(path, body) {
       replaced.set(path, body);
+    },
+    setReachable(value) {
+      reachable = value;
     },
     close: () =>
       new Promise<void>((resolve, reject) => {

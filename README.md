@@ -92,8 +92,10 @@ code.
 
 The production build is an installable web app: Chrome on Android offers to
 install it, and Safari on iOS can add it to the home screen. After the first
-visit it starts without a network; a new deploy is picked up on the next start
-when online. The dev server has no service worker. Details:
+visit it starts without a network. Every new deploy takes over by itself as
+soon as it is completely downloaded, without closing a tab: a page whose
+game has not begun reloads once into it, a game in play keeps its build until the
+next reload or start. The dev server has no service worker. Details:
 [`docs/pwa.md`](docs/pwa.md).
 
 ## Requirements

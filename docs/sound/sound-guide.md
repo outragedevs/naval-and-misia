@@ -308,7 +308,9 @@ runs, run `npm run sound:export` again (it removes its own leftover working
 folders) and delete by hand anything it names as left alone. The dev server
 is not stopped. That early check only catches what is there when the build
 starts, so the rule is also checked on the result: once Vite has written the
-build, `dist/audio/` must hold exactly `index.json` and the files it names,
+build, `dist/audio/` must hold exactly the index (shipped as
+`index-<hash>.json`, named by its content, see docs/pwa.md; not as
+`index.json`) and the files it names,
 each present, each named with the version its index entry gives (the hash
 of the recipe, the loop flag and the master) and each hashing to the SHA-256
 its entry records, and nothing else: no
@@ -327,10 +329,10 @@ copies of an empty `public/audio/` (anything in it fails, as when the first
 export finishes during the build). Otherwise the build fails and names each offending entry; run `npm run sound:export` again (it
 also removes orphaned files) and build again. After a normal export,
 `public/audio/` holds only the MP3s and `index.json`, and only those reach
-`dist/audio/`.
+`dist/audio/`, the index under its hashed name.
 
 The service worker precaches the exported sound like every other copied
-public file (docs/pwa.md): each MP3 and `index.json` with its hash, so the
+public file (docs/pwa.md): each MP3 and the index with its hash, so the
 game plays its sound offline after the first visit (the engine's plain
 `fetch` and `decodeAudioData` are answered from the worker's cache). The
 sound check runs after the precache list is written into `sw.js`, on the
@@ -340,8 +342,9 @@ runtime imports, so the build config still loads with Vite's native config
 loader. With the export, the precache holds about 4.8 MB, 3.1 MB of it
 audio; without it, nothing of `audio/` is built or precached.
 
-The game (`src/sound/`) asks for `audio/index.json` only if the file existed
-when Vite started (restart the dev server after the first export), so a game
+The game (`src/sound/`) asks for the sound index (`audio/index.json` in the
+dev server, its hashed name in a build) only if the file existed when Vite
+started (restart the dev server after the first export), so a game
 without exported audio makes no request and runs silent. The index is read
 defensively: a missing or malformed index leaves the game silent, and a
 missing file, one the browser cannot decode, and a loop whose decoded audio

@@ -5,6 +5,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -24,6 +25,7 @@ import {
 } from './src/pwa/precache.ts';
 import {
   AUDIO_INDEX,
+  builtIndexName,
   distAudioProblems,
   symlinkProblem,
   unfinishedExportProblem,
@@ -59,6 +61,9 @@ const VITE_DEFAULT_FS_DENY = [
 
 /** Identifier in src/pwa/sw.ts that the build replaces with the precache list. */
 const PRECACHE_PLACEHOLDER = 'NAVAL_PRECACHE_MANIFEST';
+
+/** The module that exports the sound index's name (see `soundPlugins`). */
+const SOUND_INDEX_MODULE = 'virtual:sound-index';
 
 /** The exported app icons (made by the artist role), as the manifest uses them. */
 const MANIFEST_ICONS: readonly (readonly [keyof ManifestIcons, string])[] = [
@@ -181,6 +186,8 @@ function pwaPlugin(): Plugin {
         const publicFiles =
           build.copyPublicDir && publicDir && existsSync(publicDir)
             ? listPublicFiles(publicDir, outDir)
+                // Shipped under its hashed name instead (see `soundPlugins`).
+                .filter((path) => path !== `audio/${AUDIO_INDEX}`)
             : [];
         const files: BuiltFile[] = [...new Set([...Object.keys(bundle), ...publicFiles])].map(
           (path) => ({ path, hash: sha256(readFileSync(join(outDir, path))) }),
@@ -218,6 +225,14 @@ export function audioFileVersion(recipe: string, loop: boolean, source: string):
  * The game's exported sound (see docs/sound/sound-guide.md), as two plugins
  * that share what they found:
  *
+ * - The name of the sound index, the module `virtual:sound-index`. A build
+ *   ships the index under a name that carries a hash of its content
+ *   (`audio/index-<hash>.json`, emitted into the bundle) and drops the copy
+ *   Vite makes of `audio/index.json`, so the index of one build can never be
+ *   taken for another's (docs/pwa.md). The file is read once per (re)build, as
+ *   that module is loaded, after the guard's check for links; the name the
+ *   game uses and the emitted file come from that one read. The dev server
+ *   serves the public `audio/index.json`.
  * - The flag `import.meta.env.SOUND_EXPORTED` (dev server and build): whether
  *   `audio/index.json` exists in the public folder this build copies. Without
  *   it the game does not even ask for the sound index, so a build without the
@@ -227,22 +242,50 @@ export function audioFileVersion(recipe: string, loop: boolean, source: string):
  *   a build while the public `audio/` folder is or holds a symbolic link, or
  *   holds the export's lock or a working folder. Once the build is written
  *   (after the service worker's precache list, see `pwaPlugin`) it checks the
- *   result: the written `audio/` folder must hold exactly `index.json` and the
+ *   result: the written `audio/` folder must hold exactly the index and the
  *   files it names with their recorded hashes, and must match the flag the
  *   bundle was built with, whatever happened in between.
  */
 function soundPlugins(): Plugin[] {
   let exported = false;
+  /** The index a build ships: its content and the name that carries its hash. */
+  let built: { readonly name: string; readonly source: Buffer } | null = null;
   let publicAudio: string | null = null;
   let root = process.cwd();
+  let building = false;
   const flag: Plugin = {
     name: 'sound-exported-flag',
-    config(userConfig) {
+    config(userConfig, { command }) {
       const base = resolve(userConfig.root ?? process.cwd());
       const publicDir = userConfig.publicDir ?? 'public';
       publicAudio = publicDir === false ? null : resolve(base, publicDir, 'audio');
       exported = publicAudio !== null && existsSync(join(publicAudio, AUDIO_INDEX));
+      building = command === 'build';
       return { define: { 'import.meta.env.SOUND_EXPORTED': JSON.stringify(exported) } };
+    },
+    resolveId(id) {
+      return id === SOUND_INDEX_MODULE ? `\0${SOUND_INDEX_MODULE}` : null;
+    },
+    load(id) {
+      if (id !== `\0${SOUND_INDEX_MODULE}`) {
+        return null;
+      }
+      built = null;
+      if (building && exported && publicAudio !== null) {
+        const file = join(publicAudio, AUDIO_INDEX);
+        this.addWatchFile(file);
+        // Anything else (or none) fails in the guard.
+        if (lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
+          const source = readFileSync(file);
+          built = { name: builtIndexName(sha256(source)), source };
+        }
+      }
+      return `export const SOUND_INDEX = ${JSON.stringify(built?.name ?? AUDIO_INDEX)};`;
+    },
+    generateBundle() {
+      if (built) {
+        this.emitFile({ type: 'asset', fileName: `audio/${built.name}`, source: built.source });
+      }
     },
   };
   const guard: Plugin = {
@@ -294,7 +337,12 @@ function soundPlugins(): Plugin[] {
         }
         const builtAudio = join(outDir, 'audio');
         const present = existsSync(builtAudio);
-        const indexFile = join(builtAudio, AUDIO_INDEX);
+        if (built) {
+          // Vite's copy of the public index, under the name no build reads.
+          rmSync(join(builtAudio, AUDIO_INDEX), { force: true });
+        }
+        const indexName = built?.name ?? AUDIO_INDEX;
+        const indexFile = join(builtAudio, indexName);
         const problems = distAudioProblems({
           entries: present
             ? readdirSync(builtAudio, { withFileTypes: true }).map((entry) => ({
@@ -302,6 +350,7 @@ function soundPlugins(): Plugin[] {
                 file: entry.isFile(),
               }))
             : null,
+          indexName,
           indexText: present && existsSync(indexFile) ? readFileSync(indexFile, 'utf8') : null,
           version: audioFileVersion,
           hashOf: (name) => sha256(readFileSync(join(builtAudio, name))),
