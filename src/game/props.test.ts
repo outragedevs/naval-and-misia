@@ -391,7 +391,7 @@ describe('the basket by the dresser (scene 2)', () => {
     const aside = asideRect(ROOM_LAYOUT, 'basket');
     const size = propRect(ROOM_LAYOUT, 'basket');
     const halfway = { x: (start.basket.x + aside.x) / 2, y: (start.basket.y + aside.y) / 2 };
-    const sliding = basketSpot({ basket: halfway, glasses: 'peek' });
+    const sliding = basketSpot({ ...start, basket: halfway });
     // Its left edge has left the start: a point just inside it there is clear now...
     expect(
       spotArtDepth(sliding, { x: start.basket.x + 2, y: start.basket.y + 60 }),
@@ -401,5 +401,46 @@ describe('the basket by the dresser (scene 2)', () => {
     expect(right).toBeGreaterThan(start.basket.x + size.width);
     expect(spotArtDepth(sliding, { x: right, y: halfway.y + 60 })).toBeDefined();
     expect(spotArtDepth(basketSpot(start), { x: right, y: halfway.y + 60 })).toBeUndefined();
+  });
+});
+
+/** The glasses on show among the front furniture, staged as given. */
+const glassesSpot = (staging: DresserStaging) => {
+  const name = staging.glasses === 'peek' ? 'glasses-peek' : 'glasses';
+  const spot = frontFurniture(ROOM_LAYOUT, STAND_IN_MASKS, {}, staging).find(({ parts }) =>
+    parts.some((part) => part.id === name),
+  );
+  if (!spot) {
+    throw new Error(`no ${name} among the front furniture`);
+  }
+  return spot;
+};
+
+describe('the glasses by the dresser (scene 2)', () => {
+  for (const shown of ['peek', 'out'] as const) {
+    it(`are hit where they are drawn now, also while they wiggle (${shown})`, () => {
+      const rest = propRect(ROOM_LAYOUT, shown === 'peek' ? 'glasses-peek' : 'glasses');
+      const atRest: DresserStaging = {
+        ...dresserAtStart(ROOM_LAYOUT),
+        glasses: shown,
+        glassesAt: { x: rest.x, y: rest.y },
+      };
+      // Moved aside as far as a wiggle takes them (DresserView's JIGGLE).
+      const wiggled: DresserStaging = { ...atRest, glassesAt: { x: rest.x + 3, y: rest.y } };
+      const y = rest.y + rest.height / 2;
+      const pastRight = { x: rest.x + rest.width + 1.5, y };
+      const insideLeft = { x: rest.x + 1.5, y };
+      // At rest: the point past the right edge is clear, the one inside the left edge is hit.
+      expect(spotArtDepth(glassesSpot(atRest), pastRight)).toBeUndefined();
+      expect(spotArtDepth(glassesSpot(atRest), insideLeft)).toBeDefined();
+      // Wiggled: the drawing has moved right, and so has what a tap hits.
+      expect(spotArtDepth(glassesSpot(wiggled), pastRight)).toBeDefined();
+      expect(spotArtDepth(glassesSpot(wiggled), insideLeft)).toBeUndefined();
+    });
+  }
+
+  it('start where the temple arm peeks out', () => {
+    const peek = propRect(ROOM_LAYOUT, 'glasses-peek');
+    expect(dresserAtStart(ROOM_LAYOUT).glassesAt).toEqual({ x: peek.x, y: peek.y });
   });
 });

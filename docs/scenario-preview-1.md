@@ -18,6 +18,67 @@ scene structure, hints and pacing.
 Both cats sleep on the rug. The narrator asks who the child wants to be.
 Tapping a cat picks it; the other becomes the companion and follows.
 
+**In the game today** (`WakeBeat` in `src/game/wake.ts`, the story's first
+beat): the room opens with both cats lying in `sleep` on the rug, breathing
+slowly (a gentle swell of the body; still under reduced motion). The
+narrator's line (`n-wake`) is asked for until it is heard: audio starts only
+with the first tap, so it plays as soon as sound can be heard while the cats
+still sleep, usually after a first tap that woke nobody.
+
+- **A tap on a sleeping cat** picks it: it yawns (`cat-yawn`), eases up from
+  `sleep` into `sit`, holds the yawn and gets up into `stand` (its head,
+  drawn mirrored while curled back in sleep, turns round at once halfway,
+  never squeezed through zero width; `blendScale` in `src/game/rig.ts`). It is the
+  child's cat from then on, and the narrator names it (`n-pick-naval` or
+  `n-pick-misia`). A second later the other cat wakes the same way, without
+  a line, and free play begins (a tap on it in that second wakes it at
+  once). Later a tap on the other cat makes it the child's cat, as in free
+  play.
+- **A tap anywhere else** while both sleep moves nothing and no toy
+  answers: the sleeping cat nearest the finger twitches an ear in its
+  sleep. A sleeping cat's touch target is fitted to how it lies (the box
+  round its drawn parts plus the usual 32-unit margin), not to the space it
+  takes standing, so the bare wall above it stays wall; so is that of a cat
+  getting up, until it stands.
+- **The narrator's lines never overlap.** When a cat is picked, `n-wake`
+  not started yet is dropped; one already speaking plays to its end and the
+  pick line follows it (asked for again until the voice is free, given up
+  after 15 s), as a hint line and the next step do in scene 2.
+- **The pick line waits for sound.** On a touch screen the very first touch
+  picks the cat as the finger lands, but browsers start audio only as it
+  lifts: while audio is locked (it will start) the pick line is asked for
+  again until audio has started (within the same 15 s), so it is heard. In
+  a game with no sound at all (no audio export, as on a clean checkout and
+  in CI; no Web Audio; no such cue) every line is skipped at once. The pick
+  line never holds the story back: free play begins, and counts, as soon as
+  both cats are awake, and goes on asking for it (`FreePlayBeat.carry`); it
+  is dropped if the child makes the other cat theirs before it has started,
+  so it never names the wrong cat, and when free play ends, so it never
+  meets a later scene's lines. A line already speaking is never cut.
+- **Hints** when no cat is tapped (design principle 11: the object moves,
+  then the other cat, then the narrator; `WakeTiming`), in rounds: 8 s
+  after the start one sleeping cat stirs (an ear twitch); 8 s later the
+  other answers, lifting its head with its eyes half open, and settles back
+  (under reduced motion both switch at once instead of easing; the answer
+  replaces an ear twitch still under way from a tap, and counts only once it
+  has really begun: asked for again until then, given up after 6 s); 8 s
+  later
+  the narrator says `n-wake` once more (skipped when it cannot be heard,
+  given up when its file takes longer than 8 s; an `n-wake` heard earlier
+  in the same round, after a first tap that woke nobody, counts as it, so
+  the line never comes twice in a row); then a quiet 12 s. The answering
+  cat looks towards the one that stirred, judged by where its drawn head
+  looks (its eyes and nose; `headLooks` in `src/game/rig.ts`): asleep, a
+  cat's head is curled back and looks left, so only Misia's looks towards
+  Naval; Naval stirs and Misia answers in both rounds (were both or neither
+  looking towards the other, they would take turns). After two rounds the
+  scene starts by itself: Naval wakes as the child's cat with
+  `n-pick-naval`, then Misia. That is 64 s with no tap at all, at most 94 s
+  (`longestWait()`).
+
+Free play's pacing (three interactions, or a minute) is counted from when
+both cats are awake, not from when the room opened.
+
 ## 1. Free cat play
 
 Everything reacts to a tap:

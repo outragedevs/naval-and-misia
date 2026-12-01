@@ -74,8 +74,14 @@ export class DresserView {
 
   /** What the tap rules need to know, as drawn now (see frontFurniture). */
   staging(): DresserStaging {
-    const { basket } = this.images;
-    return { basket: { x: basket.x, y: basket.y }, glasses: this.glassesState };
+    const { basket, peek, glasses } = this.images;
+    // The drawing on show, where it is drawn now (aside while it wiggles).
+    const shown = this.glassesState === 'peek' ? peek : glasses;
+    return {
+      basket: { x: basket.x, y: basket.y },
+      glasses: this.glassesState,
+      glassesAt: { x: shown.x, y: shown.y },
+    };
   }
 
   /** The basket slides aside; the whole glasses lie in view after it. */

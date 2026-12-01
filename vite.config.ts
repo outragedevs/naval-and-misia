@@ -1,8 +1,18 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { Plugin, ResolvedConfig } from 'vite';
 import { defineConfig } from 'vitest/config';
+import { choosePublicDir } from './src/build/e2e-public-dir.ts';
 import { buildManifest, type ManifestIcons } from './src/pwa/manifest.ts';
 import {
   MANIFEST_FILE,
@@ -315,11 +325,41 @@ function soundPlugins(): Plugin[] {
   return [flag, guard];
 }
 
+/**
+ * The public folder to copy: `public/`, unless the e2e run without sound
+ * (`E2E_NO_AUDIO=1` and `E2E_PUBLIC_DIR`, see playwright.config.ts) hands
+ * over its staged copy without the audio; a wrong one fails the build (see
+ * src/build/e2e-public-dir.ts).
+ */
+const publicChoice = choosePublicDir(process.env, {
+  realPath: (path) => (existsSync(path) ? realpathSync(path) : null),
+  // lstat: a link counts, even a broken one.
+  exists: (path) => lstatSync(path, { throwIfNoEntry: false }) !== undefined,
+  tempDir: () => realpathSync(tmpdir()),
+  sep,
+});
+
+/** Says in the build log that this build ships no audio, for the e2e run. */
+function withoutAudioNotice(publicDir: string): Plugin {
+  return {
+    name: 'naval-misia-e2e-without-audio',
+    apply: 'build',
+    configResolved(config) {
+      config.logger.info(`building WITHOUT audio for e2e (public folder ${publicDir})`);
+    },
+  };
+}
+
 export default defineConfig({
   base: basePath(),
+  publicDir: publicChoice.publicDir,
   // The sound guard comes after the PWA plugin: both check the written build
   // in `writeBundle`, the guard once the precache list is in `sw.js`.
-  plugins: [pwaPlugin(), ...soundPlugins()],
+  plugins: [
+    pwaPlugin(),
+    ...soundPlugins(),
+    ...(publicChoice.withoutAudio ? [withoutAudioNotice(publicChoice.publicDir)] : []),
+  ],
   server: {
     fs: {
       // Deny patterns are matched against absolute paths, so directory

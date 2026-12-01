@@ -12,7 +12,7 @@
 import type { CatName } from '../game/art';
 import { cueUrls, parseSoundIndex } from './catalog';
 import { SoundEngine } from './engine';
-import { lineAvailability, NarratorRequests } from './availability';
+import { lineAvailability, NarratorRequests, type NarratorAnswer } from './availability';
 import {
   actionsFor,
   Channel,
@@ -166,20 +166,22 @@ export const gameSound = {
     dispatch({ type: 'glasses-on' });
   },
 
+  /** Scene 0: a sleeping cat wakes up (it yawns). */
+  catWakes(cat: CatName): void {
+    dispatch({ type: 'wake', cat });
+  },
+
   /**
-   * One attempt of the narrator's hint line (the story asks again until it
+   * One attempt of a narrator's line (the story asks again until it
    * gets an answer other than `later`): `played` once the line has really
    * started; `later` while it is requested and its file is on its way, or
    * while the page is hidden, another line plays or the index is briefly on
-   * its way; `unavailable` when it cannot be heard now at all (no exported
-   * audio, or audio still locked). `confirmOnly`: the attempt's last ask
+   * its way; `locked` while audio waits for the first tap; `unavailable`
+   * when it cannot be heard in this game at all (no exported audio, no Web
+   * Audio, no index or no such cue). `confirmOnly`: the attempt's last ask
    * before it is given up, which asks for nothing new. See availability.ts.
    */
-  narratorHints(
-    line: keyof typeof NARRATOR,
-    attempt: number,
-    confirmOnly = false,
-  ): 'played' | 'later' | 'unavailable' {
+  narratorHints(line: keyof typeof NARRATOR, attempt: number, confirmOnly = false): NarratorAnswer {
     const status = engine.lineStatus(Channel.narrator, [NARRATOR[line]]);
     const availability = lineAvailability({
       exported: import.meta.env.SOUND_EXPORTED,

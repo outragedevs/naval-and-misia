@@ -33,12 +33,44 @@ describe('whether the narrator can speak a line', () => {
   });
 
   it.each<[string, Partial<LineConditions>]>([
-    ['audio is still locked: nobody has tapped yet', { unlocked: false, running: false }],
-    ['the index takes too long', { index: 'loading', known: false, waited: INDEX_WAIT }],
+    ['nobody has tapped yet', { unlocked: false, running: false }],
+    [
+      'nobody has tapped yet, and the index is on its way',
+      { unlocked: false, running: false, index: 'loading', known: false, waited: 1_000 },
+    ],
+  ])('tells audio still locked apart, as it will start, when %s', (_name, change) => {
+    expect(lineAvailability({ ...READY, ...change })).toBe('locked');
+  });
+
+  it('tells an index still on its way after the short wait apart: it may yet arrive', () => {
+    for (const waited of [INDEX_WAIT, INDEX_WAIT + 3_000, 60_000]) {
+      expect(lineAvailability({ ...READY, index: 'loading', known: false, waited })).toBe(
+        'pending',
+      );
+    }
+    // The index that then arrives decides for good.
+    expect(lineAvailability({ ...READY, index: 'loaded', known: true })).toBe('now');
+    expect(lineAvailability({ ...READY, index: 'loaded', known: false })).toBe('never');
+    expect(lineAvailability({ ...READY, index: 'failed', known: false })).toBe('never');
+  });
+
+  it.each<[string, Partial<LineConditions>]>([
     ['the build has no audio', { exported: false }],
+    [
+      'the index request finished without an index (a page instead of JSON)',
+      { index: 'failed', known: false, waited: 0 },
+    ],
     ['the browser has no Web Audio', { audio: false }],
     ['the index is missing', { index: 'failed', known: false }],
     ['the line is not in the index', { known: false }],
+    [
+      'the build has no audio, before any tap',
+      { exported: false, unlocked: false, running: false },
+    ],
+    [
+      'the line is not in the index, before any tap',
+      { known: false, unlocked: false, running: false },
+    ],
   ])('skips it, so the hints go on, when %s', (_name, change) => {
     expect(lineAvailability({ ...READY, ...change })).toBe('never');
   });
@@ -73,6 +105,22 @@ describe("the narrator's hint, attempt by attempt", () => {
     });
     expect(narratorAttempt(pending, { starts: 3, busy: false }, 'never', 7)).toEqual({
       answer: 'unavailable',
+      play: false,
+      pending: undefined,
+    });
+  });
+
+  it('answers pending while the index is still on its way, asking for nothing', () => {
+    expect(narratorAttempt(undefined, { starts: 0, busy: false }, 'pending', 2)).toEqual({
+      answer: 'pending',
+      play: false,
+      pending: undefined,
+    });
+  });
+
+  it('answers locked while audio waits for the first tap, asking for nothing', () => {
+    expect(narratorAttempt(undefined, { starts: 0, busy: false }, 'locked', 2)).toEqual({
+      answer: 'locked',
       play: false,
       pending: undefined,
     });

@@ -46,7 +46,9 @@ export type SoundEvent =
   /** Scene 2: the glasses are picked up, and later put on. */
   | { readonly type: 'glasses-pick' }
   | { readonly type: 'glasses-on' }
-  /** The narrator speaks a hint line. */
+  /** Scene 0: a sleeping cat wakes up with a yawn. */
+  | { readonly type: 'wake'; readonly cat: CatName }
+  /** The narrator speaks a line. */
   | { readonly type: 'narrator'; readonly line: keyof typeof NARRATOR }
   /** A narrator's line asked for and not started yet is dropped. */
   | { readonly type: 'narrator-cancel' }
@@ -281,6 +283,8 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
       return [play(Channel.glasses, [Cue.glassesOn])];
     case 'crawl':
       return [play(Channel.crawl(event.cat), [Cue.crawl])];
+    case 'wake':
+      return [play(Channel.yawn(event.cat), [Cue.yawn])];
     case 'narrator':
       // A line is never cut short by the next: it plays to its end.
       return [

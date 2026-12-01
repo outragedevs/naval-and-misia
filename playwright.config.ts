@@ -1,3 +1,6 @@
+import { execFileSync } from 'node:child_process';
+import { lstatSync } from 'node:fs';
+import { join } from 'node:path';
 import { defineConfig, devices } from '@playwright/test';
 
 /**
@@ -12,10 +15,48 @@ const isCI = Boolean(process.env.CI);
 export const SUB_PATH = '/other/';
 
 /**
- * Where the e2e builds are staged and served from, outside `dist/`, so the
- * tests never touch the output of `npm run build`.
+ * `E2E_NO_AUDIO=1`: build and test the game without its sound export, as a
+ * clean checkout and CI have it (the private audio is not in the
+ * repository), also on a machine whose `public/audio/` holds one. The build
+ * copies a staged public folder without `audio/` (tools/e2e/
+ * public-without-audio.mjs, a new temp folder every run), so its output and
+ * its precache list hold no audio and the game asks for none;
+ * `public/audio/` is only ever read.
  */
-export const E2E_OUT_DIR = '.e2e-dist';
+export const NO_AUDIO = process.env.E2E_NO_AUDIO === '1';
+
+/**
+ * Where the e2e builds are staged and served from, outside `dist/`, so the
+ * tests never touch the output of `npm run build`; the build without sound
+ * has its own folder.
+ */
+export const E2E_OUT_DIR = NO_AUDIO ? '.e2e-dist-no-audio' : '.e2e-dist';
+
+/**
+ * Vite empties the out folder before a build, reading it as a directory: a
+ * link there would have it empty whatever the link leads to. So the run
+ * refuses to start unless the out folder is missing or a real directory.
+ */
+const outDir = lstatSync(join(import.meta.dirname, E2E_OUT_DIR), { throwIfNoEntry: false });
+if (outDir && (outDir.isSymbolicLink() || !outDir.isDirectory())) {
+  throw new Error(`${E2E_OUT_DIR} must be a real directory (or missing), not a link or a file`);
+}
+
+/**
+ * The public folder without the sound export, for the build without sound:
+ * a new folder in the OS temp folder, made by the staging script, which
+ * prints its path. Staged once, in the runner that starts the web server;
+ * the test workers load this file too but need no server (TEST_WORKER_INDEX
+ * is set only there).
+ */
+const PUBLIC_NO_AUDIO =
+  NO_AUDIO && process.env.TEST_WORKER_INDEX === undefined
+    ? execFileSync(
+        process.execPath,
+        [join(import.meta.dirname, 'tools', 'e2e', 'public-without-audio.mjs')],
+        { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] },
+      ).trim()
+    : undefined;
 
 /** Renderer a project expects Phaser.AUTO to pick; read by the tests. */
 export type RendererMetadata = { renderer: 'webgl' | 'canvas' };
@@ -79,5 +120,6 @@ export default defineConfig({
     // instead of silently testing a stale bundle.
     reuseExistingServer: false,
     timeout: 120_000,
+    ...(PUBLIC_NO_AUDIO ? { env: { E2E_PUBLIC_DIR: PUBLIC_NO_AUDIO, E2E_NO_AUDIO: '1' } } : {}),
   },
 });

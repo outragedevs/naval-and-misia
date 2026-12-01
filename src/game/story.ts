@@ -10,6 +10,7 @@
  * ever shown (design principles 2 and 5).
  */
 import type { HelenkaPose } from './helenka';
+import type { LineAsker } from './lines';
 import type { CatName } from './art';
 import type { Rect } from './layout';
 import {
@@ -152,7 +153,28 @@ export type StoryReport =
    * still not shown: the scene answers at once, so the attempt is given up
    * with nothing able to start in between.
    */
-  | { readonly kind: 'hint-given-up'; readonly attempt: number };
+  | { readonly kind: 'hint-given-up'; readonly attempt: number }
+  /**
+   * How an ask for a narrator's line went (a `narrator-line` effect), as the
+   * sound module answered it: `played` once its voice has started, `later`
+   * while it waits (its file on the way, another line playing), `locked`
+   * while audio waits for the first tap (it will start), `pending` while the
+   * audio index is still on its way after a short wait (it may yet arrive),
+   * and `unavailable` when it cannot be heard in this game at all (no audio
+   * export, no Web Audio, no index, no such cue).
+   */
+  | {
+      readonly kind: 'line-answer';
+      readonly attempt: number;
+      readonly answer: 'played' | 'later' | 'locked' | 'pending' | 'unavailable';
+    }
+  /** The child's cat is another one now (a tap on the other cat). */
+  | { readonly kind: 'active-cat'; readonly cat: CatName }
+  /** A sleeping cat really began its answer (a `cat-answer` effect, scene 0). */
+  | { readonly kind: 'cat-answered'; readonly cat: CatName };
+
+/** The narrator's lines of the wake-up (scene 0), by name (NARRATOR in src/sound/cues.ts). */
+export type NarratorLine = 'wake' | 'pick-naval' | 'pick-misia';
 
 /** Sounds the story asks for (see `src/sound/events.ts`). */
 export type StorySound =
@@ -220,7 +242,33 @@ export type StoryEffect =
    */
   | { readonly kind: 'hint-cancel' }
   /** A tap near the dresser while a step goes on: heard, but it changes nothing. */
-  | { readonly kind: 'glasses-heard' };
+  | { readonly kind: 'glasses-heard' }
+  /** Both cats lie asleep on the rug (scene 0 begins). */
+  | { readonly kind: 'cats-sleep' }
+  /**
+   * A sleeping cat wakes up and gets to its feet; `active`: it is the cat the
+   * child plays from now on.
+   */
+  | { readonly kind: 'cat-wake'; readonly cat: CatName; readonly active: boolean }
+  /** A sleeping cat stirs in its sleep: an ear twitch (a gentle hint). */
+  | { readonly kind: 'cat-stir'; readonly cat: CatName }
+  /**
+   * A sleeping cat answers the other's stir (the second hint): it lifts its
+   * head with its eyes half open, then settles back to sleep.
+   */
+  | { readonly kind: 'cat-answer'; readonly cat: CatName }
+  /**
+   * One ask for a narrator's line (asked again until it is answered for
+   * good); the scene reports `line-answer` at once. `attempt`: one number
+   * per line asked for, the same for every repeat of the ask; `final`: the
+   * last ask, which only confirms a line that has started.
+   */
+  | {
+      readonly kind: 'narrator-line';
+      readonly line: NarratorLine;
+      readonly attempt: number;
+      readonly final?: boolean;
+    };
 
 /**
  * One part of the story. Game time `now` is in milliseconds and stops while
@@ -249,8 +297,8 @@ export interface Beat {
   report(event: StoryReport, now: number): StoryEffect[];
   /** Whether the beat answers this tap itself instead of free play. */
   handlesTap(tap: StoryTap): boolean;
-  /** A tap the beat said it handles. */
-  tap(tap: StoryTap, now: number): StoryEffect[];
+  /** A tap the beat said it handles; `at`: where the finger landed (art coordinates). */
+  tap(tap: StoryTap, now: number, at?: Point): StoryEffect[];
   /** Whether the story may go on to the next beat. */
   done(now: number): boolean;
 }
@@ -305,8 +353,8 @@ export class Story {
     return this.current().handlesTap(tap);
   }
 
-  tap(tap: StoryTap, now: number): StoryEffect[] {
-    return this.current().tap(tap, now);
+  tap(tap: StoryTap, now: number, at?: Point): StoryEffect[] {
+    return this.current().tap(tap, now, at);
   }
 }
 
@@ -327,7 +375,7 @@ export abstract class QuietBeat implements Beat {
   handlesTap(_tap: StoryTap): boolean {
     return false;
   }
-  tap(_tap: StoryTap, _now: number): StoryEffect[] {
+  tap(_tap: StoryTap, _now: number, _at?: Point): StoryEffect[] {
     return [];
   }
   abstract done(now: number): boolean;
@@ -440,15 +488,50 @@ function countRuns({ busy, withdrawn, completed }: ThingData): number {
 /**
  * The cats play with the room (scene 1). Done after
  * {@link INTERACTIONS_BEFORE_HELENKA} interactions or
- * {@link HELENKA_AT_LATEST_MS} of game time, whichever comes first.
+ * {@link HELENKA_AT_LATEST_MS} of game time, whichever comes first, both
+ * counted from when free play began: when both cats are awake (scene 0
+ * calls {@link FreePlayBeat.begin}, and hands on what the child did since),
+ * or when this beat starts, whichever comes first.
  */
 export class FreePlayBeat extends QuietBeat {
   readonly id = 'free-play';
-  private start = 0;
+  private start: number | undefined;
   private readonly counter = new InteractionCounter();
+  /** A narrator's line the wake-up still asks for (its pick line), if any. */
+  private lines: LineAsker | undefined;
+
+  /**
+   * Goes on asking for the line the wake-up still asks for (scene 0's pick
+   * line), so it never holds the story back. Dropped when free play ends,
+   * so it cannot meet a later scene's lines.
+   */
+  carry(lines: LineAsker): void {
+    this.lines = lines;
+  }
+
+  override update(now: number): StoryEffect[] {
+    const lines = this.lines;
+    if (!lines) {
+      return [];
+    }
+    if (this.done(now)) {
+      this.lines = undefined;
+      return lines.drop(now);
+    }
+    return lines.update(now);
+  }
+
+  override report(event: StoryReport, now: number): StoryEffect[] {
+    return this.lines?.report(event, now) ?? [];
+  }
+
+  /** Free play begins (once; a later call keeps the first moment). */
+  begin(now: number): void {
+    this.start ??= now;
+  }
 
   override enter(now: number): StoryEffect[] {
-    this.start = now;
+    this.begin(now);
     return [];
   }
 
@@ -463,7 +546,7 @@ export class FreePlayBeat extends QuietBeat {
   done(now: number): boolean {
     return (
       this.counter.total() >= INTERACTIONS_BEFORE_HELENKA ||
-      now - this.start >= HELENKA_AT_LATEST_MS
+      now - (this.start ?? now) >= HELENKA_AT_LATEST_MS
     );
   }
 }

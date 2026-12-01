@@ -3,7 +3,9 @@ import { POSES, RIGS, type CatName } from './art';
 import {
   addPoseDelta,
   blendPoses,
+  blendScale,
   childOrder,
+  headLooks,
   drawOrder,
   resolvePose,
   transformPoint,
@@ -225,4 +227,72 @@ describe('pose blending', () => {
     expect(flick.parts.head).toEqual(sit.parts.head);
     expect(flick.eyes).toBe(sit.eyes);
   });
+});
+
+/** The width of a pose's head, whichever way it is drawn. */
+const headWidth = (state: PoseState): number => Math.abs(state.parts.head?.scaleX ?? 0);
+
+describe('blending a part drawn mirrored in one pose and not in the other', () => {
+  it('never passes a scale through zero: it flips at once at the midpoint', () => {
+    expect(blendScale(-0.87, 1, 0)).toBe(-0.87);
+    expect(blendScale(-0.87, 1, 0.49)).toBeCloseTo(-(0.87 + (1 - 0.87) * 0.49));
+    expect(blendScale(-0.87, 1, 0.5)).toBeCloseTo(0.935);
+    expect(blendScale(-0.87, 1, 1)).toBe(1);
+    for (let t = 0; t <= 1; t += 0.01) {
+      expect(Math.abs(blendScale(-0.87, 1, t))).toBeGreaterThanOrEqual(0.87 - 1e-9);
+    }
+    // Same signs blend as before.
+    expect(blendScale(0.5, 1, 0.5)).toBe(0.75);
+  });
+
+  for (const cat of ['naval', 'misia'] as const) {
+    it(`keeps ${cat}'s head its full width while waking from sleep to sit`, () => {
+      const sleep = pose(cat, 'sleep');
+      const sit = pose(cat, 'sit');
+      const least = Math.min(headWidth(sleep), headWidth(sit));
+      for (let t = 0; t <= 1; t += 0.02) {
+        expect(headWidth(blendPoses(sleep, sit, t))).toBeGreaterThanOrEqual(least - 1e-9);
+      }
+      // A small motion added on top keeps it whole too.
+      const stand = pose(cat, 'stand');
+      for (let t = 0; t <= 1; t += 0.05) {
+        expect(headWidth(addPoseDelta(stand, sleep, stand, t, ['head']))).toBeGreaterThan(0.5);
+      }
+    });
+  }
+
+  it('finds no other pose pair of the game that crosses zero on a part except through the guard', () => {
+    // Every pair of poses: a blend never shrinks a part below the smaller of
+    // its two sizes.
+    for (const cat of ['naval', 'misia'] as const) {
+      const poses = Object.values(POSES[cat]).map((each) => resolvePose(RIGS[cat], each));
+      for (const a of poses) {
+        for (const b of poses) {
+          const mid = blendPoses(a, b, 0.5);
+          for (const [id, part] of Object.entries(mid.parts)) {
+            const from = a.parts[id];
+            const to = b.parts[id];
+            if (!from || !to) {
+              continue;
+            }
+            const least = Math.min(Math.abs(from.scaleX), Math.abs(to.scaleX));
+            expect(Math.abs(part.scaleX)).toBeGreaterThanOrEqual(least - 1e-9);
+          }
+        }
+      }
+    }
+  });
+});
+
+describe('which way a head looks as drawn (headLooks)', () => {
+  for (const cat of ['naval', 'misia'] as const) {
+    it(`finds ${cat}'s head looking its way standing, and the other way asleep (curled back)`, () => {
+      const stand = pose(cat, 'stand');
+      const sleep = pose(cat, 'sleep');
+      expect(headLooks(RIGS[cat], stand, 1)).toBe(1);
+      expect(headLooks(RIGS[cat], stand, -1)).toBe(-1);
+      expect(headLooks(RIGS[cat], sleep, 1)).toBe(-1);
+      expect(headLooks(RIGS[cat], sleep, -1)).toBe(1);
+    });
+  }
 });

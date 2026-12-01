@@ -25,8 +25,15 @@ The full list is in [`docs/design-principles.md`](docs/design-principles.md).
 
 ## What the room does today
 
-Scenes 1 and 2 of the scenario, free cat play and the glasses, are playable:
+Scenes 0 to 2 of the scenario, the wake-up, free cat play and the glasses,
+are playable:
 
+- The room opens with both cats asleep on the rug. A tap on a cat wakes it
+  with a yawn and makes it the child's cat; the narrator names it, and the
+  other cat wakes a moment later. A tap anywhere else only makes the nearest
+  cat stir in its sleep. If nobody taps a cat, Naval stirs, Misia lifts her
+  head towards him, the narrator asks again, and after two such rounds Naval wakes
+  by himself, then Misia.
 - Tapping a cat makes it the active cat; it looks happy and answers with its
   voice. A floor tap walks the active cat there, around the other cat. Only
   one cat walks at a time; the other waits for its turn. A walk that ends
@@ -109,6 +116,25 @@ To build for a sub-path, set `BASE_PATH`, for example
 | `npm run format:check` | Check formatting                                   |
 | `npm test`             | Run unit tests with Vitest                         |
 | `npm run test:e2e`     | Build, serve and smoke-test with Playwright        |
+
+The exported sound is private and not in the repository, so CI and a clean
+checkout test a silent game, while a machine with `public/audio/` tests it
+with sound. `E2E_NO_AUDIO=1 npm run test:e2e` builds and tests the game without the
+export: the build copies a staged public folder without `audio/`
+(`tools/e2e/public-without-audio.mjs`, read through `E2E_PUBLIC_DIR`) into its
+own output folder (`.e2e-dist-no-audio/`), so neither the bundle, nor its
+precache list, nor the service worker holds any audio, while `public/audio/`
+is only read. The staging script never deletes anything: every run copies
+into a new folder in the OS temp folder (`naval-misia-e2e-public-…`), and old
+copies are left for the OS to clear. It refuses a `public/` that is or holds
+a symbolic link, so it only ever copies plain files and folders. Vite
+empties the e2e output folder before each build, so the run refuses to start
+when that folder is a link or a file. The build takes `E2E_PUBLIC_DIR` only together with
+`E2E_NO_AUDIO=1`, and only if it is such a staged copy in the OS temp folder
+without any `audio` entry;
+any other folder fails the build, and the build log says "building WITHOUT
+audio for e2e" whenever it is used. A normal build always copies `public/`. Both variants can so be checked on one
+machine.
 
 ## Project structure
 

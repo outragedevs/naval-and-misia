@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { POSES, RIGS } from './art';
 import { rigAnchor } from './play';
-import { resolvePose, type PoseState } from './rig';
+import { blendPoses, resolvePose, type PoseState } from './rig';
 import { partMasks } from './part-alpha.testing';
-import { contactDistance, drawnShapeContains, headEllipse } from './shape';
+import {
+  contactDistance,
+  drawnReach,
+  drawnShapeContains,
+  drawnUpright,
+  headEllipse,
+} from './shape';
 
 const NAVAL_MASKS = await partMasks('naval');
 
@@ -80,4 +86,43 @@ describe('drawnShapeContains', () => {
       drawnShapeContains(RIGS.naval, naval, placement(740, 761, -1), [690, 560], NAVAL_MASKS),
     ).toBe(true);
   });
+});
+
+function resolved(name: 'naval' | 'misia', pose: string): PoseState {
+  const source = POSES[name][pose];
+  if (!source) {
+    throw new Error(`missing ${pose} pose`);
+  }
+  return resolvePose(RIGS[name], source);
+}
+
+describe('drawn upright: when a waking cat stops counting as lying', () => {
+  for (const name of ['naval', 'misia'] as const) {
+    const rig = RIGS[name];
+    const upright = (pose: PoseState) => drawnUpright(rig, pose, stand(name));
+
+    it(`${name}: reaches its standing height standing, far less asleep`, () => {
+      expect(drawnReach(rig, stand(name))).toBeCloseTo(rig.standingHeight, -1);
+      expect(drawnReach(rig, resolved(name, 'sleep'))).toBeLessThan(rig.standingHeight / 2);
+      expect(upright(resolved(name, 'sleep'))).toBe(false);
+      for (const pose of ['sit', 'stand', 'happy']) {
+        expect(upright(resolved(name, pose))).toBe(true);
+      }
+    });
+
+    it(`${name}: a rise cut short stays low until the pose drawn reaches standing height`, () => {
+      const sleep = resolved(name, 'sleep');
+      // Getting up into `sit`, cut short at any point of the way.
+      for (const cut of [0.1, 0.3, 0.5, 0.7]) {
+        const halfway = blendPoses(sleep, resolved(name, 'sit'), cut);
+        expect(upright(halfway)).toBe(false);
+        // A tap takes over: it eases from there into `happy`; low at first,
+        // upright only once the drawing is (nearly) there.
+        const happy = resolved(name, 'happy');
+        expect(upright(blendPoses(halfway, happy, 0))).toBe(false);
+        expect(upright(blendPoses(halfway, happy, 0.3))).toBe(false);
+        expect(upright(blendPoses(halfway, happy, 1))).toBe(true);
+      }
+    });
+  }
 });

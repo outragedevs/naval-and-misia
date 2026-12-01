@@ -6,7 +6,7 @@
 import type { CatName, CharacterName, RoomLayout } from './art';
 import type { Rect } from './layout';
 import type { PartMasks } from './mask';
-import type { PoseState, Rig, Vec2 } from './rig';
+import { transformPoint, type PoseState, type Rig, type Vec2 } from './rig';
 import type { PropId, PropPart, PropSpot, Sill } from './props';
 import { contactDistance, headEllipse, paintedAt, type DrawnPart } from './shape';
 import { artSafeArea } from './room';
@@ -437,10 +437,58 @@ export function catTouchTarget(position: Point, cat: CatName, rig: Rig): Rect {
   return { ...box, height: bottom - box.y };
 }
 
+/**
+ * A sleeping cat's generous touch target (scene 0): fitted to how it lies,
+ * not to the space it would take standing. The box round its drawn parts
+ * (each part's whole texture, as drawn now, breathing included) plus
+ * {@link TOUCH_PADDING}; undefined when nothing is drawn.
+ */
+export function sleepingTouchTarget(
+  parts: readonly DrawnPart[],
+  masks: PartMasks,
+): Rect | undefined {
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const { id, toArt } of parts) {
+    const mask = masks[id];
+    if (!mask) {
+      continue;
+    }
+    for (const corner of [
+      [0, 0],
+      [mask.width, 0],
+      [0, mask.height],
+      [mask.width, mask.height],
+    ] as const) {
+      const [x, y] = transformPoint(toArt, corner);
+      left = Math.min(left, x);
+      top = Math.min(top, y);
+      right = Math.max(right, x);
+      bottom = Math.max(bottom, y);
+    }
+  }
+  return left === Infinity
+    ? undefined
+    : {
+        x: left - TOUCH_PADDING,
+        y: top - TOUCH_PADDING,
+        width: right - left + 2 * TOUCH_PADDING,
+        height: bottom - top + 2 * TOUCH_PADDING,
+      };
+}
+
 export interface CatSpot {
   readonly name: CatName;
   readonly position: Point;
   readonly rig: Rig;
+  /**
+   * Lying asleep, or still getting up from sleep (scene 0): its padded
+   * touch target is fitted to the silhouette drawn now
+   * ({@link sleepingTouchTarget}), not to the box it fills standing.
+   */
+  readonly lying?: boolean;
   /** Display depth; the higher cat is drawn in front. */
   readonly depth: number;
   /**
@@ -488,12 +536,14 @@ export function onDrawnShape(cat: CatSpot, point: Point): boolean {
   return paintedAt(cat.parts, cat.masks, [point.x, point.y]);
 }
 
-/** Distance from a point to the middle of a cat's standing body. */
-function distanceToBody(cat: CatSpot, point: Point): number {
-  return Math.hypot(
-    cat.position.x - point.x,
-    cat.position.y - cat.rig.standingHeight / 2 - point.y,
-  );
+/**
+ * Distance from a point to the middle of a cat's body: its standing body, or
+ * the target it has asleep.
+ */
+function distanceTo({ cat, target }: { cat: CatSpot; target: Rect }, point: Point): number {
+  return cat.lying
+    ? Math.hypot(target.x + target.width / 2 - point.x, target.y + target.height / 2 - point.y)
+    : Math.hypot(cat.position.x - point.x, cat.position.y - cat.rig.standingHeight / 2 - point.y);
 }
 
 /** Distance from a point to the middle of a prop's drawing. */
@@ -603,9 +653,13 @@ export function resolveTap(
     return front.result;
   }
   const padded = cats
-    .filter((cat) => inside(catTouchTarget(cat.position, cat.name, cat.rig), point))
-    .slice()
-    .sort((a, b) => distanceToBody(a, point) - distanceToBody(b, point))[0];
+    .flatMap((cat) => {
+      const target = cat.lying
+        ? sleepingTouchTarget(cat.parts, cat.masks)
+        : catTouchTarget(cat.position, cat.name, cat.rig);
+      return target && inside(target, point) ? [{ cat, target }] : [];
+    })
+    .sort((a, b) => distanceTo(a, point) - distanceTo(b, point))[0]?.cat;
   if (padded) {
     return { kind: 'cat', cat: padded.name };
   }
