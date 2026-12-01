@@ -87,6 +87,22 @@ export type SoundEvent =
   | { readonly type: 'comfort-purr'; readonly deep: boolean }
   /** The finger that kept the comforting purr deep has let go: the purr goes on, softer. */
   | { readonly type: 'comfort-purr-calm' }
+  /** Scene 5: a paw pats the sun patch. */
+  | { readonly type: 'sun-catch' }
+  /** Scene 6: the bowl is set down on the floor, later nudged a little along it. */
+  | { readonly type: 'bowl-down' }
+  | { readonly type: 'bowl-nudge' }
+  /** Scene 6: a cat licks its lips. */
+  | { readonly type: 'lick'; readonly cat: CatName }
+  /** Scene 6: a cat eats one treat. */
+  | { readonly type: 'eat'; readonly cat: CatName }
+  /** Scene 6: both cats eat from the bowl, until `eat-two-end` (the last treat is gone). */
+  | { readonly type: 'eat-two' }
+  | { readonly type: 'eat-two-end' }
+  /** Scene 6: Mrs Helenka's hand rustles in her apron pocket. */
+  | { readonly type: 'pocket' }
+  /** Scene 6: a treat drops on the floor. */
+  | { readonly type: 'treat-drop' }
   /** The narrator speaks a line. */
   | { readonly type: 'narrator'; readonly line: keyof typeof NARRATOR }
   /** A narrator's line asked for and not started yet is dropped. */
@@ -251,6 +267,10 @@ export const Timing = {
    * after a 0.5 s jump has landed.
    */
   jumpEnd: 0.1,
+  /** `obj-bowl-down` starts with a near silent 0.09 s before its clunk. */
+  bowlDownOffset: 0.08,
+  /** The crunching of both cats fades out over this long once the bowl is empty. */
+  eatTwoEnd: 0.5,
 } as const;
 
 export const Channel = {
@@ -274,6 +294,12 @@ export const Channel = {
   helenkaHands: 'helenka:hands',
   window: 'window',
   gust: 'gust',
+  patch: 'patch',
+  bowl: 'bowl',
+  eatTwo: 'eat-two',
+  treat: 'treat',
+  eat: (cat: CatName) => `eat:${cat}`,
+  lick: (cat: CatName) => `lick:${cat}`,
 } as const;
 
 function play(
@@ -307,6 +333,9 @@ function stop(channel: string, fadeOut: number, tag?: string): StopAction {
 
 /** The tag of the sounds that belong to her stroking (scene 3): her strokes and tender hum. */
 export const STROKING = 'stroking';
+
+/** The tag of the sound of both cats eating (scene 6): it ends with their eating, nothing else does. */
+export const SHARING = 'sharing';
 
 /**
  * The events of a cat setting off on one leg of a walk. A fresh walk stops
@@ -489,6 +518,27 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
           ramp: Timing.comfortPurrSettle,
         },
       ];
+    case 'sun-catch':
+      return [play(Channel.patch, [Cue.sunCatch])];
+    case 'bowl-down':
+      return [play(Channel.bowl, [Cue.bowlDown], { offset: Timing.bowlDownOffset })];
+    case 'bowl-nudge':
+      return [play(Channel.bowl, [Cue.bowlNudge])];
+    case 'lick':
+      return [play(Channel.lick(event.cat), [Cue.lick])];
+    case 'eat':
+      return [stop(Channel.yawn(event.cat), Timing.edge), play(Channel.eat(event.cat), [Cue.eat])];
+    case 'eat-two':
+      return [
+        ...CAT_NAMES.map((cat) => stop(Channel.yawn(cat), Timing.edge)),
+        play(Channel.eatTwo, [Cue.eatTwo], { tag: SHARING }),
+      ];
+    case 'eat-two-end':
+      return [stop(Channel.eatTwo, Timing.eatTwoEnd, SHARING)];
+    case 'pocket':
+      return [play(Channel.helenkaHands, [Cue.pocket])];
+    case 'treat-drop':
+      return [play(Channel.treat, [Cue.treatDrop])];
     case 'narrator':
       // A line is never cut short by the next: it plays to its end.
       return [
@@ -518,12 +568,18 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
         stop(Channel.helenkaHands, Timing.leave),
         stop(Channel.window, Timing.leave),
         stop(Channel.gust, Timing.leave),
+        stop(Channel.patch, Timing.leave),
+        stop(Channel.bowl, Timing.leave),
+        stop(Channel.eatTwo, Timing.leave),
+        stop(Channel.treat, Timing.leave),
         ...CAT_NAMES.flatMap((cat) => [
           stop(Channel.voice(cat), Timing.leave),
           stop(Channel.yawn(cat), Timing.leave),
           stop(Channel.steps(cat), Timing.leave),
           stop(Channel.jump(cat), Timing.leave),
           stop(Channel.crawl(cat), Timing.leave),
+          stop(Channel.eat(cat), Timing.leave),
+          stop(Channel.lick(cat), Timing.leave),
         ]),
       ];
   }

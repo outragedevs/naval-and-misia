@@ -8,11 +8,13 @@ import { partTextureKey } from './RigView';
  * Reads the alpha of loaded textures into masks for the tap rules, keyed by
  * the names given (texture key by name). Must run before the textures are
  * packed into an atlas, which removes them. Only reads pixels the loader
- * produced from the art files.
+ * produced from the art files. `threshold`: the alpha that counts as painted
+ * (alphaMask's own by default).
  */
 export function readTextureMasks(
   textures: Phaser.Textures.TextureManager,
   keys: Readonly<Record<string, string>>,
+  threshold?: number,
 ): PartMasks {
   const canvas = document.createElement('canvas');
   const context = canvas.getContext('2d', { willReadFrequently: true });
@@ -30,7 +32,8 @@ export function readTextureMasks(
     canvas.width = width;
     canvas.height = height;
     context.drawImage(image, 0, 0);
-    masks[name] = alphaMask(width, height, context.getImageData(0, 0, width, height).data, 4);
+    const { data } = context.getImageData(0, 0, width, height);
+    masks[name] = alphaMask(width, height, data, 4, threshold);
   }
   canvas.width = 0;
   canvas.height = 0;

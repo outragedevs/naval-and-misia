@@ -17,6 +17,7 @@ import {
   canHeadbump,
   catBodyBox,
   catReach,
+  drawnHit,
   FIRST_ACTIVE_CAT,
   handsOnTurn,
   headbumpSpot,
@@ -29,14 +30,17 @@ import {
   walkArea,
   afterWalk,
   walkRoute,
+  drawDepth,
+  otherCat as otherName,
   type BumpingCat,
   type CatMotion,
   type FrontProp,
   type Point,
-  drawDepth,
   type ArtSpot,
   type TapAction,
   type Tap,
+  type TapResult,
+  type TapPlan,
 } from '../game/play';
 import {
   asideRect,
@@ -77,6 +81,7 @@ import {
   HAND_OVER_FACING,
   handAtHandOver,
   helenkaRow,
+  HELENKA_POSE_CHANGE,
   helenkaSpot,
   helenkaStage,
   helenkaStart,
@@ -92,12 +97,14 @@ import {
   type Interaction,
   type StoryEffect,
   type StoryHint,
+  type StoryTap,
 } from '../game/story';
 import {
   backgroundEdges,
   edgeFill,
   LIGHT_FILES,
   roomPropFiles,
+  SERVED_DRAWINGS,
   artSafeArea,
   roomProps,
   shownIn,
@@ -123,6 +130,44 @@ import {
   SunWaitMax,
   windowSpot,
 } from '../game/sun';
+import {
+  besideView,
+  BOWL_X,
+  bowlRect,
+  BowlShow,
+  bowlStances,
+  bowlTap,
+  BowlWaitMax,
+  clearEnd,
+  coversBowl,
+  droppedTreat,
+  eatingMouth,
+  giveSpot,
+  headAt,
+  hides,
+  mouthAtBowl,
+  NUDGE,
+  nextTreat,
+  SEAT,
+  setDownSpot,
+  ShareBeat,
+  sharing,
+  TREATS,
+  type BowlStances,
+  type InView,
+} from '../game/bowl';
+import {
+  catchSpot,
+  chaseStance,
+  nearSide,
+  onPatch,
+  PATCH_PAINTED_ALPHA,
+  PatchShow,
+  patchTap,
+  planChase,
+  SunPatchBeat,
+  type Side,
+} from '../game/patch';
 import type { EdgePaint } from '../game/art';
 import { PerFrame } from '../game/frame';
 import { movesCat, TapQueue } from '../game/tap-queue';
@@ -137,9 +182,13 @@ import { HelenkaActor } from './HelenkaActor';
 import { freezeWhileHidden } from './freeze';
 import { DresserView } from './DresserView';
 import { WindowView } from './WindowView';
+import { BowlView } from './BowlView';
+import { PatchView } from './PatchView';
 import { BumpWalks } from '../game/bump-walks';
 import { WakeBeat } from '../game/wake';
 import { buildAtlas } from './atlas';
+import type { Rect } from '../game/layout';
+import { paintedAt } from '../game/shape';
 import { readPartMasks, readTextureMasks } from './masks';
 import { atlasKey, viewOf, partTextureKey } from './RigView';
 import { SceneKey } from './keys';
@@ -194,8 +243,11 @@ const BOX_MIDDLE = (() => {
   return rect.x + rect.width / 2;
 })();
 
-/** Both light states, the one the room opens in first. */
+/** The light states with a picture of their own, the one the room opens in first. */
 const LIGHTS: readonly RoomLight[] = ['morning', 'sunny'];
+
+/** A cat this near its stance at the bowl, in art units, still stands at it (it can nudge it). */
+const AT_BOWL = NUDGE + 4;
 
 /** The middle of the dresser, which a cat looks at for a hint. */
 const DRESSER_MIDDLE = (() => {
@@ -228,6 +280,9 @@ const CARRIED_DEPTH = 5e-7;
 /** Depth of glasses in Mrs Helenka's hand below her draw depth: behind her fingers. */
 const IN_HAND_DEPTH = 5e-7;
 
+/** Depth of the bowl in her hand above her draw depth: in front of her apron. */
+const BOWL_HELD_DEPTH = 5e-7;
+
 /** How often a cat sent on a step of the story checks whether its way is clear, in ms. */
 const STEP_RETRY = 150;
 
@@ -245,6 +300,11 @@ function actionCat(action: TapAction): CatName | undefined {
       return undefined;
   }
   return undefined;
+}
+
+/** How far in front of its anchor a cat's mouth is while it eats. */
+function eatingReach(cat: CatActor): number {
+  return eatingMouth(cat.name, cat.rig, POSES[cat.name]).x;
 }
 
 /** A cat as one side of a head bump. */
@@ -328,6 +388,15 @@ export class RoomScene extends Phaser.Scene {
    * cat of the story's from then until the comforting is over.
    */
   private hiding: CatName | undefined;
+  /** Scene 5's patch of sunlight, once the window has let it in; set in create(). */
+  private patch: PatchView | undefined;
+  /** Scene 6's bowl and treats; set in create(). */
+  private bowl: BowlView | undefined;
+  /**
+   * The companion of scene 6, fixed as it is called to its seat: a cat of
+   * the story's (its taps are the story's) until the scene is over.
+   */
+  private seated: CatName | undefined;
   /**
    * The press whose tap on the box started the comforting: its pointer and
    * the press itself, ended for good by its own button's release (Phaser
@@ -504,6 +573,10 @@ export class RoomScene extends Phaser.Scene {
       });
       this.setLayerAlpha(layer, light === START_LIGHT ? 1 : 0);
       this.lightLayers[light] = layer;
+      if (LIGHT_FILES.cloudy === LIGHT_FILES[light]) {
+        // The dimmed sun (scene 5) is the same picture again.
+        this.lightLayers.cloudy = layer;
+      }
       this.layers.push(layer);
     }
 
@@ -514,11 +587,21 @@ export class RoomScene extends Phaser.Scene {
       misia: readPartMasks(this.textures, 'misia', RIGS.misia),
     };
     this.helenkaMasks = readPartMasks(this.textures, 'helenka', rigOf('helenka'));
-    // The same for the drawings of the props that answer taps.
-    const propMasks = readTextureMasks(
-      this.textures,
-      Object.fromEntries(HIT_DRAWINGS.map((name) => [name, Key.prop(name)])),
-    );
+    // The same for the drawings of the props that answer taps, the bowl's and the patch's
+    // included.
+    const propMasks = {
+      ...readTextureMasks(
+        this.textures,
+        Object.fromEntries(
+          [...HIT_DRAWINGS, ...SERVED_DRAWINGS].map((name) => [name, Key.prop(name)]),
+        ),
+      ),
+      ...readTextureMasks(
+        this.textures,
+        { 'sun-patch': Key.prop('sun-patch') },
+        PATCH_PAINTED_ALPHA,
+      ),
+    };
 
     // A handful of atlases instead of dozens of small textures.
     buildAtlas(this.textures, Key.propAtlas, roomPropFiles().map(Key.prop), this.maxTextureSide);
@@ -621,6 +704,25 @@ export class RoomScene extends Phaser.Scene {
       },
       reducedMotion,
     );
+    this.patch = new PatchView(this, image('sun-patch'), reducedMotion);
+    const served = (name: string): Phaser.GameObjects.Image =>
+      this.add
+        .image(0, 0, Key.propAtlas, Key.prop(name))
+        .setOrigin(0, 0)
+        .setScale(1 / this.textureScale)
+        .setName(name);
+    this.bowl = new BowlView(
+      this,
+      {
+        bowl: served('bowl'),
+        treats: Array.from({ length: TREATS }, (_, i) => served('treat').setName(`treat-${i}`)),
+        loose: served('treat'),
+      },
+      ROOM_LAYOUT,
+      fronts,
+      reducedMotion,
+    );
+    this.seated = undefined;
     this.scripted = new Set();
     this.carrier = undefined;
     this.awaitingClear = false;
@@ -723,6 +825,21 @@ export class RoomScene extends Phaser.Scene {
       new GlassesBeat({ repeat: !reducedMotion }),
       sun,
       new ComfortBeat(() => sun.companion()),
+      new SunPatchBeat(),
+      new ShareBeat(
+        {
+          bowl: setDownSpot(helenkaArt),
+          give: () =>
+            giveSpot(helenkaArt, this.pocketTreatSpot(), helenkaRow(frontProps(ROOM_LAYOUT))),
+          home: helenkaSpot(ROOM_LAYOUT, helenkaArt),
+        },
+        () => ({
+          bowlDown: gameSound.heardLength({ type: 'bowl-down' }),
+          pocket: gameSound.heardLength({ type: 'pocket' }),
+        }),
+        () => this.helenka?.isPosed() ?? true,
+      ),
+      // Scene 7 (good night) goes on from here: append its beat.
     ]);
     this.bumpWalks = new BumpWalks(this.story);
     // The morning's ambience: the room (again) opens with the window closed.
@@ -743,6 +860,8 @@ export class RoomScene extends Phaser.Scene {
       this.props?.destroy();
       this.dresser?.destroy();
       this.windowView?.destroy();
+      this.patch?.destroy();
+      this.bowl?.destroy();
       this.lightTween?.stop();
       this.helenka?.destroy();
       // A purr or yawn still waiting belongs to this room, not the next one.
@@ -774,9 +893,10 @@ export class RoomScene extends Phaser.Scene {
   }
 
   /**
-   * The room's light turns to `light` (scene 3: sunny), cross-fading the
-   * light pictures (at once under reduced motion); the sun patch comes with
-   * the sunny light, and the day's ambience with the open window.
+   * The room's light turns to `light` (scene 3: sunny, scene 5: cloudy),
+   * cross-fading the light pictures (at once under reduced motion); the sun
+   * patch comes and goes with the sunny light, and the day's ambience comes
+   * with the open window.
    */
   private changeLight(light: RoomLight): void {
     if (light === this.light) {
@@ -788,6 +908,11 @@ export class RoomScene extends Phaser.Scene {
     if (light === 'sunny') {
       this.windowView?.sunIn();
       gameSound.setAmbience('day');
+    }
+    if (light === 'cloudy') {
+      // The sun dims (scene 5): the patch fades with it; outside it is still day.
+      this.patch?.settle();
+      this.windowView?.sunOut();
     }
     this.lightTween?.stop();
     if (!from || !to) {
@@ -913,6 +1038,7 @@ export class RoomScene extends Phaser.Scene {
     this.apply(this.story.update(now));
     // The held glasses follow their holder's anchor as it is drawn now.
     this.dresser?.follow();
+    this.bowl?.follow();
     this.reportGlassesClear();
   }
 
@@ -996,6 +1122,15 @@ export class RoomScene extends Phaser.Scene {
             case 'gust':
               gameSound.gustBlew();
               break;
+            case 'sun-catch':
+              gameSound.sunCaught();
+              break;
+            case 'bowl-down':
+              gameSound.bowlSetDown();
+              break;
+            case 'pocket':
+              gameSound.pocketRustled();
+              break;
           }
           break;
         case 'cats-upright':
@@ -1046,6 +1181,52 @@ export class RoomScene extends Phaser.Scene {
           break;
         case 'cat-voice':
           gameSound.catTapped(effect.cat);
+          break;
+        case 'child-voice':
+          this.actor(this.active).cheer();
+          gameSound.catTapped(this.active);
+          break;
+        case 'tap-kept':
+          for (const cat of this.cats) {
+            if (effect.cats === 'both' || cat.name === this.active) {
+              this.supersede(cat.name);
+            }
+          }
+          break;
+        case 'patch-glide':
+          this.patch?.glideTo(effect.to, () => {
+            this.apply(this.story.report({ kind: 'patch-settled' }, this.playClock.now()));
+          });
+          break;
+        case 'chase':
+          this.startChase(effect.lead);
+          break;
+        case 'bowl-take':
+          this.holdBowl(() => helenka?.hand());
+          break;
+        case 'bowl-lower':
+          this.lowerBowl();
+          break;
+        case 'bowl-set':
+          this.bowl?.setDown();
+          break;
+        case 'gather':
+          this.gather();
+          break;
+        case 'lick':
+          this.lickSoon();
+          break;
+        case 'bowl-nudge':
+          this.nudgeBowl();
+          break;
+        case 'bite':
+          this.startBite();
+          break;
+        case 'share':
+          this.startShare();
+          break;
+        case 'treat-drop':
+          this.dropTreat();
           break;
         case 'push-basket':
           this.requestStep(STEP_TURN['push-basket'], () => {
@@ -1137,9 +1318,13 @@ export class RoomScene extends Phaser.Scene {
           helenka?.appear(effect.at, effect.facing);
           break;
         case 'helenka-walk':
-          helenka?.walkTo(effect.to, () => {
-            this.apply(this.story.report({ kind: 'helenka-arrived' }, this.playClock.now()));
-          });
+          helenka?.walkTo(
+            effect.to,
+            () => {
+              this.apply(this.story.report({ kind: 'helenka-arrived' }, this.playClock.now()));
+            },
+            effect.behindCats === true,
+          );
           break;
         case 'helenka-face':
           helenka?.face(effect.facing);
@@ -1195,23 +1380,24 @@ export class RoomScene extends Phaser.Scene {
     if (this.dresser) {
       this.updateFurniture(this.dresser.staging());
     }
-    const result = resolveTap(
-      point,
-      this.cats.map((cat) => ({
-        name: cat.name,
-        position: cat.getPosition(),
-        rig: cat.rig,
-        depth: cat.depth(),
-        // As drawn in the frame on screen, squash of a hop included.
-        parts: drawn[cat.name],
-        lying: cat.isLying(),
-        masks: this.masks[cat.name],
-      })),
-      this.props?.spots() ?? [],
-      [...this.helenkaArt(), ...this.furniture],
-    );
+    const cats = this.cats.map((cat) => ({
+      name: cat.name,
+      position: cat.getPosition(),
+      rig: cat.rig,
+      depth: cat.depth(),
+      // As drawn in the frame on screen, squash of a hop included.
+      parts: drawn[cat.name],
+      lying: cat.isLying(),
+      masks: this.masks[cat.name],
+    }));
+    const props = this.props?.spots() ?? [];
+    const others = [...this.helenkaArt(), ...this.furniture];
+    // What is painted under the finger, if anything is.
+    const painted = drawnHit(point, cats, props, others);
+    const tapped = resolveTap(point, cats, props, others);
+    const result = this.inView(tapped, this.active);
     const motions = this.motions();
-    const { active, action } = planTap(result, this.active, motions, AREAS, SILL);
+    const { active, action } = this.plan(result, this.active, motions);
     const thing = tappedThing(result, this.active, motions, action, AREAS);
     // A floor tap predicted to end in a head bump is not noticed now: its
     // walk records it when, and only if, it starts (BumpWalks).
@@ -1219,14 +1405,22 @@ export class RoomScene extends Phaser.Scene {
     // The one value the tap's time lives in, carried to every notice of the
     // play it starts (see Tap in src/game/play.ts).
     this.tapSeq += 1;
-    const tap: Tap = { result, at: this.playClock.now(), predictsBump, seq: this.tapSeq };
+    // Kept as it was made: where its walk may end is worked out when that starts.
+    const tap: Tap = { result: tapped, at: this.playClock.now(), predictsBump, seq: this.tapSeq };
     // Every other tap keeps the run of the thing it went to going, whatever
     // it then does; only the end of a real interaction counts (tappedThing).
     if (thing && !predictsBump) {
       this.notice(thing, true, tap.at);
     }
-    // Near the dresser (scene 2) or the box (scene 4) the story may take the tap.
-    const told = boxTap(storyTap(result, point, DRESSER_ZONE), point, BOX_ZONE);
+    // Near the dresser (scene 2), the box (scene 4, as it is drawn now), the
+    // sun patch (scene 5) or the bowl (scene 6) the story may take the tap.
+    const boxShift = this.props?.boxShift() ?? 0;
+    const told =
+      this.sceneTap(result, point, painted) ??
+      boxTap(storyTap(result, point, DRESSER_ZONE), point, {
+        ...BOX_ZONE,
+        x: BOX_ZONE.x + boxShift,
+      });
     if (this.story.handlesTap(told)) {
       this.tapping = pointer;
       try {
@@ -1245,7 +1439,7 @@ export class RoomScene extends Phaser.Scene {
     const moves = movesCat(action);
     if (
       busy &&
-      ((this.storyTurn && moves) ||
+      ((this.walksWait() && moves) ||
         this.scripted.has(busy) ||
         this.claimed.has(busy) ||
         this.waiting.isTaken(busy))
@@ -1258,7 +1452,7 @@ export class RoomScene extends Phaser.Scene {
       this.actor(busy).cheer();
       gameSound.catTapped(busy);
       if (moves) {
-        this.waiting.intend(busy, action.kind === 'wait' ? { ...tap, result: action.tap } : tap);
+        this.waiting.intend(busy, tap);
       }
       return;
     }
@@ -1274,6 +1468,88 @@ export class RoomScene extends Phaser.Scene {
     }
     this.execute(action, tap);
   };
+
+  /**
+   * A tap on the sun patch (scene 5) or the bowl (scene 6), if the story now
+   * takes such taps and this is one; `painted`: the frontmost drawing under
+   * the finger.
+   */
+  private sceneTap(
+    result: TapResult,
+    point: Point,
+    painted: { readonly result: TapResult; readonly depth: number } | undefined,
+  ): StoryTap | undefined {
+    const { masks } = this.furnitureSource;
+    const bowl = this.bowl?.drawn();
+    if (bowl && this.story.handlesTap({ kind: 'bowl' })) {
+      const eater = this.eaterAt(point, bowl);
+      const covered = coversBowl(painted, this.bowl?.drawnDepth() ?? 0, eater);
+      const drawn = paintedAt(this.bowl?.parts(masks) ?? [], masks, [point.x, point.y]);
+      const tap = bowlTap(result, point, bowl, { drawn, painted: painted !== undefined, covered });
+      if (tap) {
+        return tap;
+      }
+    }
+    if (this.patch?.shown() && this.story.handlesTap({ kind: 'sun-patch' })) {
+      const drawn = paintedAt(this.patch.parts(masks), masks, [point.x, point.y]);
+      return patchTap(result, point, this.patch.rect(), { drawn, painted: painted !== undefined });
+    }
+    return undefined;
+  }
+
+  /** The child's cat if it eats from the bowl now and its lowered head is under the finger. */
+  private eaterAt(point: Point, bowl: Rect): CatName | undefined {
+    const child = this.bowlCats()?.child;
+    const eats = child?.holds('eat') && mouthAtBowl(child.mouth(), bowl);
+    if (!child || !eats) {
+      return undefined;
+    }
+    const { name, rig } = child;
+    return headAt(rig, this.drawn.get()[name], this.masks[name], point) ? name : undefined;
+  }
+
+  /**
+   * What no walk of free play may end in front of, while the story has the
+   * companion seated (scene 6): the bowl (its place, before it stands there)
+   * and the companion's seat, whatever the companion does there. After the
+   * scene the empty bowl is in nobody's way.
+   */
+  private view(): InView {
+    return this.seated === undefined
+      ? {}
+      : { bowl: this.bowl?.rect() ?? bowlRect(BOWL_X), seat: SEAT };
+  }
+
+  /** A floor tap of `cat` as its walk may end (view). */
+  private inView(result: TapResult, cat: CatName): TapResult {
+    return result.kind === 'floor'
+      ? { kind: 'floor', point: besideView(result.point, this.view(), AREAS[cat]) }
+      : result;
+  }
+
+  /** planTap, with every end it plans kept clear of what must stay in view (clearEnd). */
+  private plan(
+    result: TapResult,
+    active: CatName,
+    motions: Readonly<Record<CatName, CatMotion>>,
+  ): TapPlan {
+    const plan = planTap(result, active, motions, AREAS, SILL);
+    const { action } = plan;
+    const them = motions[otherName(active)];
+    const other = them.onSill === true ? undefined : them.destination;
+    const clear = (end: Point): Point | undefined =>
+      clearEnd(end, this.view(), other, AREAS[active]);
+    const none: TapPlan = { active: plan.active, action: { kind: 'none' } };
+    if (action.kind === 'walk' || action.kind === 'climb') {
+      const target = clear(action.target);
+      return target ? { ...plan, action: { ...action, target } } : none;
+    }
+    if (action.kind === 'descend') {
+      const landing = clear(action.landing);
+      return landing ? { ...plan, action: { ...action, landing } } : none;
+    }
+    return plan;
+  }
 
   private motions(): Record<CatName, CatMotion> {
     return { naval: motion(this.actor('naval')), misia: motion(this.actor('misia')) };
@@ -1321,9 +1597,8 @@ export class RoomScene extends Phaser.Scene {
       case 'descend': {
         const cat = this.actor(action.cat);
         // The floor tap it jumps down for is still this tap.
-        const after: Tap = { ...tap, result: action.after };
         this.waiting.started(action.cat, tap);
-        cat.jumpTo(action.landing, 'floor', () => this.landed(cat, after));
+        cat.jumpTo(action.landing, 'floor', () => this.landed(cat, tap));
         return true;
       }
       case 'prop': {
@@ -1342,7 +1617,7 @@ export class RoomScene extends Phaser.Scene {
         const cat = this.actor(action.cat);
         gameSound.catTapped(action.cat);
         // Kept with the time it was made at, for whatever it starts later.
-        this.waiting.intend(action.cat, { ...tap, result: action.tap });
+        this.waiting.intend(action.cat, tap);
         if (!cat.isJumping() && action.point.x !== cat.getPosition().x) {
           cat.face(action.point.x < cat.getPosition().x ? -1 : 1);
         }
@@ -1356,7 +1631,9 @@ export class RoomScene extends Phaser.Scene {
 
   /** Plans a remembered tap of `cat` again, now that its turn has come. */
   private replay(cat: CatActor, tap: Tap): { action: TapAction; started: boolean } {
-    const { action } = planTap(tap.result, cat.name, this.motions(), AREAS, SILL);
+    // Worked out again: the bowl or the companion may have come since the tap.
+    const result = this.inView(tap.result, cat.name);
+    const { action } = this.plan(result, cat.name, this.motions());
     return { action, started: this.execute(action, tap) };
   }
 
@@ -1366,7 +1643,7 @@ export class RoomScene extends Phaser.Scene {
    * over). Returns whether the cat now does something.
    */
   private release(cat: CatActor): boolean {
-    const tap = this.waiting.turn(cat.name, this.storyTurn);
+    const tap = this.waiting.turn(cat.name, this.walksWait());
     return tap ? this.replay(cat, tap).started : false;
   }
 
@@ -1407,7 +1684,7 @@ export class RoomScene extends Phaser.Scene {
    */
   private landed(cat: CatActor, after?: Tap): boolean {
     // During the story's turn both are kept for when it is over.
-    const tap = this.waiting.turn(cat.name, this.storyTurn, after);
+    const tap = this.waiting.turn(cat.name, this.walksWait(), after);
     const replayed = tap ? this.replay(cat, tap) : undefined;
     // Only a walk or jump that really started keeps the turn; a reaction, an
     // empty route or a tap that came to nothing hands it on (handsOnTurn).
@@ -1436,7 +1713,9 @@ export class RoomScene extends Phaser.Scene {
     // Off the floor (on the windowsill, in the box) the other cat is out of the way.
     const obstacles = other.getPerch() !== 'floor' ? [] : [other.getPosition()];
     const route = walkRoute(walker.getPosition(), target, obstacles, AREAS[walker.name]);
-    if (route.points.length === 0) {
+    const end = route.points[route.points.length - 1];
+    // A walk cut short hides nothing either.
+    if (!end || (!route.reached && hides(end, this.view()))) {
       // Nowhere to go without coming too close: no walk at all (not even a
       // march on the spot). A resting cat turns towards the tap; a walking cat
       // keeps the walk it has, whose end releases a waiting cat as usual.
@@ -1531,7 +1810,8 @@ export class RoomScene extends Phaser.Scene {
   private approachForHeadbump(walker: CatActor, other: CatActor, tap: Tap): boolean {
     const here = walker.getPosition();
     const there = other.getPosition();
-    if (!other.isIdle() || !canHeadbump(here, there)) {
+    // A cat the story has seated (scene 6) stays as it sits: no greeting.
+    if (!other.isIdle() || this.scripted.has(other.name) || !canHeadbump(here, there)) {
       return false;
     }
     const spot = headbumpSpot(
@@ -1968,9 +2248,546 @@ export class RoomScene extends Phaser.Scene {
     });
   }
 
+  // -------------------------------------------------------------------------
+  // Scene 5: the sun patch. What happens comes from src/game/patch.ts.
+
   /**
-   * A hint while the child has not found the glasses (scene 2) or not
-   * tapped the box (scene 4). Returns whether it was shown now: a cat gives
+   * The tap being handled asked the story to move the cat, now or later: it
+   * is the cat's newest movement tap (TapQueue rule 6). A step the story
+   * starts by itself, or for a tap it kept (`tap-kept`), leaves the child's
+   * newer taps alone.
+   */
+  private supersede(cat: CatName): void {
+    if (this.tapping) {
+      this.waiting.supersede(cat, this.tapSeq);
+    }
+  }
+
+  /** Both cats run to the patch and pounce on it, within one turn of the story. */
+  private startChase(lead: 'child' | 'companion'): void {
+    const child = this.actor(this.active);
+    const companion = this.other(child);
+    if (!companion) {
+      return;
+    }
+    const first = lead === 'child' ? child : companion;
+    const second = lead === 'child' ? companion : child;
+    this.patch?.settle();
+    this.supersede(first.name);
+    this.supersede(second.name);
+    this.requestStep([first.name, second.name], () => {
+      this.chase(first, second);
+    });
+  }
+
+  /**
+   * The chase, planned from rest: both cats set off together when they stand
+   * on the floor and their ways keep clear of each other (planChase); else
+   * (one is up on the windowsill, their ways would cross) one after the
+   * other, each as a step of its own. Taps on either meanwhile are answered
+   * with its voice and a happy look, so it comes to rest (`claimed`).
+   */
+  private chase(first: CatActor, second: CatActor): void {
+    for (const cat of [first, second]) {
+      this.claimed.add(cat.name);
+    }
+    const resting = [first, second].every((cat) => cat.motion() === 'resting');
+    if (!resting) {
+      // A landing, a reaction, a walk just stopped: each ends by itself.
+      this.time.delayedCall(STEP_RETRY, () => {
+        this.chase(first, second);
+      });
+      return;
+    }
+    const target = this.patch?.middle() ?? SEAT;
+    const plan =
+      first.getPerch() === 'floor' && second.getPerch() === 'floor'
+        ? planChase(
+            {
+              naval: this.actor('naval').getPosition(),
+              misia: this.actor('misia').getPosition(),
+            },
+            target,
+            AREAS,
+          )
+        : undefined;
+    if (!plan) {
+      this.chaseInTurn(first, second, target);
+      return;
+    }
+    let running = 2;
+    for (const cat of [first, second]) {
+      this.scripted.add(cat.name);
+    }
+    for (const cat of [first, second]) {
+      const spot = catchSpot(target, plan[cat.name], cat.getPosition());
+      cat.runTo(spot.launch, () => {
+        this.pounce(cat, spot.land, spot.facing, () => {
+          running -= 1;
+          if (running === 0) {
+            this.chaseOver([first, second]);
+          }
+        });
+        return true;
+      });
+    }
+  }
+
+  /** The cats chase one after the other: the first onto the patch, then the second beside it. */
+  private chaseInTurn(first: CatActor, second: CatActor, target: Point): void {
+    this.claimed.clear();
+    const side = nearSide(first.getPosition().x, target);
+    const other: Side = side === 'left' ? 'right' : 'left';
+    const facing = (which: Side): 1 | -1 => catchSpot(target, which, target).facing;
+    this.sendOnStep(first, chaseStance(target, side), 'contact', () => {
+      this.pounce(first, first.getPosition(), facing(side), () => {
+        // Its part is over: from now on it may be asked to make room.
+        this.scripted.delete(first.name);
+        first.endStep();
+        // Its spot too is judged by where the first stands as it is planned.
+        const beside = (): Stance => chaseStance(target, other, first.getPosition());
+        this.sendOnStep(second, beside, 'free', () => {
+          this.pounce(second, second.getPosition(), facing(other), () => {
+            this.chaseOver([first, second]);
+          });
+        });
+      });
+    });
+  }
+
+  /**
+   * The last hop of a chase, onto `to`: the catch counts (and is heard) the
+   * moment the paws land, if they really land on the patch (the first to get
+   * there; it slips away then); then the cat crouches for a moment.
+   */
+  private pounce(cat: CatActor, to: Point, facing: 1 | -1, over: () => void): void {
+    cat.face(facing);
+    cat.jumpTo(to, 'floor', () => {
+      gameSound.jumpEnded(cat.name);
+      cat.face(facing);
+      const patch = this.patch;
+      if (patch?.shown() && onPatch(cat.getPosition(), patch.rect())) {
+        this.apply(this.story.report({ kind: 'patch-caught' }, this.playClock.now()));
+      }
+      cat.hold('reach-under', PatchShow.crouch, over);
+      return true;
+    });
+  }
+
+  private chaseOver(cats: readonly CatActor[]): void {
+    this.apply(this.story.report({ kind: 'chase-over' }, this.playClock.now()));
+    for (const cat of cats) {
+      this.endStep(cat);
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Scene 6: one bowl. What happens comes from src/game/bowl.ts.
+
+  /** The bowl goes wherever `hand` is drawn, in front of Mrs Helenka. */
+  private holdBowl(hand: () => Point | undefined): void {
+    const helenka = this.helenka;
+    if (!helenka) {
+      return;
+    }
+    this.bowl?.hold(() => ({
+      at: hand() ?? helenka.getPosition(),
+      depth: helenka.drawnDepth() + BOWL_HELD_DEPTH,
+    }));
+  }
+
+  /** As she bends down the bowl passes from her near hand to her far one, which reaches the floor. */
+  private lowerBowl(): void {
+    const helenka = this.helenka;
+    if (!helenka) {
+      return;
+    }
+    const since = this.playClock.now();
+    this.holdBowl(() => {
+      const t = Math.min(1, (this.playClock.now() - since) / HELENKA_POSE_CHANGE);
+      const near = helenka.hand();
+      const far = helenka.farHand();
+      return { x: near.x + (far.x - near.x) * t, y: near.y + (far.y - near.y) * t };
+    });
+  }
+
+  /** The companion and the child's cat of scene 6. */
+  private bowlCats(): { readonly child: CatActor; readonly companion: CatActor } | undefined {
+    const companion = this.seated === undefined ? undefined : this.actor(this.seated);
+    const child = companion && this.other(companion);
+    return companion && child ? { child, companion } : undefined;
+  }
+
+  /** Where the child's cat (left) and the companion (right) stand at the bowl as it stands now. */
+  private bowlStances(child: CatActor, companion: CatActor): BowlStances {
+    return bowlStances(
+      this.bowl?.middle() ?? SEAT.x,
+      { left: eatingReach(child), right: eatingReach(companion) },
+      headContact(bumping(child), bumping(companion), 0) ?? MIN_CAT_GAP,
+    );
+  }
+
+  /**
+   * The cats come for the bowl: the companion (the cat the child does not
+   * play at this moment, fixed from now on) to its seat, where it sits and
+   * stays the story's until the scene is over (TapQueue rule 5), then the
+   * child's cat to the bowl's place.
+   */
+  private gather(): void {
+    const companion = this.cats.find((cat) => cat.name !== this.active);
+    const child = companion && this.other(companion);
+    if (!companion || !child) {
+      return;
+    }
+    this.seated = companion.name;
+    this.waiting.takeOver(companion.name);
+    this.apply(
+      this.story.report({ kind: 'companion-seated', cat: companion.name }, this.playClock.now()),
+    );
+    this.requestStep([companion.name, child.name], () => {
+      this.walkTaps.delete(companion.name);
+      this.climbing.delete(companion.name);
+      const seat: Stance = { at: SEAT, facing: -1 };
+      this.sendOnStep(companion, seat, 'contact', () => {
+        companion.sitDown();
+        this.sendOnStep(
+          child,
+          () => this.bowlStances(child, companion).left,
+          'contact',
+          () => {
+            this.apply(this.story.report({ kind: 'gathered' }, this.playClock.now()));
+            this.endStep(child);
+            // Its part of the turn is over; it stays the story's (scripted).
+            this.turnPartOver(companion.name);
+          },
+        );
+      });
+    });
+  }
+
+  /** The same as soon as it rests (an idle twitch in the way ends), within a second or so. */
+  private lickSoon(tries = 8): void {
+    if (!this.companionLicks() && tries > 1) {
+      this.time.delayedCall(STEP_RETRY, () => {
+        this.lickSoon(tries - 1);
+      });
+    }
+  }
+
+  /** The companion licks its lips where it sits, heard as it is seen; returns whether it did. */
+  private companionLicks(): boolean {
+    const cats = this.bowlCats();
+    return (
+      cats?.companion.lick(() => {
+        gameSound.catLicks(cats.companion.name);
+      }) ?? false
+    );
+  }
+
+  /**
+   * The child's cat nudges the bowl a little towards the companion: only
+   * while it rests at the bowl (the child may have sent it elsewhere) and no
+   * turn runs. Then it steps after the bowl. Returns whether it did.
+   */
+  private nudgeBowl(): boolean {
+    const cats = this.bowlCats();
+    const bowl = this.bowl;
+    if (!cats || !bowl?.canNudge() || this.storyTurn) {
+      return false;
+    }
+    const { child, companion } = cats;
+    const stance = this.bowlStances(child, companion).left;
+    const at = child.getPosition();
+    const there = Math.hypot(at.x - stance.at.x, at.y - stance.at.y) <= AT_BOWL;
+    if (!there || child.getPerch() !== 'floor' || child.motion() !== 'resting') {
+      return false;
+    }
+    this.requestStep([child.name], () => {
+      this.scripted.add(child.name);
+      child.face(stance.facing);
+      child.hold('push', BowlShow.lean, () => {
+        gameSound.bowlNudged();
+        bowl.nudge(() => {
+          this.sendOnStep(
+            child,
+            () => this.bowlStances(child, companion).left,
+            'contact',
+            () => {
+              this.endStep(child);
+            },
+          );
+        });
+      });
+    });
+    return true;
+  }
+
+  /**
+   * A cat at the bowl (`side`) eats its next treat: its head goes down, and
+   * the treat is gone the moment its mouth is at the bowl (`eaten`: the one
+   * it ate, if any); it stays down for `ms`.
+   */
+  private eatFromBowl(
+    cat: CatActor,
+    side: Side,
+    ms: number,
+    eaten: () => void,
+    over: () => void,
+  ): void {
+    cat.hold('eat', ms, over, () => {
+      const rect = this.bowl?.rect();
+      const treat = this.bowl && nextTreat(this.bowl.treats(), side);
+      if (rect && treat !== undefined && mouthAtBowl(cat.mouth(), rect)) {
+        this.bowl?.eat(treat);
+        eaten();
+      }
+    });
+  }
+
+  /** Tells the story how many treats are left. */
+  private treatEaten(): void {
+    const left = this.bowl?.treats().length ?? 0;
+    this.apply(this.story.report({ kind: 'treat-eaten', left }, this.playClock.now()));
+  }
+
+  /** How long a cat's head stays down for one bite: as long as it is heard. */
+  private biteTime(cat: CatName): number {
+    const heard = gameSound.heardLength({ type: 'eat', cat });
+    return clipWait(BowlShow.bite, heard, BowlWaitMax.bite);
+  }
+
+  /** The child's cat walks to the bowl (wherever it is) and takes one bite. */
+  private startBite(): void {
+    const cats = this.bowlCats();
+    if (!cats) {
+      this.apply(this.story.report({ kind: 'bite-over' }, this.playClock.now()));
+      return;
+    }
+    const { child, companion } = cats;
+    this.supersede(child.name);
+    this.requestStep([child.name], () => {
+      this.sendOnStep(
+        child,
+        () => this.bowlStances(child, companion).left,
+        'contact',
+        () => {
+          this.eatFromBowl(
+            child,
+            'left',
+            this.biteTime(child.name),
+            () => {
+              gameSound.catEats(child.name);
+              this.treatEaten();
+            },
+            () => {
+              this.apply(this.story.report({ kind: 'bite-over' }, this.playClock.now()));
+              this.endStep(child);
+            },
+          );
+        },
+      );
+    });
+  }
+
+  /**
+   * The cats share: the child's cat comes to the bowl, the companion to its
+   * other side, they bump noses and eat what is left turn by turn (sharing in
+   * src/game/bowl.ts; never two heads down at once), then both are happy and
+   * the room is free play's again.
+   */
+  private startShare(): void {
+    const cats = this.bowlCats();
+    if (!cats) {
+      this.apply(this.story.report({ kind: 'shared' }, this.playClock.now()));
+      return;
+    }
+    const { child, companion } = cats;
+    this.supersede(child.name);
+    this.requestStep([child.name, companion.name], () => {
+      const stances = (): BowlStances => this.bowlStances(child, companion);
+      this.sendOnStep(
+        child,
+        () => stances().left,
+        'contact',
+        () => {
+          // At rest there (still the story's), so the companion's way is planned round it.
+          child.endStep();
+          this.sendOnStep(
+            companion,
+            () => stances().right,
+            'contact',
+            () => {
+              companion.endStep();
+              this.bumpNoses(child, companion);
+            },
+          );
+        },
+      );
+    });
+  }
+
+  /** Both bump noses over the bowl, from rest, then eat together. */
+  private bumpNoses(child: CatActor, companion: CatActor): void {
+    if (child.motion() !== 'resting' || companion.motion() !== 'resting') {
+      this.time.delayedCall(STEP_RETRY, () => {
+        this.bumpNoses(child, companion);
+      });
+      return;
+    }
+    let moving = 2;
+    const settled = (): void => {
+      moving -= 1;
+      if (moving === 0) {
+        this.eatTogether(child, companion);
+      }
+    };
+    child.headbump(1, settled);
+    companion.headbump(-1, settled);
+    gameSound.catsHeadbump(child.name, companion.name);
+  }
+
+  private eatTogether(child: CatActor, companion: CatActor): void {
+    const turns = sharing(this.bowl?.treats().length ?? 0, companion.name);
+    this.apply(this.story.report({ kind: 'eating', treats: turns.length }, this.playClock.now()));
+    const alone = turns.length === 1;
+    let heard = false;
+    let ended = false;
+    /** The crunching of both ends as the last treat goes (at the latest with the last turn). */
+    const eaten = (): void => {
+      if (!ended) {
+        ended = true;
+        gameSound.catsEaten();
+      }
+    };
+    const turn = (i: number): void => {
+      const left = this.bowl?.treats() ?? [];
+      // A bite that reached no treat has another turn after the others, once.
+      const name = left.length === 0 ? undefined : (turns[i] ?? turns[i - turns.length]);
+      if (name === undefined) {
+        // However the turns went, the bowl ends empty.
+        for (const treat of left) {
+          this.bowl?.eat(treat);
+        }
+        eaten();
+        this.beHappy([child, companion], () => {
+          this.sceneSixOver();
+          this.apply(this.story.report({ kind: 'shared' }, this.playClock.now()));
+          this.endStep(child);
+          this.endStep(companion);
+        });
+        return;
+      }
+      const cat = this.actor(name);
+      const dip = alone ? this.biteTime(name) : BowlShow.dip;
+      // The other's turn begins once this head is up again: not before, however
+      // late the frames come.
+      let bitten = false;
+      this.whenDone(
+        alone ? dip + BowlShow.turn : BowlShow.turn,
+        () => bitten && cat.motion() === 'resting',
+        () => {
+          turn(i + 1);
+        },
+      );
+      this.eatFromBowl(
+        cat,
+        cat === child ? 'left' : 'right',
+        dip,
+        () => {
+          if (alone) {
+            gameSound.catEats(name);
+          } else if (!heard) {
+            heard = true;
+            gameSound.catsEat();
+          }
+          if (this.bowl?.treats().length === 0) {
+            eaten();
+          }
+          this.treatEaten();
+        },
+        () => {
+          bitten = true;
+          cat.endStep();
+        },
+      );
+    };
+    turn(0);
+  }
+
+  /**
+   * Runs `then` after `ms` and, however late the frames come, not before
+   * `done` (an animation that took longer has ended).
+   */
+  private whenDone(ms: number, done: () => boolean, then: () => void): void {
+    this.time.delayedCall(ms, () => {
+      if (done()) {
+        then();
+      } else {
+        this.whenDone(STEP_RETRY, done, then);
+      }
+    });
+  }
+
+  /** The cats are happy for a moment, then `then`, once their reactions have ended. */
+  private beHappy(cats: readonly CatActor[], then: () => void): void {
+    for (const cat of cats) {
+      cat.react();
+    }
+    this.whenDone(BowlShow.happy, () => cats.every((cat) => cat.motion() === 'resting'), then);
+  }
+
+  /** The story lets the companion go: both cats are the child's to play with again. */
+  private sceneSixOver(): void {
+    if (this.seated !== undefined) {
+      this.waiting.giveBack(this.seated);
+    }
+    this.seated = undefined;
+  }
+
+  /** Where the treat from Mrs Helenka's pocket lands: under the companion's bent head. */
+  private pocketTreatSpot(): Point {
+    const companion = this.bowlCats()?.companion;
+    return companion
+      ? droppedTreat(companion.getPosition(), companion.facing(), eatingReach(companion))
+      : SEAT;
+  }
+
+  /** A treat falls from her hand; the companion eats it where it sits, and is happy. */
+  private dropTreat(): void {
+    const companion = this.bowlCats()?.companion;
+    const helenka = this.helenka;
+    const bowl = this.bowl;
+    if (!companion || !helenka || !bowl) {
+      this.apply(this.story.report({ kind: 'companion-fed' }, this.playClock.now()));
+      return;
+    }
+    this.requestStep([companion.name], () => {
+      const depth = companion.drawnDepth() + CARRIED_DEPTH;
+      bowl.drop(helenka.hand(), this.pocketTreatSpot(), depth, () => {
+        gameSound.treatDropped();
+        const ms = this.biteTime(companion.name);
+        companion.hold(
+          'eat',
+          ms,
+          () => {
+            this.beHappy([companion], () => {
+              this.sceneSixOver();
+              this.apply(this.story.report({ kind: 'companion-fed' }, this.playClock.now()));
+              this.endStep(companion);
+            });
+          },
+          () => {
+            bowl.eatLoose();
+            gameSound.catEats(companion.name);
+          },
+        );
+      });
+    });
+  }
+
+  /**
+   * A hint while the child has not found the glasses (scene 2), not tapped
+   * the box (scene 4), the sun patch (scene 5) or the bowl (scene 6). Returns whether it was shown now: a cat gives
    * its look only at rest (on the floor or the windowsill). The narrator's
    * line waits only for short-lived states; when it cannot be heard now
    * (audio still locked, no exported audio) it is skipped, so the hints
@@ -2010,6 +2827,10 @@ export class RoomScene extends Phaser.Scene {
       case 'look':
       case 'tremble':
       case 'box-look':
+      case 'shimmer':
+      case 'patch-look':
+      case 'nudge':
+      case 'lick':
         return undefined;
     }
     return undefined;
@@ -2054,6 +2875,20 @@ export class RoomScene extends Phaser.Scene {
         const cat = this.actor(this.active);
         return cat.lookAt(BOX_MIDDLE, this.scripted.has(cat.name));
       }
+      case 'shimmer':
+        return this.patch?.shimmer() ?? false;
+      case 'patch-look': {
+        // The companion looks at the patch where it lies now.
+        const companion = this.cats.find((cat) => cat.name !== this.active);
+        const x = this.patch?.middle().x;
+        return (
+          (x !== undefined && companion?.lookAt(x, this.scripted.has(companion.name))) ?? false
+        );
+      }
+      case 'nudge':
+        return this.nudgeBowl();
+      case 'lick':
+        return this.companionLicks();
       case 'narrator':
       case 'scared-line':
         return false;
@@ -2226,6 +3061,15 @@ export class RoomScene extends Phaser.Scene {
       }
     };
     walkOn(route);
+  }
+
+  /**
+   * Whether the child's movement taps are only kept for now: during the
+   * story's turn, and while the story still owes a step for an earlier tap
+   * (Story.owesStep), so no walk starts only to be cut short by that step.
+   */
+  private walksWait(): boolean {
+    return this.storyTurn || this.story.owesStep();
   }
 
   /**

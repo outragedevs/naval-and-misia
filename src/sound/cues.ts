@@ -34,6 +34,14 @@ export const Cue = {
   boxIn: 'obj-box-in',
   boxTremble: 'obj-box-tremble',
   purrDeep: 'cat-purr-deep',
+  sunCatch: 'obj-sun-catch',
+  bowlDown: 'obj-bowl-down',
+  bowlNudge: 'obj-bowl-nudge',
+  lick: 'cat-lick',
+  eat: 'cat-eat',
+  eatTwo: 'cat-eat-two',
+  pocket: 'hum-pocket',
+  treatDrop: 'obj-treat-drop',
 } as const;
 
 /** Mrs Helenka's hums by mood: no words, only mumbles. */
@@ -46,8 +54,8 @@ export const HELENKA_HUM = {
 
 /**
  * The narrator's lines: the wake-up's (scene 0), the hint for the glasses
- * (scene 2) and the hint that a cat hiding in the box is scared (scene 4;
- * the suffix names the cat in the box).
+ * (scene 2), the hint that a cat hiding in the box is scared (scene 4; the
+ * suffix names the cat in the box) and the counting of the sharing (scene 6).
  */
 export const NARRATOR = {
   wake: 'n-wake',
@@ -56,6 +64,7 @@ export const NARRATOR = {
   glasses: 'n-hint-glasses',
   'scared-naval': 'n-hint-scared-naval',
   'scared-misia': 'n-hint-scared-misia',
+  share: 'n-share',
 } as const;
 
 /** Each cat's voice when tapped: its trills and meows. */
@@ -104,4 +113,13 @@ export const USED_CUES: readonly string[] = [
   Cue.purrDeep,
   NARRATOR['scared-naval'],
   NARRATOR['scared-misia'],
+  Cue.sunCatch,
+  Cue.bowlDown,
+  Cue.bowlNudge,
+  Cue.lick,
+  Cue.eat,
+  Cue.eatTwo,
+  Cue.pocket,
+  Cue.treatDrop,
+  NARRATOR.share,
 ];

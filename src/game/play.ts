@@ -629,26 +629,7 @@ export function resolveTap(
   props: readonly PropSpot[] = [],
   others: readonly ArtSpot[] = [],
 ): TapResult {
-  const art: ArtHit[] = [
-    ...cats
-      .filter((cat) => onDrawnShape(cat, point))
-      .map((cat) => ({
-        result: { kind: 'cat', cat: cat.name } as const,
-        depth: drawDepth(cat.name, cat.depth),
-        stacking: STACKING.indexOf(cat.name),
-      })),
-    ...props.flatMap((prop) => {
-      const depth = propArtDepth(prop, point);
-      return depth === undefined
-        ? []
-        : [{ result: { kind: 'prop', prop: prop.id, point } as const, depth, stacking: -1 }];
-    }),
-    ...others.flatMap((other) => {
-      const depth = artDepth(other.parts, other.masks, point);
-      return depth === undefined ? [] : [{ result: other.result, depth, stacking: -1 }];
-    }),
-  ];
-  const front = art.sort((a, b) => b.depth - a.depth || b.stacking - a.stacking)[0];
+  const front = drawnHit(point, cats, props, others);
   if (front) {
     return front.result;
   }
@@ -671,6 +652,38 @@ export function resolveTap(
     return { kind: 'prop', prop: nearProp.id, point };
   }
   return point.y < FLOOR_LINE ? { kind: 'none' } : { kind: 'floor', point };
+}
+
+/**
+ * The frontmost drawing under the finger, with the depth it is drawn at: the
+ * first rule of {@link resolveTap}, undefined where nothing is painted.
+ */
+export function drawnHit(
+  point: Point,
+  cats: readonly CatSpot[],
+  props: readonly PropSpot[] = [],
+  others: readonly ArtSpot[] = [],
+): { readonly result: TapResult; readonly depth: number } | undefined {
+  const art: ArtHit[] = [
+    ...cats
+      .filter((cat) => onDrawnShape(cat, point))
+      .map((cat) => ({
+        result: { kind: 'cat', cat: cat.name } as const,
+        depth: drawDepth(cat.name, cat.depth),
+        stacking: STACKING.indexOf(cat.name),
+      })),
+    ...props.flatMap((prop) => {
+      const depth = propArtDepth(prop, point);
+      return depth === undefined
+        ? []
+        : [{ result: { kind: 'prop', prop: prop.id, point } as const, depth, stacking: -1 }];
+    }),
+    ...others.flatMap((other) => {
+      const depth = artDepth(other.parts, other.masks, point);
+      return depth === undefined ? [] : [{ result: other.result, depth, stacking: -1 }];
+    }),
+  ];
+  return art.sort((a, b) => b.depth - a.depth || b.stacking - a.stacking)[0];
 }
 
 /**

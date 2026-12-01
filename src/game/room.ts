@@ -142,17 +142,23 @@ export function backgroundEdges(layout: RoomLayout): { top: EdgePaint; bottom: E
 
 /**
  * The light states the room goes through in this preview: it opens in
- * compose.py's "morning" (dim light, curtains and window closed) and turns
- * "sunny" in scene 3, when Mrs Helenka opens the curtains and the window
+ * compose.py's "morning" (dim light, curtains and window closed), turns
+ * "sunny" in scene 3, when Mrs Helenka opens the curtains and the window,
+ * and "cloudy" at the end of scene 5, when the sun dims: the morning's dim
+ * light again, with the curtains and the window open and no sun patch
  * (docs/scenario-preview-1.md).
  */
-export type RoomLight = 'morning' | 'sunny';
+export type RoomLight = 'morning' | 'sunny' | 'cloudy';
 
 /** The light the room opens in. */
 export const START_LIGHT: RoomLight = 'morning';
 
 /** Light overlay file (art/room/light/light-<name>.svg) of each state, as compose.py names it. */
-export const LIGHT_FILES: Readonly<Record<RoomLight, string>> = { morning: 'dim', sunny: 'sunny' };
+export const LIGHT_FILES: Readonly<Record<RoomLight, string>> = {
+  morning: 'dim',
+  sunny: 'sunny',
+  cloudy: 'dim',
+};
 
 /** In which light states a room prop is shown. */
 export type PropShows = 'always' | RoomLight;
@@ -165,7 +171,7 @@ export type PropShows = 'always' | RoomLight;
  * hidden under the dresser in both states (`glasses-peek`; scene 2 brings
  * them out, see DresserView), and the basket blocks the gap until scene 2
  * moves it (see {@link BLOCKING_PROPS}). The bowl and the treats of
- * compose.py's "sunny" belong to scenes 5 and 6 and are not shown yet.
+ * compose.py's "sunny" come in scene 6 ({@link SERVED_DRAWINGS}).
  */
 export const ROOM_PROPS: readonly { readonly name: string; readonly shows: PropShows }[] = [
   { name: 'rug', shows: 'always' },
@@ -282,7 +288,18 @@ export const STATE_DRAWINGS = ['cup-fallen', 'glasses'] as const;
  */
 export const HELD_DRAWINGS = ['glasses-held'] as const;
 
-/** Prop file names the room needs, state and held drawings included (each loaded once). */
+/**
+ * Drawings Mrs Helenka brings into the room in scene 6 (BowlView): the bowl,
+ * set down where that scene needs it (`bowlRect` in bowl.ts), and its treats.
+ */
+export const SERVED_DRAWINGS = ['bowl', 'treat'] as const;
+
+/** Prop file names the room needs, state, held and served drawings included (each loaded once). */
 export function roomPropFiles(): string[] {
-  return [...ROOM_PROPS.map(({ name }) => name), ...STATE_DRAWINGS, ...HELD_DRAWINGS];
+  return [
+    ...ROOM_PROPS.map(({ name }) => name),
+    ...STATE_DRAWINGS,
+    ...HELD_DRAWINGS,
+    ...SERVED_DRAWINGS,
+  ];
 }

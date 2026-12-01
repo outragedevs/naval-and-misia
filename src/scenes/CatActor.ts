@@ -23,6 +23,7 @@ import { PendingCompletions } from '../game/completions';
 import { drawnUpright } from '../game/shape';
 import { behindRim, BOX_JUMP_LIFT, boxRim } from '../game/sun';
 import { companionLook, companionLooks } from '../game/glasses';
+import { POUNCE_LIFT, POUNCE_TIME, runDuration } from '../game/patch';
 import type { Motion } from '../game/step-walk';
 import { RigView } from './RigView';
 import { tweenGait, tweenPose } from './poseTweens';
@@ -49,6 +50,8 @@ const Timing = {
   happyHold: 900,
   squash: 130,
   step: 210,
+  /** The same while it runs (scene 5). */
+  runStep: 110,
   headbumpIn: 380,
   headbumpHold: 750,
   blink: 140,
@@ -57,7 +60,7 @@ const Timing = {
   wiggle: 260,
   /** A jump up onto the windowsill and one down from it. */
   jumpUp: 560,
-  jumpDown: 480,
+  jumpDown: POUNCE_TIME,
   /** Crouch before the jump and squash at the landing, each way. */
   jumpSquash: 110,
   /** One breath of a sleeping cat: in, then out again. */
@@ -68,6 +71,8 @@ const Timing = {
   /** A stir in its sleep: the ear twitch eases in, holds and eases back. */
   stir: 240,
   stirHold: 260,
+  /** Licking its lips: the head dips a little, twice (scene 6). */
+  lick: 170,
   /** Answering the other cat's stir: the head lifts, holds and sinks back. */
   answer: 420,
   answerHold: 900,
@@ -77,7 +82,7 @@ const Timing = {
 const BREATH = { x: 0.012, y: 0.028 } as const;
 
 /** How far a jump rises above the straight line between its ends, in art units. */
-const JUMP_LIFT = { up: 70, down: 36, box: BOX_JUMP_LIFT } as const;
+const JUMP_LIFT = { up: 70, down: POUNCE_LIFT, box: BOX_JUMP_LIFT } as const;
 
 /**
  * One cat's behaviour: shows poses through a {@link RigView} and animates
@@ -90,6 +95,8 @@ export class CatActor {
   private current: PoseState;
   private rest: RestPose = 'stand';
   private activity: Activity = 'idle';
+  /** The pose of the last hold, once it is in it (holds). */
+  private held: string | undefined;
   private perch: Perch = 'floor';
   /** Drawn behind the box's front edge: in the box, or jumping in or out below its rim. */
   private behindRim = false;
@@ -346,6 +353,23 @@ export class CatActor {
    * walk short (a new walk, a jump, a reaction), never both.
    */
   walkTo(target: Point, onArrive?: () => boolean, facing?: 1 | -1, onCancel?: () => void): void {
+    this.travel(target, 'walk', onArrive, facing, onCancel);
+  }
+
+  /** Runs to `target` (scene 5's chase): faster than a walk and at an even pace. */
+  runTo(target: Point, onArrive: () => boolean): void {
+    this.travel(target, 'run', onArrive);
+  }
+
+  private travel(
+    target: Point,
+    pace: 'walk' | 'run',
+    onArrive?: () => boolean,
+    facing?: 1 | -1,
+    onCancel?: () => void,
+  ): void {
+    const run = pace === 'run';
+    const step = run ? Timing.runStep : Timing.step;
     // The next leg of a walk (started while the last one ends) or a new
     // target for a walking cat: the cat walks on, and so do its footsteps.
     const continuing = this.legEnding || this.activity === 'walking';
@@ -363,8 +387,8 @@ export class CatActor {
 
     const stepA = this.pose(this.carrying ? 'carry-walk-a' : 'walk-a');
     const stepB = this.pose(this.carrying ? 'carry-walk-b' : 'walk-b');
-    this.animateTo(stepA, Timing.step / 2, () => {
-      this.gaitTween = tweenGait(this.scene, stepA, stepB, Timing.step, (pose) => {
+    this.animateTo(stepA, step / 2, () => {
+      this.gaitTween = tweenGait(this.scene, stepA, stepB, step, (pose) => {
         this.display(pose);
       });
     });
@@ -373,8 +397,8 @@ export class CatActor {
     this.moveTween = this.scene.tweens.add({
       targets: travel,
       t: 1,
-      duration: walkDuration(start, target),
-      ease: 'Sine.easeInOut',
+      duration: run ? runDuration(start, target) : walkDuration(start, target),
+      ease: run ? 'Linear' : 'Sine.easeInOut',
       onUpdate: () => {
         this.position = {
           x: start.x + (target.x - start.x) * travel.t,
@@ -517,14 +541,23 @@ export class CatActor {
    * A step of the story (scene 2): the cat eases into `pose` (`push`,
    * `reach-under` for reaching under the dresser, `carry`) and holds it for `ms`, then
    * `done` runs with the cat still in the pose; the story's next step (a
-   * walk, or {@link CatActor.endStep}) takes it from there.
+   * walk, or {@link CatActor.endStep}) takes it from there. `reached` runs
+   * the moment the pose is in (a head at the bowl, scene 6).
    */
-  hold(pose: string, ms: number, done: () => void): void {
+  hold(pose: string, ms: number, done: () => void, reached?: () => void): void {
     this.interrupt();
     this.activity = 'holding';
+    this.held = undefined;
     this.animateTo(this.pose(pose), Timing.poseChange, () => {
+      this.held = pose;
+      reached?.();
       this.actionTimer = this.scene.time.delayedCall(ms, done);
     });
+  }
+
+  /** Whether the cat now holds `pose` for a step (hold), having got into it. */
+  holds(pose: string): boolean {
+    return this.activity === 'holding' && this.held === pose;
   }
 
   /**
@@ -534,7 +567,55 @@ export class CatActor {
   stay(pose: string): void {
     this.interrupt();
     this.activity = 'holding';
+    this.held = undefined;
     this.animateTo(this.pose(pose), Timing.poseChange);
+  }
+
+  /** A step of the story (scene 6): the cat sits down and rests so, until its next action. */
+  sitDown(): void {
+    this.legEnding = false;
+    this.interrupt();
+    this.activity = 'reacting';
+    this.rest = 'sit';
+    this.settle();
+  }
+
+  /**
+   * Scene 6: the cat licks its lips: its eyes closed happily, its head dips a
+   * little towards `eat`, twice, and goes back (a stand-in: no drawing shows
+   * a tongue). Under reduced motion one dip, switched and held. `licked`
+   * runs as the first dip is seen. Only a resting cat does it; returns
+   * whether it did.
+   */
+  lick(licked: () => void): boolean {
+    if (this.activity !== 'idle') {
+      return false;
+    }
+    const base = this.current;
+    const dip = withEyes(
+      addPoseDelta(base, this.pose('stand'), this.pose('eat'), 0.16, ['head']),
+      'eyes-happy',
+    );
+    this.activity = 'reacting';
+    const rested = (): void => {
+      this.display(base);
+      this.activity = 'idle';
+    };
+    if (this.reducedMotion) {
+      this.display(dip);
+      licked();
+      this.actionTimer = this.scene.time.delayedCall(Timing.lick * 4, rested);
+      return true;
+    }
+    this.animateTo(dip, Timing.lick, () => {
+      licked();
+      this.animateTo(base, Timing.lick, () => {
+        this.animateTo(dip, Timing.lick, () => {
+          this.animateTo(base, Timing.lick, rested);
+        });
+      });
+    });
+    return true;
   }
 
   /** What the cat is doing, as a step of the story sees it (stepStart). */

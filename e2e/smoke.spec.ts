@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { RendererMetadata } from '../playwright.config';
 import { longestWait } from '../src/game/glasses';
+import { longestBowlWait } from '../src/game/bowl';
+import { CATCHES, longestPatchWait } from '../src/game/patch';
 import { ComfortTiming, longestComfortWait } from '../src/game/sun';
 import {
   longestWait as longestWakeWait,
@@ -12,6 +14,7 @@ import { INDEX_WAIT } from '../src/sound/availability';
 import { computeLayout, SAFE_HEIGHT, SAFE_WIDTH } from '../src/game/layout';
 import { TEST_HOOK_PARAM } from '../src/test-hook';
 import { colorDistance, rgb, samplePixels, type Rgb } from './pixels';
+import { BASKET_ASIDE_X } from './late-scenes';
 import { captureGame, pauseClock, pickSleepingCat, runUntilWakeUpOver, wakeProgress } from './game';
 import {
   audioClock,
@@ -4128,9 +4131,9 @@ async function misiaDid(page: Page): Promise<string[]> {
   return Array.isArray(did) ? did.map(String) : [];
 }
 
-/** Both cats stand on the floor at rest, nobody hides: free play. */
+/** Scene 4 is over, both cats stand on the floor at rest, nobody hides: free play (scene 5 follows). */
 const freePlayAgain = (state: SunState): boolean =>
-  state.stage === 'done' &&
+  state.beat === 'sun-patch' &&
   state.hiding === null &&
   state.cats.every(
     (cat) => cat.perch === 'floor' && (cat.activity === 'idle' || cat.activity === 'fidgeting'),
@@ -4379,6 +4382,44 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
     ]);
     await advanceUntil(page, freePlayAgain, COMFORT_MAX);
 
+    expect(problems).toEqual([]);
+  });
+
+  test('goes on from scene 4 to 6: the sun patch, then one bowl, with no tap at all', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    const { canvas, view, look } = await openAtSun(page, viewport);
+    await advanceUntil(page, (state) => state.beat === 'comforting', SCENE_3_MAX);
+    await tapArt(page, canvas, view, SunProbe.boxWall);
+    await advanceUntil(page, freePlayAgain, COMFORT_MAX);
+    // The companion chases the patch by itself, again and again, until the sun dims...
+    await advance(page, longestPatchWait());
+    const bowl = await advanceUntil(page, (state) => state.beat === 'one-bowl', 90_000);
+    expect(bowl.light).toBe('cloudy');
+    // ...and the cats share the treats by themselves.
+    await advance(page, 30_000 + longestBowlWait());
+    const over = await advanceUntil(page, (state) => state.stage === 'done', 60_000);
+    expect(over.cats.every((cat) => cat.perch === 'floor')).toBe(true);
+    const events = (await soundEvents(page)).map(({ type }) => type);
+    expect(events.filter((type) => type === 'sun-catch')).toHaveLength(CATCHES);
+    for (const type of ['bowl-down', 'bowl-nudge', 'lick', 'eat-two', 'eat-two-end']) {
+      expect(events).toContain(type);
+    }
+    expect(events.indexOf('bowl-down')).toBeGreaterThan(events.lastIndexOf('sun-catch'));
+    // The room as scene 2 left it, to the end: no temple arm, the basket aside, the glasses on.
+    const dresser = await page.evaluate(() => {
+      const room = window.capturedGame?.scene.getScene('Room');
+      return {
+        arm: room?.children.getByName('glasses-peek')?.visible,
+        glasses: room?.children.getByName('glasses')?.visible,
+        basketX: room?.children.getByName('basket')?.x,
+      };
+    });
+    expect(dresser).toEqual({ arm: false, glasses: false, basketX: BASKET_ASIDE_X });
+    const { gap, behindBasket } = await glassesState(look);
+    expect({ gap, behindBasket }).toEqual({ gap: 0, behindBasket: 0 });
+    expect(await wears(page)).toBe(true);
     expect(problems).toEqual([]);
   });
 

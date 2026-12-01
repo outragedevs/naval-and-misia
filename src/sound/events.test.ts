@@ -13,6 +13,7 @@ import {
   type SoundAction,
   type SoundEvent,
   type StopAction,
+  SHARING,
   STROKING,
   Timing,
   walkLegEvents,
@@ -219,6 +220,15 @@ describe('actionsFor', () => {
       { type: 'box-in', cat: 'misia' },
       { type: 'box-tremble' },
       { type: 'comfort-purr', deep: true },
+      { type: 'sun-catch' },
+      { type: 'bowl-down' },
+      { type: 'bowl-nudge' },
+      { type: 'lick', cat: 'naval' },
+      { type: 'eat', cat: 'misia' },
+      { type: 'eat-two' },
+      { type: 'pocket' },
+      { type: 'treat-drop' },
+      { type: 'narrator', line: 'share' },
     ];
     const named = new Set(
       events.flatMap((event) => plays(actionsFor(event, always)).flatMap((p) => p.pool)),
@@ -317,8 +327,8 @@ describe('actionsFor', () => {
     expect(plays(actionsFor({ type: 'narrator', line: 'glasses' }, always))).toMatchObject([
       { channel: 'narrator', pool: ['n-hint-glasses'], restart: false, repeat: false },
     ]);
-    // The lines the game speaks so far: the wake-up's, the glasses hint and
-    // the hint about the scared cat in the box.
+    // The lines the game speaks so far: the wake-up's, the glasses hint, the
+    // hint about the scared cat in the box and the counting of the sharing.
     expect(USED_CUES.filter((id) => id.startsWith('n-'))).toEqual([
       'n-wake',
       'n-pick-naval',
@@ -326,11 +336,42 @@ describe('actionsFor', () => {
       'n-hint-glasses',
       'n-hint-scared-naval',
       'n-hint-scared-misia',
+      'n-share',
     ]);
     // A cat waking up yawns on its own yawn channel.
     expect(plays(actionsFor({ type: 'wake', cat: 'misia' }, never))).toMatchObject([
       { channel: 'yawn:misia', pool: ['cat-yawn'] },
     ]);
+  });
+
+  it('plays scene 5 and 6: the catch, the bowl, the bites, the treat and the counting', () => {
+    for (const [event, channel, cue] of [
+      [{ type: 'sun-catch' }, 'patch', 'obj-sun-catch'],
+      [{ type: 'bowl-nudge' }, 'bowl', 'obj-bowl-nudge'],
+      [{ type: 'lick', cat: 'naval' }, 'lick:naval', 'cat-lick'],
+      [{ type: 'eat', cat: 'misia' }, 'eat:misia', 'cat-eat'],
+      [{ type: 'pocket' }, 'helenka:hands', 'hum-pocket'],
+      [{ type: 'treat-drop' }, 'treat', 'obj-treat-drop'],
+      [{ type: 'narrator', line: 'share' }, 'narrator', 'n-share'],
+    ] as const) {
+      expect(plays(actionsFor(event, always))).toMatchObject([
+        { channel, pool: [cue], repeat: false, offset: 0 },
+      ]);
+    }
+    // The bowl is heard as it touches the floor, not after the clip's lead-in.
+    expect(plays(actionsFor({ type: 'bowl-down' }, always))).toMatchObject([
+      { channel: 'bowl', pool: ['obj-bowl-down'], offset: Timing.bowlDownOffset },
+    ]);
+    // The cats' eating ends with its own tag, so it ends nothing else.
+    const [both] = plays(actionsFor({ type: 'eat-two' }, always));
+    expect(both).toMatchObject({ channel: 'eat-two', pool: ['cat-eat-two'], tag: SHARING });
+    const [end] = actionsFor({ type: 'eat-two-end' }, always);
+    expect(end).toMatchObject({ op: 'stop', channel: 'eat-two', tag: SHARING });
+    // One cat's crunch never cuts the other's: each eats on its own channel.
+    const channels = CAT_NAMES.map(
+      (cat) => plays(actionsFor({ type: 'eat', cat }, always))[0]?.channel,
+    );
+    expect(new Set(channels).size).toBe(2);
   });
 
   it('ends the purr when either cat walks off after a head bump', () => {
@@ -374,6 +415,14 @@ describe('actionsFor', () => {
         'helenka:hands',
         'window',
         'gust',
+        'patch',
+        'bowl',
+        'eat-two',
+        'treat',
+        'eat:misia',
+        'eat:naval',
+        'lick:misia',
+        'lick:naval',
         'crawl:misia',
         'crawl:naval',
         'jump:misia',

@@ -25,8 +25,8 @@ The full list is in [`docs/design-principles.md`](docs/design-principles.md).
 
 ## What the room does today
 
-Scenes 0 to 4 of the scenario, the wake-up, free cat play, the glasses, sun
-and gust, and comforting, are playable:
+Scenes 0 to 6 of the scenario, the wake-up, free cat play, the glasses, sun
+and gust, comforting, the sun patch and one bowl, are playable:
 
 - The room opens with both cats asleep on the rug. A tap on a cat wakes it
   with a yawn and makes it the child's cat; the narrator names it, and the
@@ -69,6 +69,16 @@ and gust, and comforting, are playable:
   head bump, and free play goes on in the sunny room. Without a tap, the box
   trembles, the child's cat looks at it, the narrator says the friend seems
   scared, and later the child's cat goes to comfort it by itself.
+- Then the patch of sunlight wanders over the floor. A tap on it sends both
+  cats running; they pounce on it and it slips away. After four catches the
+  sun dims. Without a tap, the patch shimmers, the other cat looks at it, and
+  later the cats chase it by themselves.
+- Mrs Helenka sets down one bowl with six treats. The other cat sits apart
+  and licks its lips; the child's cat nudges the bowl towards it. A tap on
+  the bowl is one bite; a tap on the other cat lets them share, also after
+  some bites, and the narrator counts. If the child's cat eats everything,
+  Mrs Helenka gives the other cat a treat from her pocket. Without a tap, the
+  cats share by themselves.
 
 Where the finger lands on painted art, whatever is drawn in front answers, a
 cat or a prop; transparent parts of a drawing never count. Only off all art do
@@ -161,7 +171,9 @@ src/
     helenka.ts       pure rules for Mrs Helenka: her row, entrance and spot
     story.ts         the story as ordered beats (free play, Helenka enters, ...)
     sun.ts           scenes 3 and 4 as beats: sun and gust, comforting
-    hints.ts         the escalating hints scenes 2 and 4 share
+    patch.ts         scene 5 as a beat: the sun patch
+    bowl.ts          scene 6 as a beat: one bowl
+    hints.ts         the escalating hints scenes 2 and 4 to 6 share
   scenes/            Phaser scenes (Boot, Room), the actors (cats, Helenka),
                      RigView (any rigged character) and the props' animations
   content/           scenario data, kept separate from engine code

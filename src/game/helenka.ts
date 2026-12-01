@@ -24,7 +24,9 @@ export type HelenkaPose =
   | 'bend-down'
   | 'take'
   | 'delighted'
-  | 'reach-up';
+  | 'reach-up'
+  | 'pocket'
+  | 'give';
 
 /** Her exported rig and poses (art/helenka/export/helenka/). */
 export interface HelenkaArt {

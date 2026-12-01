@@ -497,3 +497,36 @@ describe('the tap queue rules', () => {
     expect(queue.isTaken('naval')).toBe(false);
   });
 });
+
+/** Naval's movement tap number `seq`. */
+const movement = (seq: number): ModelTap => ({ seq, cat: 'naval' });
+
+describe('a tap that asks the story for a movement (rule 6)', () => {
+  it('drops an older intent now, and refuses one that comes later from any path', () => {
+    const queue = new TapQueue<ModelTap>();
+    queue.intend('naval', movement(3));
+    queue.supersede('naval', 5);
+    expect(queue.has('naval')).toBe(false);
+    // The walk the story's turn stopped, the floor tap a jump down was for.
+    queue.intend('naval', movement(4));
+    expect(queue.turn('naval', false, movement(2))).toBeUndefined();
+    expect(queue.has('naval')).toBe(false);
+  });
+
+  it("keeps a newer intent, and the other cat's", () => {
+    const queue = new TapQueue<ModelTap>();
+    queue.intend('misia', movement(1));
+    queue.supersede('naval', 5);
+    queue.intend('naval', movement(6));
+    expect(queue.turn('naval', false)?.seq).toBe(6);
+    expect(queue.turn('misia', false)?.seq).toBe(1);
+  });
+
+  it('is forgotten when the room starts afresh', () => {
+    const queue = new TapQueue<ModelTap>();
+    queue.supersede('naval', 5);
+    queue.clear();
+    queue.intend('naval', movement(1));
+    expect(queue.has('naval')).toBe(true);
+  });
+});

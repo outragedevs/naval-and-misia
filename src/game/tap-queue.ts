@@ -29,6 +29,14 @@
  *    was for): nothing the child asked of it before runs while the story
  *    has it, and it is never handed a movement until the story lets it go.
  *
+ * 6. A tap that asks the story for a movement of a cat (a chase, a bite)
+ *    is that cat's newest movement tap: older ones are done with
+ *    ({@link TapQueue.supersede}), whatever path brings them later (the
+ *    floor tap a jump down was for); newer ones are kept as ever. So it is
+ *    from the tap on, also when the story only keeps it and the movement
+ *    starts later (a tap on the slipping patch, on the bowl during a bite);
+ *    until then newer intents wait for it as during the story's turn (rule 4).
+ *
  * So after any sequence of taps each cat ends at the destination of its
  * newest movement tap, carried out exactly once (rule 5 aside: a cat the
  * story took over forgets what it was asked before).
@@ -56,6 +64,8 @@ export class TapQueue<T extends { readonly seq: number }> {
   private readonly intents = new Map<CatName, T>();
   /** Cats the story has taken over (rule 5). */
   private readonly taken = new Set<CatName>();
+  /** Per cat, the newest tap that asked the story for a movement (rule 6). */
+  private readonly superseded = new Map<CatName, number>();
 
   /**
    * A movement tap the cat cannot carry out now (rule 1): it becomes the
@@ -63,7 +73,7 @@ export class TapQueue<T extends { readonly seq: number }> {
    * taken the cat over (rule 5).
    */
   intend(cat: CatName, tap: T): void {
-    if (this.taken.has(cat)) {
+    if (this.taken.has(cat) || tap.seq <= (this.superseded.get(cat) ?? -Infinity)) {
       return;
     }
     const pending = this.intents.get(cat);
@@ -103,6 +113,18 @@ export class TapQueue<T extends { readonly seq: number }> {
     return tap;
   }
 
+  /**
+   * The story moves the cat for the child's tap number `seq` (rule 6): a
+   * movement intent no newer than it is dropped, now or when it comes later.
+   */
+  supersede(cat: CatName, seq: number): void {
+    this.superseded.set(cat, Math.max(seq, this.superseded.get(cat) ?? -Infinity));
+    const pending = this.intents.get(cat);
+    if (pending && pending.seq <= seq) {
+      this.intents.delete(cat);
+    }
+  }
+
   /** Whether a movement intent is pending for the cat. */
   has(cat: CatName): boolean {
     return this.intents.has(cat);
@@ -131,5 +153,6 @@ export class TapQueue<T extends { readonly seq: number }> {
   clear(): void {
     this.intents.clear();
     this.taken.clear();
+    this.superseded.clear();
   }
 }

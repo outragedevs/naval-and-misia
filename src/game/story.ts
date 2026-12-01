@@ -181,14 +181,38 @@ export type StoryReport =
   /** Scene 3: the companion sits in the box, ears and eyes showing. */
   | { readonly kind: 'companion-hidden' }
   /** Scene 4: the comforting is over (head bump, both happy); free play goes on. */
-  | { readonly kind: 'comforted' };
+  | { readonly kind: 'comforted' }
+  /** Scene 5: the patch lies still where it was sent (`patch-glide`). */
+  | { readonly kind: 'patch-settled' }
+  /** Scene 5: a cat's pounce has landed on the patch, this very moment. */
+  | { readonly kind: 'patch-caught' }
+  /** Scene 5: both cats have run (or could not): the chase is over. */
+  | { readonly kind: 'chase-over' }
+  /**
+   * Scene 6: the companion (the cat the child does not play at that moment)
+   * is called to its seat: fixed from here until the scene is over.
+   */
+  | { readonly kind: 'companion-seated'; readonly cat: CatName }
+  /** Scene 6: both cats are at their places. */
+  | { readonly kind: 'gathered' }
+  /** Scene 6: the child's cat has taken a treat; `left`: the treats left in the bowl. */
+  | { readonly kind: 'treat-eaten'; readonly left: number }
+  /** Scene 6: the child's cat has finished its bite (or could not take one). */
+  | { readonly kind: 'bite-over' }
+  /** Scene 6: the cats have bumped noses and begin to eat together; `treats`: how many are left. */
+  | { readonly kind: 'eating'; readonly treats: number }
+  /** Scene 6: the bowl is empty, both cats are happy. */
+  | { readonly kind: 'shared' }
+  /** Scene 6: the companion has eaten the treat from Mrs Helenka's pocket. */
+  | { readonly kind: 'companion-fed' };
 
 /**
  * The narrator's lines the story asks for line by line (NARRATOR in
- * src/sound/cues.ts): the wake-up's (scene 0). The hints' lines (scene 2's
+ * src/sound/cues.ts): the wake-up's (scene 0) and the counting of the
+ * sharing (scene 6). The hints' lines (scene 2's
  * `glasses`, scene 4's `scared-<cat>`) go through the `hint` effect.
  */
-export type NarratorLine = 'wake' | 'pick-naval' | 'pick-misia';
+export type NarratorLine = 'wake' | 'pick-naval' | 'pick-misia' | 'share';
 
 /** Sounds the story asks for (see `src/sound/events.ts`). */
 export type StorySound =
@@ -205,15 +229,27 @@ export type StorySound =
   /** Scene 3: the curtains are drawn open, the window opened, a gust tugs the curtain. */
   | 'curtains'
   | 'window'
-  | 'gust';
+  | 'gust'
+  /** Scene 5: a paw pats the sun patch. */
+  | 'sun-catch'
+  /** Scene 6: the bowl is set down; a hand rustles in the apron pocket. */
+  | 'bowl-down'
+  | 'pocket';
 
 /**
  * A tap as the story sees it: what the finger hit, or `dresser` for a tap
  * near the dresser where the glasses are (see `storyTap` in glasses.ts),
  * which free play would not answer otherwise, or `box` for a tap on or
- * around the cardboard box (see `boxTap` in sun.ts).
+ * around the cardboard box (see `boxTap` in sun.ts), `sun-patch` for one on
+ * or near the patch of sunlight (see `patchTap` in patch.ts) and `bowl` for
+ * one on or near the bowl (see `bowlTap` in bowl.ts).
  */
-export type StoryTap = TapResult | { readonly kind: 'dresser' } | { readonly kind: 'box' };
+export type StoryTap =
+  | TapResult
+  | { readonly kind: 'dresser' }
+  | { readonly kind: 'box' }
+  | { readonly kind: 'sun-patch' }
+  | { readonly kind: 'bowl' };
 
 /** A hint that the glasses are there (design principle 11). */
 export type GlassesHint = 'wiggle' | 'look' | 'narrator';
@@ -225,8 +261,17 @@ export type GlassesHint = 'wiggle' | 'look' | 'narrator';
  */
 export type ComfortHint = 'tremble' | 'box-look' | 'scared-line';
 
+/** A hint that the sun patch can be chased (scene 5): it shimmers, the other cat looks at it. */
+export type PatchHint = 'shimmer' | 'patch-look';
+
+/**
+ * A hint that the treats can be shared (scene 6): the child's cat nudges the
+ * bowl a little towards the companion, the companion licks its lips.
+ */
+export type BowlHint = 'nudge' | 'lick';
+
 /** Every hint the story asks for (see hints.ts). */
-export type StoryHint = GlassesHint | ComfortHint;
+export type StoryHint = GlassesHint | ComfortHint | PatchHint | BowlHint;
 
 /** What a beat asks the scene to do. */
 export type StoryEffect =
@@ -238,8 +283,12 @@ export type StoryEffect =
   | { readonly kind: 'sound-end'; readonly sound: 'stroke' | 'stroke-hum' }
   /** Mrs Helenka becomes visible at `at` (off screen), facing that way. */
   | { readonly kind: 'helenka-appear'; readonly at: Point; readonly facing: 1 | -1 }
-  /** She walks to `to`; the scene reports `helenka-arrived` when she is there. */
-  | { readonly kind: 'helenka-walk'; readonly to: Point }
+  /**
+   * She walks to `to`; the scene reports `helenka-arrived` when she is
+   * there. `behindCats`: although she steps forward from her row, she is
+   * drawn behind every cat, so she hides none (scene 6, a short step).
+   */
+  | { readonly kind: 'helenka-walk'; readonly to: Point; readonly behindCats?: true }
   | { readonly kind: 'helenka-face'; readonly facing: 1 | -1 }
   /** She eases into a pose and holds it. */
   | { readonly kind: 'helenka-pose'; readonly pose: HelenkaPose }
@@ -310,8 +359,46 @@ export type StoryEffect =
    * The scene reports `comforted` when it is over.
    */
   | { readonly kind: 'comfort' }
+  /** Scene 5: the patch glides until its middle is at `to`; the scene reports `patch-settled`. */
+  | { readonly kind: 'patch-glide'; readonly to: Point }
+  /**
+   * Scene 5: both cats run to the patch and pounce, the child's cat first or
+   * (`lead`) the companion. The scene reports `patch-caught` the moment a
+   * pounce lands on the patch and `chase-over` when both have run.
+   */
+  | { readonly kind: 'chase'; readonly lead: 'child' | 'companion' }
+  /** Scene 6: Mrs Helenka has the bowl in her hand. */
+  | { readonly kind: 'bowl-take' }
+  /** Scene 6: she bends down with it (it goes over to her lower hand). */
+  | { readonly kind: 'bowl-lower' }
+  /** Scene 6: the bowl stands on the floor. */
+  | { readonly kind: 'bowl-set' }
+  /**
+   * Scene 6: the companion is called to its seat, the child's cat to the
+   * bowl. The scene reports `companion-seated` at once, naming the
+   * companion, and `gathered` once both are there.
+   */
+  | { readonly kind: 'gather' }
+  /** Scene 6: the companion licks its lips. */
+  | { readonly kind: 'lick' }
+  /** Scene 6: the child's cat, if it is at the bowl, nudges it towards the companion. */
+  | { readonly kind: 'bowl-nudge' }
+  /** Scene 6: the child's cat takes one bite (`treat-eaten`, `bite-over`). */
+  | { readonly kind: 'bite' }
+  /** Scene 6: the cats bump noses and eat together (`eating`, `treat-eaten`, `shared`). */
+  | { readonly kind: 'share' }
+  /** Scene 6: a treat falls from her hand; the companion eats it (`companion-fed`). */
+  | { readonly kind: 'treat-drop' }
   /** A tap the story hears without moving anyone: the cat answers with its voice. */
   | { readonly kind: 'cat-voice'; readonly cat: CatName }
+  /** The same for the child's cat, whichever it is, with a happy look. */
+  | { readonly kind: 'child-voice' }
+  /**
+   * The story keeps the tap being handled for later (a chase, a bite, the
+   * sharing): from now on it is the newest movement tap of both cats, or of
+   * the child's cat (TapQueue rule 6), although the movement starts later.
+   */
+  | { readonly kind: 'tap-kept'; readonly cats: 'both' | 'child' }
   /**
    * A sleeping cat wakes up and gets to its feet; `active`: it is the cat the
    * child plays from now on.
@@ -368,6 +455,8 @@ export interface Beat {
   tap(tap: StoryTap, now: number, at?: Point): StoryEffect[];
   /** Whether the story may go on to the next beat. */
   done(now: number): boolean;
+  /** Whether it has kept a tap (`tap-kept`) whose step is still to come. */
+  owesStep?(): boolean;
 }
 
 /** Runs the beats in order: each one until it is done, then the next. */
@@ -422,6 +511,11 @@ export class Story {
 
   tap(tap: StoryTap, now: number, at?: Point): StoryEffect[] {
     return this.current().tap(tap, now, at);
+  }
+
+  /** Whether the story owes the child a step it has kept (`tap-kept`): newer walks wait for it. */
+  owesStep(): boolean {
+    return this.current().owesStep?.() ?? false;
   }
 }
 
