@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { RendererMetadata } from '../playwright.config';
 import { longestWait } from '../src/game/glasses';
+import { longestComfortWait } from '../src/game/sun';
 import {
   longestWait as longestWakeWait,
   shortestWait as shortestWakeWait,
@@ -54,6 +55,7 @@ const Probe = {
    */
   misiaHeadAwake: { x: 1010, y: 570, width: 90, height: 60 },
   wall: { x: 420, y: 430 },
+  /** The window's middle: a closed curtain in the morning, the sky once scene 3 opened them. */
   windowSky: { x: 960, y: 190 },
   floor: { x: 1360, y: 880 },
   navalTorso: { x: 710, y: 700 },
@@ -161,6 +163,9 @@ const Color = {
   yarn: rgb(0xc98085),
   cup: rgb(0x7fa89f),
 };
+
+/** The closed curtains' sage green, through the morning light: greener than red and blue. */
+const isCurtain = (c: Rgb): boolean => c.g > c.r + 6 && c.g > c.b + 6;
 
 /** Tolerance for colours that pass through the light overlay and scaling. */
 const NEAR = 28;
@@ -487,8 +492,9 @@ async function expectRoomDrawn(
   }
 
   expect(colorDistance(wall, Color.wall), `wall ${describe(wall)}`).toBeLessThan(NEAR);
-  // The glass shows a pale sky: bluer than it is red.
-  expect(sky.b, `sky ${describe(sky)}`).toBeGreaterThan(sky.r);
+  // The room opens in the morning: the closed curtains' sage green covers
+  // the window (scene 3 opens them).
+  expect(isCurtain(sky), `window ${describe(sky)}`).toBe(true);
   expect(colorDistance(floor, Color.floor), `floor ${describe(floor)}`).toBeLessThan(NEAR);
   expect(colorDistance(naval, Color.navalFur), `naval ${describe(naval)}`).toBeLessThan(NEAR);
   expect(colorDistance(misia, Color.misiaFur), `misia ${describe(misia)}`).toBeLessThan(NEAR);
@@ -520,6 +526,7 @@ interface CapturedCat {
   readonly name: string;
   readonly activity: string;
   readonly perch: string;
+  readonly rest: string;
   readonly target?: { readonly x: number; readonly y: number };
   /** Twitching an ear in its sleep (scene 0). */
   readonly stirring?: boolean;
@@ -540,6 +547,14 @@ interface CapturedGame {
       readonly storyTurn?: boolean;
       readonly active?: string;
       readonly helenka?: { readonly wearing: boolean };
+      /** The light the room shows now (scene 3 turns it sunny). */
+      readonly light?: string;
+      /** Scene 3's window (curtains, sash, sun patch). */
+      readonly windowView?: {
+        state(): { curtains: string; window: string; sun: boolean };
+      };
+      /** The companion hiding in the box (scenes 3 and 4), if any. */
+      readonly hiding?: string;
       readonly dresser?: { readonly jiggling: boolean };
       /** Play time of the room (its PlayClock), which the story runs on. */
       readonly playClock?: { now(): number };
@@ -548,6 +563,11 @@ interface CapturedGame {
         /** The beat the story is at (0: the wake-up). */
         readonly index: number;
         readonly beats: readonly {
+          readonly id?: string;
+          /** A beat's progress (scenes 3 and 4: SunBeat and ComfortBeat). */
+          readonly stage?: string;
+          /** SunBeat: play time its next timed stage comes at. */
+          readonly next?: number;
           readonly lines?: { current(): string | undefined };
           /** FreePlayBeat: when free play began, in play time. */
           readonly start?: number;
@@ -702,15 +722,20 @@ test('fits the room into a 2048 px texture limit', async ({ page }, testInfo) =>
 
   const sizes = await page.evaluate(() => {
     const textures = window.capturedGame?.textures;
-    return ['room:bg', 'room:light', 'room:props', 'cat:naval:atlas', 'cat:misia:atlas'].map(
-      (key) => {
-        if (!textures?.exists(key)) {
-          return { key, width: 0, height: 0 };
-        }
-        const { width, height } = textures.get(key).getSourceImage();
-        return { key, width, height };
-      },
-    );
+    return [
+      'room:bg',
+      'room:light:dim',
+      'room:light:sunny',
+      'room:props',
+      'cat:naval:atlas',
+      'cat:misia:atlas',
+    ].map((key) => {
+      if (!textures?.exists(key)) {
+        return { key, width: 0, height: 0 };
+      }
+      const { width, height } = textures.get(key).getSourceImage();
+      return { key, width, height };
+    });
   });
   for (const { key, width, height } of sizes) {
     expect(width, `${key} width`).toBeGreaterThan(0);
@@ -722,8 +747,12 @@ test('fits the room into a 2048 px texture limit', async ({ page }, testInfo) =>
   expect(problems).toEqual([]);
 });
 
-/** Naval's fur (#998678): mid brown, redder than it is blue. */
-const isNavalFur = (c: Rgb): boolean => colorDistance(c, Color.navalFur) < NEAR;
+/**
+ * Naval's fur (#998678): mid brown, redder than it is green or blue (which
+ * keeps the closed curtains' grey-green folds, close in value, out).
+ */
+const isNavalFur = (c: Rgb): boolean =>
+  colorDistance(c, Color.navalFur) < NEAR && c.r > c.g && c.r > c.b;
 
 /** Checks a moment of play from one screenshot, so all boxes describe one frame. */
 function framed(page: Page, canvas: Locator, view: View) {
@@ -914,7 +943,8 @@ test('lets one cat walk at a time: the other takes its turn', async ({ page }) =
   expect(problems).toEqual([]);
 });
 
-const isYarn = (c: Rgb): boolean => colorDistance(c, Color.yarn) < NEAR;
+/** The yarn's pink: far redder than green (unlike the floor's grain lines in the morning light). */
+const isYarn = (c: Rgb): boolean => colorDistance(c, Color.yarn) < NEAR && c.r - c.g > 45;
 const isCup = (c: Rgb): boolean => colorDistance(c, Color.cup) < NEAR;
 
 test.describe('free cat play: the room answers taps', () => {
@@ -1641,9 +1671,9 @@ test.describe('on a touch screen', () => {
 
 /** The red of the glasses' frame and temple arm (art/room/props/glasses.svg, glasses-peek.svg). */
 const isGlassesRed = (c: Rgb): boolean => colorDistance(c, rgb(0xd74638)) < NEAR + 12;
-/** Misia's amber eyes. */
+/** Misia's amber eyes (#f2bb61; red about 220 through the morning's dim light). */
 const isMisiaEye = (c: Rgb): boolean =>
-  c.r > 220 && c.g > 150 && c.g < 215 && c.b > 60 && c.b < 145 && c.r - c.b > 100;
+  c.r > 205 && c.g > 150 && c.g < 215 && c.b > 60 && c.b < 145 && c.r - c.b > 100;
 /** The basket's weave (art/room/props/basket.svg). */
 const isBasket = (c: Rgb): boolean => colorDistance(c, rgb(0xc99c63)) < NEAR;
 
@@ -2315,8 +2345,7 @@ test.describe('scene 0: the wake-up', () => {
     const problems = watchErrors(page);
     // A host that answers the missing index with its page (or, in a build
     // without the export, no request at all): the line can never be heard.
-    await hideSoundExport(page);
-    const { canvas, view } = await openAsleep(page, viewport);
+    const { canvas, view } = await openAsleepWithoutSound(page, viewport);
     // With no sound to unlock, the very first tap picks Naval at once.
     await tapArt(page, canvas, view, Probe.navalAsleep);
     expect(await wakeProgress(page)).toEqual({ stage: 'waking', held: false });
@@ -2573,6 +2602,20 @@ async function wakeSound(page: Page): Promise<{ answer: string; now: string }> {
   });
 }
 
+/**
+ * Opens the room asleep in a game whose sound export is hidden
+ * (hideSoundExport). In a build with the export, the game asks for the index
+ * as it boots and only its answer (the page) tells it there is none: waited
+ * for, so a first tap never comes while sound may still look locked.
+ */
+async function openAsleepWithoutSound(page: Page, viewport: { width: number; height: number }) {
+  await hideSoundExport(page);
+  const opened = await openAsleep(page, viewport);
+  // No game time passes: no new ask is made.
+  await expect.poll(async () => (await wakeSound(page)).now).toBe('never');
+  return opened;
+}
+
 test('holds the mouse press that unlocks audio for the greeting, though the last ask found the index late', async ({
   page,
 }) => {
@@ -2686,9 +2729,8 @@ test('picks a cat with the very first tap in a game without sound', async ({ pag
   const problems = watchErrors(page);
   // A build without the export, or a host that answers the missing index
   // with its page: nothing to unlock, nothing to wait for.
-  await hideSoundExport(page);
   const viewport = viewports[2] ?? { width: 1280, height: 800 };
-  const { canvas, view } = await openAsleep(page, viewport);
+  const { canvas, view } = await openAsleepWithoutSound(page, viewport);
   await tapArt(page, canvas, view, Probe.misiaAsleep);
   expect(await wakeProgress(page)).toEqual({ stage: 'waking', held: false });
   expect((await wakeState(page)).active).toBe('misia');
@@ -2735,12 +2777,13 @@ test.describe('scene 2: the glasses', () => {
     const [misiaThere = 0] = await look([{ area: GlassesProbe.misiaHandOver, matches: isDark }]);
     expect(misiaThere).toBeGreaterThan(misiaNotThere + 20);
 
-    // Free play goes on: Naval walks to the far right in front of her.
+    // Free play goes on: Naval walks to the far right in front of her. (Scene
+    // 3 has begun meanwhile: she walks off to stroke the cats, wearing them.)
     await tapArt(page, canvas, view, Probe.floorRight);
     await advance(page, WALK_DONE);
     const [navalThere = 0] = await look([{ area: Probe.navalThere, matches: isNavalFur }]);
     expect(navalThere).toBeGreaterThan(10);
-    expect((await glassesState(look)).face).toBeGreaterThan(30);
+    expect(await wears(page)).toBe(true);
 
     expect(problems).toEqual([]);
   });
@@ -2767,7 +2810,8 @@ test.describe('scene 2: the glasses', () => {
     await advance(page, GLASSES_ON + 2_000);
     const end = await glassesState(look);
     expect(end.gap).toBe(0);
-    expect(end.face).toBeGreaterThan(30);
+    // She wears them (scene 3 may have taken her away from the dresser).
+    expect(await wears(page)).toBe(true);
 
     expect(problems).toEqual([]);
   });
@@ -2846,7 +2890,7 @@ test.describe('scene 2: the glasses', () => {
   }) => {
     const problems = watchErrors(page);
     await captureGame(page);
-    const { canvas, view, look } = await openAtGlasses(page, viewport);
+    const { canvas, view } = await openAtGlasses(page, viewport);
     const helenkaFacing = async () =>
       page.evaluate(
         () =>
@@ -2875,7 +2919,8 @@ test.describe('scene 2: the glasses', () => {
     expect(inHand.held).toBe(true);
     expect(misiaX).toBeGreaterThan(inHand.grip.x);
     await advance(page, GLASSES_ON);
-    expect((await glassesState(look)).face).toBeGreaterThan(30);
+    // She wears them (scene 3 may have taken her away from the dresser).
+    expect(await wears(page)).toBe(true);
 
     expect(problems).toEqual([]);
   });
@@ -2924,7 +2969,8 @@ test.describe('scene 2: the glasses', () => {
     await advance(page, GLASSES_ON + WALK_DONE);
     const end = await glassesState(look);
     expect(end.gap).toBe(0);
-    expect(end.face).toBeGreaterThan(30);
+    // She wears them (scene 3 may have taken her away from the dresser).
+    expect(await wears(page)).toBe(true);
 
     expect(problems).toEqual([]);
   });
@@ -2969,7 +3015,8 @@ test.describe('scene 2: the glasses', () => {
     await advance(page, GLASSES_ON + 4_000);
     const end = await glassesState(look);
     expect(end.gap).toBe(0);
-    expect(end.face).toBeGreaterThan(30);
+    // She wears them (scene 3 may have taken her away from the dresser).
+    expect(await wears(page)).toBe(true);
 
     expect(problems).toEqual([]);
   });
@@ -3668,7 +3715,8 @@ test.describe('scene 2: the glasses', () => {
     await advance(page, GLASSES_ON + 3_000);
     const end = await glassesState(look);
     expect(end.gap).toBe(0);
-    expect(end.face).toBeGreaterThan(30);
+    // She wears them (scene 3 may have taken her away from the dresser).
+    expect(await wears(page)).toBe(true);
 
     expect(problems).toEqual([]);
   });
@@ -3892,4 +3940,373 @@ test.describe('scene 2: the glasses', () => {
       expect(problems).toEqual([]);
     });
   }
+});
+
+/** The box's front edge (art/room/layout.json `box-front`): its rim and its depth. */
+const layoutBoxFront = (() => {
+  const layout: unknown = JSON.parse(
+    readFileSync(new URL('../art/room/layout.json', import.meta.url), 'utf8'),
+  );
+  const front = member(member(layout, 'props'), 'box-front');
+  return { y: Number(member(front, 'y')), z: Number(member(front, 'z')) };
+})();
+
+/** Art points and areas of scenes 3 and 4 (layout.json `box`, `window-sash-*`, `sun-patch`). */
+const SunProbe = {
+  /** The right wall of the cardboard box, clear of a cat hiding inside: a tap on the box. */
+  boxWall: { x: 600, y: 560 },
+  /** The box's opening, where the hiding companion shows. */
+  boxOpening: { x: 400, y: 470, width: 200, height: 170 },
+  /** The middle of the sun patch on the floor (it lies over the rug). */
+  sunPatch: { x: 1100, y: 770 },
+} as const;
+
+/** Where scenes 3 and 4 stand, read from the room scene. */
+async function sunState(page: Page) {
+  return page.evaluate(() => {
+    const scene = window.capturedGame?.scene.getScene('Room');
+    const story = scene?.story;
+    const beat = story?.beats[story.index];
+    const shown = (name: string) => scene?.children.getByName(name)?.visible === true;
+    return {
+      beat: beat?.id ?? '',
+      stage: beat?.stage ?? '',
+      light: scene?.light ?? '',
+      window: scene?.windowView?.state() ?? { curtains: '', window: '', sun: false },
+      hiding: scene?.hiding ?? null,
+      active: scene?.active ?? '',
+      cats: (scene?.cats ?? []).map((cat) => ({
+        name: cat.name,
+        perch: cat.perch,
+        activity: cat.activity,
+        rest: cat.rest,
+      })),
+      drawn: {
+        curtainsClosed: shown('curtain-left-closed') && shown('curtain-right-closed'),
+        curtainsOpen: shown('curtain-left-open') && shown('curtain-right-open'),
+        sashClosed: shown('window-sash-closed'),
+        sashAjar: shown('window-sash-ajar'),
+        sunPatch: shown('sun-patch'),
+      },
+    };
+  });
+}
+
+type SunState = Awaited<ReturnType<typeof sunState>>;
+
+/**
+ * Lets game time pass on the stopped clock, `step` at a time, until `check`
+ * passes; fails once `budget` of game time has passed without it. Bounded
+ * by game time, not by the wall clock, so a slow machine only takes longer.
+ */
+async function advanceUntil(
+  page: Page,
+  check: (state: SunState) => boolean,
+  budget: number,
+  step = 500,
+): Promise<SunState> {
+  let state = await sunState(page);
+  for (let passed = 0; passed < budget && !check(state); passed += step) {
+    // oxlint-disable-next-line no-await-in-loop -- step by step on the stopped clock
+    await advance(page, step);
+    // oxlint-disable-next-line no-await-in-loop -- read after each step
+    state = await sunState(page);
+  }
+  expect(check(state), JSON.stringify(state)).toBe(true);
+  return state;
+}
+
+/** Game time scene 3 takes at most from her putting the glasses on to the companion in the box. */
+const SCENE_3_MAX = 60_000;
+
+/** Game time the comforting takes at most once it has started (walk, lie, head bump, happy). */
+const COMFORT_MAX = 30_000;
+
+/** Naval as scene 3's state has him. */
+const navalIn = (state: SunState) => state.cats.find((cat) => cat.name === 'naval');
+
+/** Whether Misia is in the air. */
+const misiaJumps = (state: SunState): boolean =>
+  state.cats.find((cat) => cat.name === 'misia')?.activity === 'jumping';
+
+/**
+ * Follows Misia's jump into the box or out of it on the stopped clock, a
+ * frame at a time: at every frame, how high her paws are and whether she is
+ * drawn behind the box's front edge (layout.json `box-front`).
+ */
+async function boxJump(page: Page): Promise<{ y: number; behind: boolean }[]> {
+  const frames: { y: number; behind: boolean }[] = [];
+  let state = await advanceUntil(page, misiaJumps, SCENE_3_MAX, 20);
+  while (misiaJumps(state)) {
+    // oxlint-disable-next-line no-await-in-loop -- one frame after the other
+    const drawn = await page.evaluate((z) => {
+      const rig = window.capturedGame?.scene.getScene('Room')?.children.getByName('rig:misia');
+      const at = rig?.getWorldTransformMatrix().transformPoint(0, 0);
+      return { y: at?.y ?? Number.NaN, behind: (rig?.depth ?? Number.NaN) < z };
+    }, layoutBoxFront.z);
+    frames.push(drawn);
+    // oxlint-disable-next-line no-await-in-loop -- one step of the stopped clock
+    await advance(page, 20);
+    // oxlint-disable-next-line no-await-in-loop -- read after each step
+    state = await sunState(page);
+  }
+  return frames;
+}
+
+/** Both cats stand on the floor at rest, nobody hides: free play. */
+const freePlayAgain = (state: SunState): boolean =>
+  state.stage === 'done' &&
+  state.hiding === null &&
+  state.cats.every(
+    (cat) => cat.perch === 'floor' && (cat.activity === 'idle' || cat.activity === 'fidgeting'),
+  );
+
+/** Opens scene 2 and brings Mrs Helenka her glasses with two taps near the dresser. */
+async function openAtSun(page: Page, viewport: { width: number; height: number }) {
+  const opened = await openAtGlasses(page, viewport);
+  await tapArt(page, opened.canvas, opened.view, GlassesProbe.dresser);
+  await advance(page, PUSH_DONE);
+  await tapArt(page, opened.canvas, opened.view, GlassesProbe.dresser);
+  await advanceUntil(page, (state) => state.beat === 'sun-and-gust', GLASSES_ON + 10_000);
+  return opened;
+}
+
+test.describe('scenes 3 and 4: sun and gust, comforting', () => {
+  const viewport = viewports[2] ?? { width: 1280, height: 800 };
+
+  test('opens in the morning: curtains closed, window shut, no sun patch', async ({ page }) => {
+    const problems = watchErrors(page);
+    const { canvas, view } = await openAsleep(page, viewport);
+    const state = await sunState(page);
+    expect(state.light).toBe('morning');
+    expect(state.window).toEqual({ curtains: 'closed', window: 'closed', sun: false });
+    expect(state.drawn).toEqual({
+      curtainsClosed: true,
+      curtainsOpen: false,
+      sashClosed: true,
+      sashAjar: false,
+      sunPatch: false,
+    });
+    // On screen: the closed curtain covers the window's sky.
+    const [glass] = await colorsAt(page, canvas, view, [Probe.windowSky]);
+    expect(glass && isCurtain(glass), `window ${JSON.stringify(glass)}`).toBe(true);
+    expect(problems).toEqual([]);
+  });
+
+  test('scene 2 to 4: the sun comes in, the companion hides, one tap on the box comforts it', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    const { canvas, view, look } = await openAtSun(page, viewport);
+    // Scene 3 plays by itself: the room turns sunny, Misia (the companion:
+    // the child plays Naval) hides in the box: over its rim, drawn in front
+    // of its front edge until then, behind it from then on.
+    await advanceUntil(page, (state) => state.stage === 'hiding', SCENE_3_MAX);
+    const jumpIn = await boxJump(page);
+    const into = jumpIn.findIndex(({ behind }) => behind);
+    expect(into).toBeGreaterThan(0);
+    expect(jumpIn.slice(into).every(({ behind }) => behind)).toBe(true);
+    expect(jumpIn[into]?.y).toBeLessThanOrEqual(layoutBoxFront.y);
+    const hidden = await advanceUntil(page, (state) => state.beat === 'comforting', SCENE_3_MAX);
+    expect(hidden.light).toBe('sunny');
+    expect(hidden.window).toEqual({ curtains: 'open', window: 'ajar', sun: true });
+    expect(hidden.drawn).toMatchObject({ curtainsOpen: true, sashAjar: true, sunPatch: true });
+    expect(hidden.drawn.curtainsClosed).toBe(false);
+    expect(hidden.hiding).toBe('misia');
+    expect(hidden.cats.find((cat) => cat.name === 'misia')?.perch).toBe('box');
+    // Drawn: the sky shows through the open window, Misia's dark fur in the box.
+    await advance(page, 1_000);
+    const [sky] = await colorsAt(page, canvas, view, [Probe.windowSky]);
+    expect(sky && sky.b > sky.r, `sky ${JSON.stringify(sky)}`).toBe(true);
+    const [inBox = 0] = await look([{ area: SunProbe.boxOpening, matches: isDark }]);
+    expect(inBox).toBeGreaterThan(40);
+    const events = (await soundEvents(page)).map(({ type }) => type);
+    for (const type of ['stroke', 'curtains', 'window', 'gust', 'startled', 'box-in']) {
+      expect(events).toContain(type);
+    }
+
+    // One tap on the box: Naval walks over, lies down and purrs; Misia comes
+    // out with a head bump; then free play goes on in the sunny room.
+    await tapArt(page, canvas, view, SunProbe.boxWall);
+    expect((await sunState(page)).stage).toBe('comforting');
+    // (Naval lies down beside the box first.)
+    await advanceUntil(page, (state) => navalIn(state)?.activity === 'holding', COMFORT_MAX, 100);
+    const jumpOut = await boxJump(page);
+    const outOf = jumpOut.findIndex(({ behind }) => !behind);
+    expect(outOf).toBeGreaterThan(0);
+    expect(jumpOut.slice(outOf).some(({ behind }) => behind)).toBe(false);
+    expect(jumpOut[outOf]?.y).toBeLessThanOrEqual(layoutBoxFront.y);
+    const over = await advanceUntil(page, freePlayAgain, COMFORT_MAX);
+    expect(over.light).toBe('sunny');
+    const after = (await soundEvents(page)).map(({ type }) => type);
+    expect(after).toContain('comfort-purr');
+    expect(after.slice(after.indexOf('comfort-purr'))).toContain('headbump');
+    const [stillInBox = 0] = await look([{ area: SunProbe.boxOpening, matches: isDark }]);
+    expect(stillInBox).toBeLessThan(inBox);
+
+    // Free play: Naval walks to the far right; the box answers a tap again.
+    await tapArt(page, canvas, view, Probe.floorRight);
+    await advance(page, WALK_DONE);
+    const [navalThere = 0] = await look([{ area: Probe.navalThere, matches: isNavalFur }]);
+    expect(navalThere).toBeGreaterThan(10);
+    const heard = (await soundEvents(page)).length;
+    await tapArt(page, canvas, view, SunProbe.boxWall);
+    await advance(page, 100);
+    const answer = (await soundEvents(page)).slice(heard).map(({ type }) => type);
+    expect(answer).toContain('box-tap');
+
+    expect(problems).toEqual([]);
+  });
+
+  test('a companion jumping down at the gust lands, startles and stays in the box (review case)', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    const { canvas, view } = await openAtSun(page, viewport);
+    // The child plays Misia and sends her up onto the windowsill.
+    const misia = await groundOf(page, 'misia');
+    await tapArt(page, canvas, view, { x: misia.x, y: misia.y - 70 });
+    await advance(page, 1_200);
+    await tapArt(page, canvas, view, Probe.sill);
+    await advance(page, WALK_DONE);
+    expect((await sunState(page)).cats.find((cat) => cat.name === 'misia')?.perch).toBe('sill');
+    // Mrs Helenka is back by the dresser; the gust comes at the beat's `next`.
+    await advanceUntil(page, (state) => state.stage === 'gust-wait', SCENE_3_MAX, 100);
+    const untilGust = await page.evaluate(() => {
+      const scene = window.capturedGame?.scene.getScene('Room');
+      const beat = scene?.story?.beats[scene.story.index];
+      return (beat?.next ?? Number.NaN) - (scene?.playClock?.now() ?? Number.NaN);
+    });
+    expect(untilGust).toBeGreaterThan(400);
+    // Half a jump down before the gust: a floor tap sends Misia down, then
+    // the child picks Naval, so Misia, in the air, is the companion. Her
+    // landing carries that floor tap.
+    const naval = await groundOf(page, 'naval');
+    await advance(page, untilGust - 240);
+    await tapArt(page, canvas, view, Probe.floorRight);
+    await tapArt(page, canvas, view, { x: naval.x, y: naval.y - 70 });
+    const gust = await advanceUntil(page, (state) => state.stage !== 'gust-wait', 1_000, 40);
+    expect(gust.hiding).toBe('misia');
+    expect(gust.active).toBe('naval');
+    expect(gust.cats.find((cat) => cat.name === 'misia')?.activity).toBe('jumping');
+    expect((await soundEvents(page)).map(({ type }) => type)).not.toContain('startled');
+    // She lands first, then startles: `scared` held, `cat-startled`.
+    const landed = await advanceUntil(
+      page,
+      (state) => state.cats.find((cat) => cat.name === 'misia')?.activity !== 'jumping',
+      1_000,
+      40,
+    );
+    expect(landed.cats.find((cat) => cat.name === 'misia')).toMatchObject({
+      perch: 'floor',
+      activity: 'holding',
+    });
+    expect((await soundEvents(page)).map(({ type }) => type)).toContain('startled');
+    // She hides, and the floor tap her jump was for never takes her out again.
+    await advanceUntil(page, (state) => state.beat === 'comforting', SCENE_3_MAX);
+    const seat = await groundOf(page, 'misia');
+    await advance(page, 5_000);
+    const later = await sunState(page);
+    expect(later.hiding).toBe('misia');
+    expect(later.stage).toBe('waiting');
+    expect(later.cats.find((cat) => cat.name === 'misia')).toMatchObject({
+      perch: 'box',
+      activity: 'holding',
+    });
+    expect(await groundOf(page, 'misia')).toEqual(seat);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('a cat that sat down gets up as she bends to it, is stroked, and still answers the child', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    const { canvas, view } = await openAtSun(page, viewport);
+    // Every walk ends sitting: Naval, sent off while she is still delighted.
+    await page.evaluate(() => {
+      Math.random = () => 0;
+    });
+    await tapArt(page, canvas, view, { x: 850, y: 850 });
+    await advanceUntil(
+      page,
+      (state) => navalIn(state)?.rest === 'sit' && navalIn(state)?.activity === 'idle',
+      WALK_DONE,
+      50,
+    );
+    // She arrives and bends down: he gets up, and her hand lies on his back.
+    const bending = await advanceUntil(page, (state) => state.stage === 'bending', 20_000, 50);
+    expect(navalIn(bending)?.rest).toBe('stand');
+    expect((await soundEvents(page)).map(({ type }) => type)).not.toContain('stroke');
+    await advanceUntil(page, (state) => state.stage === 'stroking', 2_000, 50);
+    expect((await soundEvents(page)).map(({ type }) => type)).toContain('stroke');
+    // The child still plays: a floor tap walks him off, and the strokes fade.
+    await tapArt(page, canvas, view, Probe.floorRight);
+    await advanceUntil(page, (state) => navalIn(state)?.activity === 'walking', 1_000, 50);
+    await advance(page, 1_000);
+    expect((await soundEvents(page)).map(({ type }) => type)).toContain('stroke-end');
+
+    expect(problems).toEqual([]);
+  });
+
+  test('the finger on the box keeps the purr deep only until it lets go', async ({ page }) => {
+    const problems = watchErrors(page);
+    const { canvas, view } = await openAtSun(page, viewport);
+    await advanceUntil(page, (state) => state.beat === 'comforting', SCENE_3_MAX);
+    // The finger lands on the box and stays down: the comforting starts.
+    const { x, y } = await screenPoint(canvas, view, SunProbe.boxWall);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    const purrs = async () =>
+      page.evaluate(() => {
+        const events: unknown = Reflect.get(window, 'e2eSoundEvents');
+        return (Array.isArray(events) ? events : [])
+          .map((event: unknown) => ({
+            type: String(Reflect.get(Object(event), 'type')),
+            deep: Reflect.get(Object(event), 'deep') === true,
+          }))
+          .filter(({ type }) => type.startsWith('comfort-purr'));
+      });
+    // oxlint-disable-next-line no-await-in-loop -- read after each step on the stopped clock
+    for (let passed = 0; passed < COMFORT_MAX && (await purrs()).length === 0; passed += 200) {
+      // oxlint-disable-next-line no-await-in-loop -- step by step on the stopped clock
+      await advance(page, 200);
+    }
+    expect(await purrs()).toEqual([{ type: 'comfort-purr', deep: true }]);
+    // Still held: it stays deep.
+    await advance(page, 600);
+    expect(await purrs()).toHaveLength(1);
+    // Let go: the purr settles to its softer level at once.
+    await page.mouse.up();
+    await advance(page, 400);
+    expect(await purrs()).toEqual([
+      { type: 'comfort-purr', deep: true },
+      { type: 'comfort-purr-calm', deep: false },
+    ]);
+    await advanceUntil(page, freePlayAgain, COMFORT_MAX);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('scene 4 starts by itself with no tap on the box, after the hints', async ({ page }) => {
+    const problems = watchErrors(page);
+    const { canvas, view } = await openAtSun(page, viewport);
+    // The child plays Misia now, before the gust: Naval is the companion.
+    const misia = await groundOf(page, 'misia');
+    await tapArt(page, canvas, view, { x: misia.x, y: misia.y - 70 });
+    await advance(page, 300);
+    const hidden = await advanceUntil(page, (state) => state.beat === 'comforting', SCENE_3_MAX);
+    expect(hidden.hiding).toBe('naval');
+    expect(hidden.active).toBe('misia');
+    // No tap: the box trembles, Misia looks, the narrator's line (skipped
+    // without audio), twice; then Misia goes to comfort Naval by herself.
+    await advance(page, longestComfortWait());
+    const over = await advanceUntil(page, freePlayAgain, COMFORT_MAX);
+    expect(over.active).toBe('misia');
+    const events = (await soundEvents(page)).map(({ type }) => type);
+    expect(events.filter((type) => type === 'box-tremble').length).toBeGreaterThanOrEqual(2);
+    expect(events).toContain('comfort-purr');
+
+    expect(problems).toEqual([]);
+  });
 });

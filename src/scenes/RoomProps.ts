@@ -35,7 +35,17 @@ const Timing = {
   cupRollAway: 700,
   cupNudge: 460,
   boxWobble: 640,
+  /** One shiver of the box's tremble (a hint, scene 4), there and back. */
+  boxTremble: 60,
+  /** Under reduced motion: how long the box stays stepped aside. */
+  boxTrembleHold: 500,
 } as const;
+
+/** How long the box's tremble lasts without a known sound (three shivers), in milliseconds. */
+export const TREMBLE_TIME = Timing.boxTremble * 6;
+
+/** How far the box trembles sideways for a hint, in art units. */
+const TREMBLE = { full: 2, reduced: 1 } as const;
 
 /** How far the upright cup turns while it falls: as far as the fallen cup's drawing is turned. */
 const CUP_TIP_DEGREES = -82;
@@ -80,6 +90,8 @@ export class RoomProps {
   private yarnTween: Phaser.Tweens.Tween | undefined;
   private cupTween: Phaser.Tweens.Tween | undefined;
   private boxTween: Phaser.Tweens.Tween | undefined;
+  /** The box's tremble (a hint, scene 4), while it runs. */
+  private trembleTween: { stop(): void } | undefined;
   /**
    * Per prop, the reactions waiting to be over: told when the prop has come
    * to rest, also those a newer tap replaced (src/game/completions.ts).
@@ -313,6 +325,45 @@ export class RoomProps {
     );
   }
 
+  /**
+   * A hint (scene 4): the box and its front edge tremble slightly, as if
+   * someone inside shivered. Under reduced motion a small step aside, held
+   * for a moment. Returns whether it did (not while the box wobbles or
+   * already trembles).
+   */
+  tremble(duration: number = TREMBLE_TIME): boolean {
+    if (this.boxTween !== undefined || this.trembleTween !== undefined) {
+      return false;
+    }
+    const { box, boxFront } = this.images;
+    const home = box.x;
+    const place = (x: number): void => {
+      box.x = x;
+      boxFront.x = x;
+    };
+    const done = (): void => {
+      place(home);
+      this.trembleTween = undefined;
+    };
+    if (this.reducedMotion) {
+      place(home + TREMBLE.reduced);
+      const timer = this.scene.time.delayedCall(Math.max(Timing.boxTrembleHold, duration), done);
+      this.trembleTween = { stop: () => timer.remove() };
+      return true;
+    }
+    // Shivers to the side and back, three at least, as long as its rattle lasts.
+    const shivers = Math.max(3, Math.round(duration / (Timing.boxTremble * 2)));
+    this.trembleTween = this.counter(
+      duration,
+      'Linear',
+      (t) => {
+        place(home + TREMBLE.full * Math.abs(Math.sin(Math.PI * shivers * t)));
+      },
+      done,
+    );
+    return true;
+  }
+
   /** The prop has come to rest: every reaction waiting on it is over. */
   private over(prop: MovingProp): void {
     this.pending.rest(prop);
@@ -338,10 +389,10 @@ export class RoomProps {
   }
 
   destroy(): void {
-    for (const tween of [this.yarnTween, this.cupTween, this.boxTween]) {
+    for (const tween of [this.yarnTween, this.cupTween, this.boxTween, this.trembleTween]) {
       tween?.stop();
     }
-    this.yarnTween = this.cupTween = this.boxTween = undefined;
+    this.yarnTween = this.cupTween = this.boxTween = this.trembleTween = undefined;
     // The room is left: nothing is over, nobody is told.
     this.pending.clear();
   }

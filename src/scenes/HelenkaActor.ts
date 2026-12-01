@@ -4,6 +4,7 @@ import {
   HAND_OVER_FACING,
   helenkaAnchor,
   helenkaWalkDuration,
+  HELENKA_POSE_CHANGE,
   HELENKA_SHADOW,
   type HelenkaPose,
 } from '../game/helenka';
@@ -33,7 +34,7 @@ function withGlasses(pose: PoseState): PoseState {
 
 /** Timing of her motions in milliseconds: calm and unhurried. */
 const Timing = {
-  poseChange: 520,
+  poseChange: HELENKA_POSE_CHANGE,
   step: 380,
   nodIn: 260,
   nodHold: 220,

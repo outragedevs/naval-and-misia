@@ -50,7 +50,7 @@ function version(_recipe: string, loop: boolean, source: string): string {
 const FILE_HASH: Readonly<Record<string, string>> = {
   'amb-day.f00000000001.mp3': '1'.repeat(64),
   'cat-yawn.e00000000002.mp3': '2'.repeat(64),
-  'n-hint-scared-naval.e00000000003.mp3': '3'.repeat(64),
+  'n-share.e00000000003.mp3': '3'.repeat(64),
 };
 
 function hashOf(name: string): string {
@@ -187,12 +187,12 @@ describe('built audio folder', () => {
     const unused = {
       ...index,
       cues: {
-        'n-hint-scared-naval': {
+        'n-share': {
           kind: 'speech',
           loop: false,
           variants: [
             {
-              file: 'n-hint-scared-naval.e00000000003.mp3',
+              file: 'n-share.e00000000003.mp3',
               source: '000000000003cccc',
               fileSha256: '3'.repeat(64),
             },
@@ -200,9 +200,9 @@ describe('built audio folder', () => {
         },
       },
     };
-    expect(
-      check(['index.json', 'n-hint-scared-naval.e00000000003.mp3'], JSON.stringify(unused)),
-    ).toEqual(['index.json: it holds none of the cues the game plays']);
+    expect(check(['index.json', 'n-share.e00000000003.mp3'], JSON.stringify(unused))).toEqual([
+      'index.json: it holds none of the cues the game plays',
+    ]);
   });
 
   it('fails on an entry that is not a regular file, such as a folder under a file name', () => {

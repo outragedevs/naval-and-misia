@@ -11,6 +11,7 @@
  */
 import type { CatName } from '../game/art';
 import { cueUrls, parseSoundIndex } from './catalog';
+import { RoomAmbience } from './ambience';
 import { SoundEngine } from './engine';
 import {
   lineAvailability,
@@ -22,8 +23,10 @@ import {
   actionsFor,
   Channel,
   NARRATOR,
+  STROKING,
   USED_CUES,
   walkLegEvents,
+  type Ambience,
   type RestPose,
   type SoundEvent,
 } from './events';
@@ -39,6 +42,8 @@ let index: 'loading' | 'loaded' | 'failed' = 'loading';
 const narrator = new NarratorRequests();
 /** When the index was asked for (performance.now()). */
 let indexAskedAt = 0;
+/** The room's ambience: it starts with audio, and changes with the room's light. */
+const roomAmbience = new RoomAmbience();
 
 /** Listeners to every sound event (the e2e test hook, src/test-hook.ts). */
 const listeners = new Set<(event: SoundEvent) => void>();
@@ -108,7 +113,7 @@ export const gameSound = {
     indexAskedAt = performance.now();
     // Runs once audio has started and the index has arrived, in either order.
     engine.install(() => {
-      dispatch({ type: 'unlock' });
+      dispatch(roomAmbience.unlock());
     });
     void loadIndex();
   },
@@ -193,6 +198,96 @@ export const gameSound = {
   /** Scene 0: a sleeping cat wakes up (it yawns). */
   catWakes(cat: CatName): void {
     dispatch({ type: 'wake', cat });
+  },
+
+  /**
+   * The room's ambience: the morning while the window is closed, the day
+   * once scene 3 has opened it. Changes only when it is another one; before
+   * audio is ready it is only remembered, and starts with audio, once
+   * (RoomAmbience).
+   */
+  setAmbience(next: Ambience): void {
+    for (const event of roomAmbience.set(next)) {
+      dispatch(event);
+    }
+  },
+
+  /** Scene 3: Mrs Helenka strokes the cats. */
+  catsStroked(): void {
+    dispatch({ type: 'stroke' });
+  },
+
+  curtainsOpened(): void {
+    dispatch({ type: 'curtains' });
+  },
+
+  windowOpened(): void {
+    dispatch({ type: 'window' });
+  },
+
+  gustBlew(): void {
+    dispatch({ type: 'gust' });
+  },
+
+  /** Scene 3: the gust startles the companion. */
+  catStartled(cat: CatName): void {
+    dispatch({ type: 'startled', cat });
+  },
+
+  /** Scene 3: the companion hops into the box. */
+  boxEntered(cat: CatName): void {
+    dispatch({ type: 'box-in', cat });
+  },
+
+  /** Scene 4: the companion has landed out of the box; its jump's cue ends. */
+  jumpEnded(cat: CatName): void {
+    dispatch({ type: 'jump-end', cat });
+  },
+
+  /** Scene 3: her tender hum as she bends to the cats, which ends with the stroking (hum-end). */
+  strokeHum(): void {
+    dispatch({ type: 'helenka-hum', mood: 'tender', tag: STROKING });
+  },
+
+  /** Scene 3: Mrs Helenka straightens up from stroking; her strokes fade. */
+  strokeEnded(): void {
+    dispatch({ type: 'stroke-end' });
+  },
+
+  /** Scene 3: she sets off from the cats; her tender hum fades. */
+  humEnded(): void {
+    dispatch({ type: 'hum-end' });
+  },
+
+  /**
+   * How long the sound of `event` is heard, in milliseconds: its decoded
+   * clip as the event plays it (from its offset, up to its hold and fade).
+   * Undefined while audio does not run or its file is not decoded yet (no
+   * exported audio, no tap yet, a slow download): the scene then keeps its
+   * fixed timing, so nothing ever waits on audio.
+   */
+  heardLength(event: SoundEvent): number | undefined {
+    if (!started) {
+      return undefined;
+    }
+    const play = actionsFor(event, Math.random).find((action) => action.op === 'play');
+    const seconds = play?.op === 'play' ? engine.heardLength(play) : undefined;
+    return seconds === undefined ? undefined : seconds * 1000;
+  },
+
+  /** Scene 4: the box trembles (a hint). */
+  boxTrembled(): void {
+    dispatch({ type: 'box-tremble' });
+  },
+
+  /** Scene 4: the child's cat lies beside the box and purrs; `deep` while the finger stays down. */
+  comfortPurr(deep: boolean): void {
+    dispatch({ type: 'comfort-purr', deep });
+  },
+
+  /** Scene 4: the finger that kept the purr deep has let go; the purr goes on, softer. */
+  comfortPurrCalm(): void {
+    dispatch({ type: 'comfort-purr-calm' });
   },
 
   /**

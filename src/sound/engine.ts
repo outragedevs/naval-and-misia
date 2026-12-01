@@ -23,7 +23,7 @@ import {
   type SoundCatalog,
   EMPTY_CATALOG,
 } from './catalog';
-import type { PlayAction, SoundAction, StopAction } from './events';
+import type { LevelAction, PlayAction, SoundAction, StopAction } from './events';
 import { GESTURE_EVENTS, startsAudio } from './gesture';
 import {
   audioStarted,
@@ -39,6 +39,7 @@ import {
   chainedStart,
   arrivedFileStarts,
   dropsLateFile,
+  levelPlan,
   ongoing,
   shortenedFade,
   startLimit,
@@ -46,6 +47,7 @@ import {
   type StartTraits,
   waitsWhilePaused,
 } from './late';
+import { ChannelRequests } from './handover';
 import { duePending, enqueuePending, type PendingPlay } from './pending';
 import { VariantRotation } from './rotation';
 
@@ -78,7 +80,7 @@ interface VariantRef {
 interface VoiceTiming {
   readonly traits: StartTraits;
   readonly due: Due;
-  /** The channel's token when the sound was asked for: a stop since then cancels it. */
+  /** The request the sound belongs to (ChannelRequests): once it is not live, it is cancelled. */
   readonly token: number;
   readonly options: VoiceOptions;
   readonly variant: VariantRef;
@@ -102,6 +104,8 @@ interface Voice {
   readonly variant: VariantRef;
   /** What is needed to schedule it again (`retimeScheduled`). */
   readonly due: Due;
+  /** The request it belongs to (ChannelRequests). */
+  readonly token: number;
   readonly entry: PoolEntry;
   readonly buffer: AudioBuffer;
   readonly action: PlayAction;
@@ -109,8 +113,8 @@ interface Voice {
 }
 
 interface ChannelState {
-  /** Changes whenever the channel is stopped or restarted; stale callbacks compare it. */
-  token: number;
+  /** Which requests may still start a voice; stale callbacks ask it (handover.ts). */
+  readonly requests: ChannelRequests;
   busy: boolean;
   /** How many voices have been started on the channel so far (never reset). */
   starts: number;
@@ -121,6 +125,8 @@ interface ChannelState {
    * longer count as playing: every other rule looks at `voices` only.
    */
   readonly fading: Map<Voice, number>;
+  /** A level a LevelAction set for the channel's current sound; undefined: its own. */
+  level: number | undefined;
 }
 
 type AudioContextConstructor = new (options?: AudioContextOptions) => AudioContext;
@@ -155,6 +161,8 @@ export class SoundEngine {
   private readonly channels = new Map<string, ChannelState>();
   private readonly bytes = new Map<string, Promise<ArrayBuffer | null>>();
   private readonly buffers = new Map<string, Promise<AudioBuffer | null>>();
+  /** The length in seconds of every file decoded so far (heardLength). */
+  private readonly lengths = new Map<string, number>();
   /** Files that failed to download or decode; a pool plays its other variants. */
   private readonly broken = new Set<string>();
   private pending: PendingPlay[] = [];
@@ -246,6 +254,35 @@ export class SoundEngine {
     };
   }
 
+  /**
+   * How long `action` is heard, in seconds, when it plays now: its longest
+   * file from its offset on, cut by its hold and fade if it has one.
+   * Undefined unless audio runs and every file of its pool is decoded: a
+   * caller then keeps its own fixed timing (nothing waits on audio).
+   */
+  heardLength(action: PlayAction): number | undefined {
+    const context = this.context;
+    if (!context || !this.ready || this.paused(context)) {
+      return undefined;
+    }
+    const entries = poolEntries(this.catalog, action.pool);
+    if (entries.length === 0) {
+      return undefined;
+    }
+    let longest = 0;
+    for (const entry of entries) {
+      const length = this.lengths.get(entry.variant.url);
+      if (length === undefined || this.broken.has(entry.variant.url)) {
+        return undefined;
+      }
+      longest = Math.max(longest, length);
+    }
+    const heard = Math.max(0, longest - action.offset);
+    return action.hold === null
+      ? heard
+      : Math.min(heard, action.fadeIn + action.hold + action.fadeOut);
+  }
+
   run(actions: readonly SoundAction[]): void {
     if (!this.context || !this.ready) {
       this.pending = enqueuePending(this.pending, actions, performance.now());
@@ -254,6 +291,8 @@ export class SoundEngine {
     for (const action of actions) {
       if (action.op === 'play') {
         this.play(this.context, action, wallNow() + action.delay, false);
+      } else if (action.op === 'level') {
+        this.setLevel(this.context, action);
       } else {
         this.stop(this.context, action);
       }
@@ -324,8 +363,8 @@ export class SoundEngine {
         this.forgetIfUnheard(context, voice);
         const end = this.schedule(context, state, voice.entry, voice.buffer, voice.action, {
           traits: voice.traits,
-          // A voice still on its channel: not cancelled.
-          token: state.token,
+          // A voice still on its channel: its own request.
+          token: voice.token,
           due: voice.due,
           options: voice.options,
           variant: voice.variant,
@@ -459,7 +498,9 @@ export class SoundEngine {
         return null;
       }
       try {
-        return await context.decodeAudioData(data);
+        const buffer = await context.decodeAudioData(data);
+        this.lengths.set(url, buffer.duration);
+        return buffer;
       } catch {
         // Undecodable (also while preloading): never asked for again, and
         // a line with no other file cannot be heard (lineStatus).
@@ -474,7 +515,14 @@ export class SoundEngine {
   private channel(name: string): ChannelState {
     let state = this.channels.get(name);
     if (!state) {
-      state = { token: 0, busy: false, starts: 0, voices: new Set(), fading: new Map() };
+      state = {
+        requests: new ChannelRequests(),
+        busy: false,
+        starts: 0,
+        voices: new Set(),
+        fading: new Map(),
+        level: undefined,
+      };
       this.channels.set(name, state);
     }
     return state;
@@ -482,8 +530,42 @@ export class SoundEngine {
 
   private stop(context: AudioContext, action: StopAction): void {
     const state = this.channels.get(action.channel);
-    if (state) {
+    // A tagged stop ends only its own sound, playing or still loading.
+    if (state && (action.tag === undefined || state.requests.now()?.tag === action.tag)) {
       this.silence(context, state, action.fadeOut);
+    }
+  }
+
+  /**
+   * Changes the level of the voices playing on a channel over `ramp`
+   * seconds (levelPlan keeps a fade-in's end, a hold and its fade-out where
+   * they were); a voice already fading out is left alone. A sound of the
+   * channel still waiting for its file starts at the new level.
+   */
+  private setLevel(context: AudioContext, action: LevelAction): void {
+    const state = this.channel(action.channel);
+    state.level = action.level;
+    const now = context.currentTime;
+    for (const voice of state.voices) {
+      const fadeIn = voice.options.fadeIn ? voice.action.fadeIn : 0;
+      const plan = levelPlan({
+        now,
+        start: voice.start,
+        fadeIn,
+        hold: voice.action.hold,
+        ramp: action.ramp,
+      });
+      if (!plan) {
+        continue;
+      }
+      const gain = voice.gain.gain;
+      gain.cancelScheduledValues(now);
+      gain.setValueAtTime(gain.value, now);
+      gain.linearRampToValueAtTime(action.level, plan.reach);
+      if (plan.fadeStart !== null) {
+        gain.setValueAtTime(action.level, plan.fadeStart);
+        gain.linearRampToValueAtTime(0, plan.fadeStart + voice.action.fadeOut);
+      }
     }
   }
 
@@ -499,29 +581,34 @@ export class SoundEngine {
 
   /** Fades out and ends every voice of a channel and cancels what it still had planned. */
   private silence(context: AudioContext, state: ChannelState, fadeOut: number): void {
-    state.token++;
+    state.requests.stop();
     state.busy = false;
     const now = context.currentTime;
-    const fadeTo = (voice: Voice, end: number): void => {
-      const gain = voice.gain.gain;
-      gain.cancelScheduledValues(now);
-      gain.setValueAtTime(gain.value, now);
-      gain.linearRampToValueAtTime(0, end);
-      stopSource(voice.source, end + 0.01);
-      state.fading.set(voice, end);
-    };
     // A fade already running ends sooner if this stop asks for less time.
     for (const [voice, end] of state.fading) {
       const sooner = shortenedFade({ end, now, fadeOut });
       if (sooner !== null) {
-        fadeTo(voice, sooner);
+        fadeVoice(state, voice, now, sooner);
       }
     }
-    for (const voice of state.voices) {
+    this.fadeOut(context, state, [...state.voices], fadeOut);
+  }
+
+  /** Fades out and ends the given voices of a channel (they no longer count as playing). */
+  private fadeOut(
+    context: AudioContext,
+    state: ChannelState,
+    voices: readonly Voice[],
+    fadeOut: number,
+  ): void {
+    const now = context.currentTime;
+    for (const voice of voices) {
+      if (!state.voices.delete(voice)) {
+        continue;
+      }
       this.forgetIfUnheard(context, voice);
-      fadeTo(voice, now + fadeOut);
+      fadeVoice(state, voice, now, now + fadeOut);
     }
-    state.voices.clear();
   }
 
   /**
@@ -537,9 +624,32 @@ export class SoundEngine {
     if (state.busy && !action.restart) {
       return;
     }
-    this.silence(context, state, action.fadeOut);
+    // A handover keeps what plays or still loads now until this sound
+    // starts (ChannelRequests); anything else replaces it at once.
+    const info = { pool: action.pool.join('+'), tag: action.tag };
+    if (action.handover && state.requests.now()?.pool === info.pool) {
+      // Back to what already plays or loads (a room restart asking for the
+      // morning while the day still loads, or after it failed): the change
+      // waiting is dropped, the loop goes on untouched.
+      state.requests.keepCurrent();
+      return;
+    }
+    let token: number;
+    if (action.handover) {
+      token = state.requests.handOver(info);
+    } else {
+      this.silence(context, state, action.fadeOut);
+      token = state.requests.replace(info);
+    }
     state.busy = true;
-    const token = state.token;
+    // A new sound starts at its own level.
+    state.level = undefined;
+    const live = (): boolean => state.requests.alive(token);
+    // This request will never start: what it would have replaced stays.
+    const gaveUp = (): void => {
+      state.requests.failed(token);
+      state.busy = state.voices.size > 0 || state.requests.pending();
+    };
     const key = action.pool.join('+');
 
     // A variant whose file failed is left out, so a pool keeps playing its
@@ -557,8 +667,9 @@ export class SoundEngine {
       const index = this.rotation.pick(key, entries.length, usable, context.currentTime);
       const entry = entries[index];
       if (!entry) {
-        if (state.token === token && state.voices.size === 0) {
-          state.busy = false;
+        // No variant left to try (a sound handed over from stays).
+        if (live()) {
+          gaveUp();
         }
         return;
       }
@@ -575,12 +686,11 @@ export class SoundEngine {
           : window.setTimeout(() => {
               if (
                 !arrived &&
-                state.token === token &&
+                live() &&
                 state.voices.size === 0 &&
                 dropsLateFile(action, fileWait)
               ) {
-                state.token++;
-                state.busy = false;
+                gaveUp();
               }
             }, fileWait);
       void this.buffer(entry.variant.url).then((buffer) => {
@@ -588,7 +698,7 @@ export class SoundEngine {
         if (guard !== undefined) {
           window.clearTimeout(guard);
         }
-        if (state.token !== token) {
+        if (!live()) {
           return;
         }
         if (!buffer || !coversLoop(buffer.duration, entry.variant.loop)) {
@@ -604,7 +714,7 @@ export class SoundEngine {
     // Starts a file that has arrived, unless it is too late; a one-shot that
     // arrives while audio is paused waits and is planned again on resume.
     const attempt = (entry: PoolEntry, buffer: AudioBuffer, chainAt: number | null): void => {
-      if (state.token !== token) {
+      if (!live()) {
         return;
       }
       const traits: StartTraits = {
@@ -626,7 +736,7 @@ export class SoundEngine {
       const options: VoiceOptions = {
         fadeIn: chainAt === null,
         onEnded: () => {
-          if (state.token !== token) {
+          if (!live()) {
             return;
           }
           if (chains(entry)) {
@@ -657,8 +767,18 @@ export class SoundEngine {
           ? this.schedule(context, state, entry, buffer, action, timing)
           : this.startVoice(context, state, entry, buffer, chained.at, action, timing);
       if (end === null) {
-        state.busy = false;
+        gaveUp();
         return;
+      }
+      // A handover starts now, fading in: every other voice of the channel
+      // fades out, and what was still loading never starts.
+      if (state.requests.started(token)) {
+        this.fadeOut(
+          context,
+          state,
+          [...state.voices].filter((voice) => voice.token !== token),
+          action.fadeOut,
+        );
       }
       if (chains(entry)) {
         if (chained?.ahead === true) {
@@ -688,8 +808,7 @@ export class SoundEngine {
   ): number | null {
     const moment = { due: timing.due.at, now: wallNow(), limit: timing.due.limit };
     const starts = arrivedFileStarts({
-      requestToken: timing.token,
-      channelToken: state.token,
+      live: state.requests.alive(timing.token),
       ...moment,
     });
     const plan = startPlan(moment);
@@ -738,6 +857,7 @@ export class SoundEngine {
       traits: timing.traits,
       variant: timing.variant,
       due: timing.due,
+      token: timing.token,
       entry,
       buffer,
       action,
@@ -745,13 +865,15 @@ export class SoundEngine {
     };
 
     const level = gain.gain;
+    // A LevelAction may have changed the channel's level while the file loaded.
+    const target = state.level ?? action.level;
     level.setValueAtTime(0, context.currentTime);
     const fadeIn = options.fadeIn ? action.fadeIn : 0;
     if (fadeIn > 0) {
       level.setValueAtTime(0, when);
-      level.linearRampToValueAtTime(action.level, when + fadeIn);
+      level.linearRampToValueAtTime(target, when + fadeIn);
     } else {
-      level.setValueAtTime(action.level, when);
+      level.setValueAtTime(target, when);
     }
 
     const span = entry.variant.loop;
@@ -763,12 +885,14 @@ export class SoundEngine {
       source.start(when, span.start);
       end = Infinity;
     } else {
-      source.start(when);
-      end = when + buffer.duration;
+      // A clip with a quiet lead-in starts at its sound (PlayAction.offset).
+      const offset = Math.min(action.offset, buffer.duration);
+      source.start(when, offset);
+      end = when + buffer.duration - offset;
     }
     if (action.hold !== null) {
       const fadeStart = when + fadeIn + action.hold;
-      level.setValueAtTime(action.level, fadeStart);
+      level.setValueAtTime(target, fadeStart);
       level.linearRampToValueAtTime(0, fadeStart + action.fadeOut);
       const stopAt = fadeStart + action.fadeOut + 0.01;
       stopSource(source, stopAt);
@@ -790,6 +914,16 @@ export class SoundEngine {
     });
     return end;
   }
+}
+
+/** Ramps a voice down to silence from `now` until `end`, then stops it; kept as fading. */
+function fadeVoice(state: ChannelState, voice: Voice, now: number, end: number): void {
+  const gain = voice.gain.gain;
+  gain.cancelScheduledValues(now);
+  gain.setValueAtTime(gain.value, now);
+  gain.linearRampToValueAtTime(0, end);
+  stopSource(voice.source, end + 0.01);
+  state.fading.set(voice, end);
 }
 
 async function fetchBytes(url: string): Promise<ArrayBuffer | null> {

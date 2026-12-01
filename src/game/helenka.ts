@@ -14,9 +14,17 @@ import { frontProps, propRect } from './props';
 import { resolvePose, transformPoint, worldMatrices, type Poses, type Rig, type Vec2 } from './rig';
 import { artSafeArea } from './room';
 
-/** The poses this PR uses (art/helenka/REPORT.md lists all thirteen). */
+/** The poses the game uses (art/helenka/REPORT.md lists all thirteen). */
 export type HelenkaPose =
-  'stand' | 'walk-a' | 'walk-b' | 'touch-nose' | 'pat-spot' | 'bend-down' | 'take' | 'delighted';
+  | 'stand'
+  | 'walk-a'
+  | 'walk-b'
+  | 'touch-nose'
+  | 'pat-spot'
+  | 'bend-down'
+  | 'take'
+  | 'delighted'
+  | 'reach-up';
 
 /** Her exported rig and poses (art/helenka/export/helenka/). */
 export interface HelenkaArt {
@@ -49,6 +57,12 @@ export function helenkaRow(fronts: readonly FrontProp[]): number {
   return (lowest + FLOOR_TOP) / 2;
 }
 
+/**
+ * How long she takes to ease from one pose into the next, in milliseconds
+ * (HelenkaActor): a hand that moves with a pose arrives when this is over.
+ */
+export const HELENKA_POSE_CHANGE = 520;
+
 /** Her walking speed in art units per second: slower than the cats, an old lady's pace. */
 export const HELENKA_WALK_SPEED = 120;
 
@@ -72,11 +86,27 @@ export function patSpot(layout: RoomLayout): Point {
  * Where her near hand's holding point is in a pose, relative to her anchor,
  * facing right (rig.json `anchors.hold-near`).
  */
-export function nearHand({ rig, poses }: HelenkaArt, pose: HelenkaPose): Point {
-  const hold = rig.anchors?.['hold-near'];
+export function nearHand(art: HelenkaArt, pose: HelenkaPose): Point {
+  return handIn(art, pose, 'hold-near');
+}
+
+/**
+ * Where her far hand's holding point is in a pose, relative to her anchor,
+ * facing right (rig.json `anchors.hold-far`): the hand raised in `reach-up`.
+ */
+export function farHand(art: HelenkaArt, pose: HelenkaPose): Point {
+  return handIn(art, pose, 'hold-far');
+}
+
+function handIn(
+  { rig, poses }: HelenkaArt,
+  pose: HelenkaPose,
+  anchor: 'hold-near' | 'hold-far',
+): Point {
+  const hold = rig.anchors?.[anchor];
   const source = poses[pose];
   if (!hold || !source) {
-    throw new Error(`no near hand in ${pose}`);
+    throw new Error(`no ${anchor} in ${pose}`);
   }
   const matrix = worldMatrices(rig, resolvePose(rig, source))[hold.part];
   if (!matrix) {

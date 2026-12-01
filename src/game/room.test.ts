@@ -6,11 +6,21 @@ import {
   backgroundEdges,
   edgeFill,
   parseColor,
-  sunnyProps,
+  roomProps,
+  ROOM_PROPS,
+  shownIn,
   visibleArtRect,
 } from './room';
 
 const bg = ROOM_LAYOUT.background;
+
+/** The props shown in a light state, in order. */
+const shown = (light: 'morning' | 'sunny'): string[] =>
+  ROOM_PROPS.filter(({ shows }) => shownIn(shows, light)).map(({ name }) => name);
+
+/** The props that do not change with the light. */
+const common = (names: readonly string[]): string[] =>
+  names.filter((name) => !/curtain-(left|right)-|window-sash-|sun-patch/.test(name));
 
 describe('room placement', () => {
   it('centres the safe area in the art canvas like compose.py', () => {
@@ -36,16 +46,17 @@ describe('room placement', () => {
     });
   });
 
-  it('orders the sunny props by z, keeping compose.py order for ties', () => {
-    const props = sunnyProps(ROOM_LAYOUT);
+  it('orders the room props by z, keeping compose.py order for ties', () => {
+    const props = roomProps(ROOM_LAYOUT);
     const zs = props.map((prop) => prop.z);
     expect(zs).toEqual(zs.toSorted((a, b) => a - b));
     // windowsill and shelf share z 12; compose.py lists shelf first.
     const names = props.map((prop) => prop.name);
     expect(names.indexOf('shelf')).toBeLessThan(names.indexOf('windowsill'));
-    expect(names.filter((name) => name === 'treat')).toHaveLength(6);
     expect(names).not.toContain('cup-fallen');
-    expect(names).not.toContain('window-sash-closed');
+    // The bowl and the treats belong to scenes 5 and 6: not shown yet.
+    expect(names).not.toContain('treat');
+    expect(names).not.toContain('bowl');
     // Until the glasses play, the basket blocks the gap under the dresser
     // (its default position, not the sunny one) and only the glasses' temple
     // arm shows.
@@ -58,6 +69,29 @@ describe('room placement', () => {
       'glasses-peek',
       'basket',
     ]);
+  });
+
+  it("opens in compose.py's morning and turns into its sunny room", () => {
+    const morning = shown('morning');
+    expect(morning).toEqual(
+      expect.arrayContaining(['curtain-left-closed', 'curtain-right-closed', 'window-sash-closed']),
+    );
+    expect(morning).not.toContain('sun-patch');
+    expect(morning).not.toContain('curtain-left-open');
+    expect(morning).not.toContain('window-sash-ajar');
+    const sunny = shown('sunny');
+    expect(sunny).toEqual(
+      expect.arrayContaining([
+        'curtain-left-open',
+        'curtain-right-open',
+        'window-sash-ajar',
+        'sun-patch',
+      ]),
+    );
+    expect(sunny).not.toContain('curtain-left-closed');
+    expect(sunny).not.toContain('window-sash-closed');
+    // Everything else is the same in both.
+    expect(common(morning)).toEqual(common(sunny));
   });
 });
 

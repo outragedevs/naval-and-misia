@@ -7,7 +7,9 @@
 import type { CatName } from '../game/art';
 
 export const Cue = {
-  ambience: 'amb-day',
+  /** The room's ambience: the quiet morning (closed window), then the sunny day (scene 3). */
+  ambienceMorning: 'amb-morning',
+  ambienceDay: 'amb-day',
   steps: 'cat-steps',
   headbump: 'cat-headbump',
   purr: 'cat-purr',
@@ -24,6 +26,14 @@ export const Cue = {
   glassesPick: 'obj-glasses-pick',
   glassesOn: 'obj-glasses-on',
   crawl: 'cat-crawl',
+  stroke: 'hum-stroke',
+  curtains: 'obj-curtains',
+  window: 'obj-window',
+  gust: 'obj-gust',
+  startled: 'cat-startled',
+  boxIn: 'obj-box-in',
+  boxTremble: 'obj-box-tremble',
+  purrDeep: 'cat-purr-deep',
 } as const;
 
 /** Mrs Helenka's hums by mood: no words, only mumbles. */
@@ -34,12 +44,18 @@ export const HELENKA_HUM = {
   delighted: 'hum-helenka-delighted',
 } as const;
 
-/** The narrator's lines: the wake-up's (scene 0) and the hint for the glasses. */
+/**
+ * The narrator's lines: the wake-up's (scene 0), the hint for the glasses
+ * (scene 2) and the hint that a cat hiding in the box is scared (scene 4;
+ * the suffix names the cat in the box).
+ */
 export const NARRATOR = {
   wake: 'n-wake',
   'pick-naval': 'n-pick-naval',
   'pick-misia': 'n-pick-misia',
   glasses: 'n-hint-glasses',
+  'scared-naval': 'n-hint-scared-naval',
+  'scared-misia': 'n-hint-scared-misia',
 } as const;
 
 /** Each cat's voice when tapped: its trills and meows. */
@@ -50,7 +66,7 @@ export const CAT_VOICE: Readonly<Record<CatName, readonly string[]>> = {
 
 /** Every cue the mapping can play; the game loads only these. */
 export const USED_CUES: readonly string[] = [
-  Cue.ambience,
+  Cue.ambienceDay,
   ...CAT_VOICE.naval,
   ...CAT_VOICE.misia,
   Cue.steps,
@@ -77,4 +93,15 @@ export const USED_CUES: readonly string[] = [
   NARRATOR['pick-naval'],
   NARRATOR['pick-misia'],
   NARRATOR.glasses,
+  Cue.ambienceMorning,
+  Cue.stroke,
+  Cue.curtains,
+  Cue.window,
+  Cue.gust,
+  Cue.startled,
+  Cue.boxIn,
+  Cue.boxTremble,
+  Cue.purrDeep,
+  NARRATOR['scared-naval'],
+  NARRATOR['scared-misia'],
 ];

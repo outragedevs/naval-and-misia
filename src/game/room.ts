@@ -140,75 +140,94 @@ export function backgroundEdges(layout: RoomLayout): { top: EdgePaint; bottom: E
   return { top: { color: top, opacity: 1 }, bottom: { color: bottom, opacity: 1 } };
 }
 
-/** The light state the room shows by default (compose.py's "sunny"). */
-export const ROOM_STATE = 'sunny';
+/**
+ * The light states the room goes through in this preview: it opens in
+ * compose.py's "morning" (dim light, curtains and window closed) and turns
+ * "sunny" in scene 3, when Mrs Helenka opens the curtains and the window
+ * (docs/scenario-preview-1.md).
+ */
+export type RoomLight = 'morning' | 'sunny';
 
-/** Light overlay file of the default state, as compose.py names it. */
-export const LIGHT_NAME = 'sunny';
+/** The light the room opens in. */
+export const START_LIGHT: RoomLight = 'morning';
+
+/** Light overlay file (art/room/light/light-<name>.svg) of each state, as compose.py names it. */
+export const LIGHT_FILES: Readonly<Record<RoomLight, string>> = { morning: 'dim', sunny: 'sunny' };
+
+/** In which light states a room prop is shown. */
+export type PropShows = 'always' | RoomLight;
 
 /**
- * Props of compose.py's "sunny" composition, in its insertion order (which
- * breaks ties between equal z), with one change until the glasses play
- * exists (scene 2): the glasses are still hidden under the dresser, so only
- * their temple arm shows (`glasses-peek`, as in compose.py's "morning"), and
- * the basket still blocks the gap (see {@link BLOCKING_PROPS}).
+ * The room's props in compose.py's insertion order (which breaks ties
+ * between equal z), each with the light states it shows in: what "morning"
+ * and "sunny" have in common, and per state its curtains, window sash and
+ * (sunny only) the sun patch. Two changes from compose.py: the glasses are
+ * hidden under the dresser in both states (`glasses-peek`; scene 2 brings
+ * them out, see DresserView), and the basket blocks the gap until scene 2
+ * moves it (see {@link BLOCKING_PROPS}). The bowl and the treats of
+ * compose.py's "sunny" belong to scenes 5 and 6 and are not shown yet.
  */
-export const SUNNY_PROPS = [
-  'rug',
-  'shelf',
-  'cup',
-  'dresser',
-  'dresser-front',
-  'basket',
-  'box',
-  'box-front',
-  'yarn',
-  'curtain-rod',
-  'windowsill',
-  'pear-print',
-  'geranium',
-  'curtain-left-open',
-  'curtain-right-open',
-  'window-sash-ajar',
-  'glasses-peek',
-  'sun-patch',
-  'bowl',
-] as const;
-
-/** Offsets of the six treats around the treat position (compose.py). */
-const TREAT_OFFSETS: readonly (readonly [number, number])[] = [
-  [0, -2],
-  [20, -5],
-  [39, -3],
-  [55, 0],
-  [15, 2],
-  [36, 2],
+export const ROOM_PROPS: readonly { readonly name: string; readonly shows: PropShows }[] = [
+  { name: 'rug', shows: 'always' },
+  { name: 'shelf', shows: 'always' },
+  { name: 'cup', shows: 'always' },
+  { name: 'dresser', shows: 'always' },
+  { name: 'dresser-front', shows: 'always' },
+  { name: 'basket', shows: 'always' },
+  { name: 'box', shows: 'always' },
+  { name: 'box-front', shows: 'always' },
+  { name: 'yarn', shows: 'always' },
+  { name: 'curtain-rod', shows: 'always' },
+  { name: 'windowsill', shows: 'always' },
+  { name: 'pear-print', shows: 'always' },
+  { name: 'geranium', shows: 'always' },
+  { name: 'curtain-left-closed', shows: 'morning' },
+  { name: 'curtain-left-open', shows: 'sunny' },
+  { name: 'curtain-right-closed', shows: 'morning' },
+  { name: 'curtain-right-open', shows: 'sunny' },
+  { name: 'window-sash-closed', shows: 'morning' },
+  { name: 'window-sash-ajar', shows: 'sunny' },
+  { name: 'glasses-peek', shows: 'always' },
+  { name: 'sun-patch', shows: 'sunny' },
 ];
+
+/** Whether a prop that `shows` so is shown in the light state `light`. */
+export function shownIn(shows: PropShows, light: RoomLight): boolean {
+  return shows === 'always' || shows === light;
+}
 
 /**
  * Props that stay at their default layout position, not their sunny one,
  * until the glasses play moves them: the heavy basket stands in front of the
- * gap under the dresser and hides part of the temple arm (scenario, scene 2:
- * Naval pushes it aside). compose.py places it there for "morning".
+ * gap under the dresser (compose.py's "morning") and is pushed to its sunny
+ * position by Naval in scene 2 (`asidePosition`).
  */
 export const BLOCKING_PROPS: readonly string[] = ['basket'];
 
-/** Where the room puts a prop's drawing (top-left corner, art coordinates). */
+/**
+ * Where the room puts a prop's drawing (top-left corner, art coordinates)
+ * as it first shows: a prop shown in one light state only at that state's
+ * position in the layout (`positions`, where it has one), every other prop
+ * at its "morning" position (the room opens in the morning), else at its
+ * default. The blocking basket keeps its default until scene 2 moves it.
+ */
 export function propPosition(layout: RoomLayout, name: string): readonly [number, number] {
   const prop = placement(layout, name);
   if (BLOCKING_PROPS.includes(name)) {
     return [prop.x, prop.y];
   }
-  return prop.positions?.[ROOM_STATE] ?? [prop.x, prop.y];
+  const shows = ROOM_PROPS.find((entry) => entry.name === name)?.shows ?? 'always';
+  const state: RoomLight = shows === 'always' ? START_LIGHT : shows;
+  return prop.positions?.[state] ?? [prop.x, prop.y];
 }
 
 /**
- * Where a blocking prop goes once it is moved aside (scene 2: Naval pushes
- * the basket): its sunny position in the layout, as compose.py places it.
+ * Where scene 2 pushes a prop to (the basket): its sunny layout position,
+ * else its default.
  */
 export function asidePosition(layout: RoomLayout, name: string): readonly [number, number] {
   const prop = placement(layout, name);
-  return prop.positions?.[ROOM_STATE] ?? [prop.x, prop.y];
+  return prop.positions?.['sunny'] ?? [prop.x, prop.y];
 }
 
 /** One prop image placed in art coordinates. */
@@ -222,6 +241,8 @@ export interface PlacedProp {
   readonly front: boolean;
   /** Draw order among all props: z first, then compose.py's insertion order. */
   readonly order: number;
+  /** The light states it shows in. */
+  readonly shows: PropShows;
 }
 
 function placement(layout: RoomLayout, name: string): PropPlacement {
@@ -232,24 +253,13 @@ function placement(layout: RoomLayout, name: string): PropPlacement {
   return prop;
 }
 
-/** All prop images of the sunny room, sorted in drawing order. */
-export function sunnyProps(layout: RoomLayout): PlacedProp[] {
-  const entries: Omit<PlacedProp, 'order'>[] = [];
-  for (const name of SUNNY_PROPS) {
+/** All prop images of the room, of both light states, sorted in drawing order. */
+export function roomProps(layout: RoomLayout): PlacedProp[] {
+  const entries: Omit<PlacedProp, 'order'>[] = ROOM_PROPS.map(({ name, shows }) => {
     const prop = placement(layout, name);
     const [x, y] = propPosition(layout, name);
-    entries.push({ name, x, y, z: prop.z, front: prop.relative_to_cats === 'front' });
-  }
-  const treat = placement(layout, 'treat');
-  for (const [dx, dy] of TREAT_OFFSETS) {
-    entries.push({
-      name: 'treat',
-      x: treat.x + dx,
-      y: treat.y + dy,
-      z: treat.z,
-      front: treat.relative_to_cats === 'front',
-    });
-  }
+    return { name, x, y, z: prop.z, front: prop.relative_to_cats === 'front', shows };
+  });
   // Array sort is stable, like Python's sorted() in compose.py.
   const sorted = entries
     .map((entry, index) => ({ entry, index }))
@@ -272,7 +282,7 @@ export const STATE_DRAWINGS = ['cup-fallen', 'glasses'] as const;
  */
 export const HELD_DRAWINGS = ['glasses-held'] as const;
 
-/** Prop file names the sunny room needs, state and held drawings included (each loaded once). */
-export function sunnyPropFiles(): string[] {
-  return [...SUNNY_PROPS, 'treat', ...STATE_DRAWINGS, ...HELD_DRAWINGS];
+/** Prop file names the room needs, state and held drawings included (each loaded once). */
+export function roomPropFiles(): string[] {
+  return [...ROOM_PROPS.map(({ name }) => name), ...STATE_DRAWINGS, ...HELD_DRAWINGS];
 }

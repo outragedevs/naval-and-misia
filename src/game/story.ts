@@ -13,6 +13,7 @@ import type { HelenkaPose } from './helenka';
 import type { LineAsker } from './lines';
 import type { CatName } from './art';
 import type { Rect } from './layout';
+import type { RoomLight } from './room';
 import {
   canHeadbump,
   floorWalkTarget,
@@ -144,12 +145,12 @@ export type StoryReport =
    */
   | { readonly kind: 'glasses-clear' }
   /**
-   * A hint asked for with `glasses-hint` was really shown (the scene could
-   * not show it at once when, say, the companion cat was busy).
+   * A hint asked for with `hint` was really shown (the scene could not show
+   * it at once when, say, the cat to give it was busy).
    */
-  | { readonly kind: 'hint-shown'; readonly hint: GlassesHint; readonly attempt: number }
+  | { readonly kind: 'hint-shown'; readonly hint: StoryHint; readonly attempt: number }
   /**
-   * The last ask of a hint attempt (a `glasses-hint` with `final`) found it
+   * The last ask of a hint attempt (a `hint` with `final`) found it
    * still not shown: the scene answers at once, so the attempt is given up
    * with nothing able to start in between.
    */
@@ -171,9 +172,22 @@ export type StoryReport =
   /** The child's cat is another one now (a tap on the other cat). */
   | { readonly kind: 'active-cat'; readonly cat: CatName }
   /** A sleeping cat really began its answer (a `cat-answer` effect, scene 0). */
-  | { readonly kind: 'cat-answered'; readonly cat: CatName };
+  | { readonly kind: 'cat-answered'; readonly cat: CatName }
+  /**
+   * Scene 3: the gust startled the companion (the cat the child does not
+   * play at that moment), which now runs to hide in the box: fixed from here.
+   */
+  | { readonly kind: 'companion-hiding'; readonly cat: CatName }
+  /** Scene 3: the companion sits in the box, ears and eyes showing. */
+  | { readonly kind: 'companion-hidden' }
+  /** Scene 4: the comforting is over (head bump, both happy); free play goes on. */
+  | { readonly kind: 'comforted' };
 
-/** The narrator's lines of the wake-up (scene 0), by name (NARRATOR in src/sound/cues.ts). */
+/**
+ * The narrator's lines the story asks for line by line (NARRATOR in
+ * src/sound/cues.ts): the wake-up's (scene 0). The hints' lines (scene 2's
+ * `glasses`, scene 4's `scared-<cat>`) go through the `hint` effect.
+ */
 export type NarratorLine = 'wake' | 'pick-naval' | 'pick-misia';
 
 /** Sounds the story asks for (see `src/sound/events.ts`). */
@@ -183,21 +197,45 @@ export type StorySound =
   | 'helenka-puzzled'
   | 'helenka-tender'
   | 'helenka-delighted'
-  | 'glasses-on';
+  | 'glasses-on'
+  /** Scene 3: her hand strokes a cat's fur (hum-stroke). */
+  | 'stroke'
+  /** Scene 3: her tender hum as she bends to the cats; it fades as she leaves them. */
+  | 'stroke-hum'
+  /** Scene 3: the curtains are drawn open, the window opened, a gust tugs the curtain. */
+  | 'curtains'
+  | 'window'
+  | 'gust';
 
 /**
  * A tap as the story sees it: what the finger hit, or `dresser` for a tap
- * near the dresser where the glasses are (see `isDresserTap` in glasses.ts),
- * which free play would not answer otherwise.
+ * near the dresser where the glasses are (see `storyTap` in glasses.ts),
+ * which free play would not answer otherwise, or `box` for a tap on or
+ * around the cardboard box (see `boxTap` in sun.ts).
  */
-export type StoryTap = TapResult | { readonly kind: 'dresser' };
+export type StoryTap = TapResult | { readonly kind: 'dresser' } | { readonly kind: 'box' };
 
 /** A hint that the glasses are there (design principle 11). */
 export type GlassesHint = 'wiggle' | 'look' | 'narrator';
 
+/**
+ * A hint that the companion hides scared in the box (scene 4): the box
+ * trembles, the child's cat looks at the box, the narrator's line about the
+ * scared cat (`n-hint-scared-<companion>`).
+ */
+export type ComfortHint = 'tremble' | 'box-look' | 'scared-line';
+
+/** Every hint the story asks for (see hints.ts). */
+export type StoryHint = GlassesHint | ComfortHint;
+
 /** What a beat asks the scene to do. */
 export type StoryEffect =
   | { readonly kind: 'sound'; readonly sound: StorySound }
+  /**
+   * A sound that belongs to an action fades out as the action ends (scene
+   * 3: her strokes when she straightens up, her tender hum as she sets off).
+   */
+  | { readonly kind: 'sound-end'; readonly sound: 'stroke' | 'stroke-hum' }
   /** Mrs Helenka becomes visible at `at` (off screen), facing that way. */
   | { readonly kind: 'helenka-appear'; readonly at: Point; readonly facing: 1 | -1 }
   /** She walks to `to`; the scene reports `helenka-arrived` when she is there. */
@@ -218,10 +256,10 @@ export type StoryEffect =
   | { readonly kind: 'helenka-take-glasses' }
   /** She puts the glasses on (and keeps them on). */
   | { readonly kind: 'helenka-glasses-on' }
-  /** A hint, see {@link GlassesHint}. */
+  /** A hint, see {@link StoryHint} and hints.ts. */
   | {
-      readonly kind: 'glasses-hint';
-      readonly hint: GlassesHint;
+      readonly kind: 'hint';
+      readonly hint: StoryHint;
       /**
        * Which hint attempt this is: one number per hint due in one wait,
        * the same for every repeat of the ask. A report of `hint-shown` counts
@@ -245,6 +283,35 @@ export type StoryEffect =
   | { readonly kind: 'glasses-heard' }
   /** Both cats lie asleep on the rug (scene 0 begins). */
   | { readonly kind: 'cats-sleep' }
+  /**
+   * Scene 3: the cats resting on the floor get up and stand (`on`), and one
+   * that comes to rest meanwhile stands too, until she has stroked them. The
+   * child may play with them all the while.
+   */
+  | { readonly kind: 'cats-upright'; readonly on: boolean }
+  /** Scene 3: Mrs Helenka strokes the cats; they look happy. */
+  | { readonly kind: 'cats-stroked'; readonly cats: readonly CatName[] }
+  /** Scene 3: the curtains are drawn open (closed drawings swap to open ones). */
+  | { readonly kind: 'curtains-open' }
+  /** Scene 3: the window sash opens (closed to ajar). */
+  | { readonly kind: 'window-open' }
+  /** The room's light cross-fades to `light` (sunny: the sun patch comes with it). */
+  | { readonly kind: 'light'; readonly light: RoomLight }
+  /**
+   * Scene 3: a gust tugs the curtain; the companion (the cat the child does
+   * not play now) is startled and runs to hide in the box. The scene reports
+   * `companion-hiding` at once, naming it, and `companion-hidden` once it
+   * sits in the box.
+   */
+  | { readonly kind: 'gust' }
+  /**
+   * Scene 4: the child's cat walks to the box, lies down beside it and purrs;
+   * the companion comes out and gives it a head bump, then both are happy.
+   * The scene reports `comforted` when it is over.
+   */
+  | { readonly kind: 'comfort' }
+  /** A tap the story hears without moving anyone: the cat answers with its voice. */
+  | { readonly kind: 'cat-voice'; readonly cat: CatName }
   /**
    * A sleeping cat wakes up and gets to its feet; `active`: it is the cat the
    * child plays from now on.

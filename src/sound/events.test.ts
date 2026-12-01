@@ -12,6 +12,9 @@ import {
   type PlayAction,
   type SoundAction,
   type SoundEvent,
+  type StopAction,
+  STROKING,
+  Timing,
   walkLegEvents,
 } from './events';
 
@@ -29,8 +32,10 @@ function stops(actions: SoundAction[]): string[] {
 }
 
 describe('actionsFor', () => {
-  it('starts the day ambience once, quietly fading in, on the first tap', () => {
-    const [ambience, ...rest] = actionsFor({ type: 'unlock' }, never);
+  it('starts the room ambience once, quietly fading in, on the first tap', () => {
+    const [morning] = actionsFor({ type: 'unlock', ambience: 'morning' }, never);
+    expect(morning).toMatchObject({ channel: 'ambience', pool: ['amb-morning'], level: 0.5 });
+    const [ambience, ...rest] = actionsFor({ type: 'unlock', ambience: 'day' }, never);
     expect(rest).toEqual([]);
     expect(ambience).toMatchObject({
       op: 'play',
@@ -41,6 +46,86 @@ describe('actionsFor', () => {
       level: 0.5,
     });
     expect(ambience?.op === 'play' && ambience.fadeIn).toBeGreaterThan(0);
+  });
+
+  it('fades the morning ambience into the day at the same half level when the window opens', () => {
+    const [day, ...rest] = plays(actionsFor({ type: 'ambience', ambience: 'day' }, never));
+    expect(rest).toEqual([]);
+    expect(day).toMatchObject({
+      channel: 'ambience',
+      pool: ['amb-day'],
+      restart: true,
+      level: 0.5,
+    });
+    expect(day?.fadeIn).toBeGreaterThan(1);
+    expect(day?.fadeOut).toBeGreaterThan(1);
+  });
+
+  it('keeps scene 3 and 4 sounds in step with what they belong to', () => {
+    const one = (event: SoundEvent) => plays(actionsFor(event, never));
+    // The strokes end as her hand leaves the fur, her tender hum as she sets off.
+    // Each ends only the sound her stroking started (tagged), never a tap
+    // answer that took the channel since.
+    expect(actionsFor({ type: 'stroke-end' }, never)).toEqual([
+      { op: 'stop', channel: 'helenka:hands', fadeOut: Timing.strokeEnd, tag: STROKING },
+    ]);
+    expect(actionsFor({ type: 'hum-end' }, never)).toEqual([
+      { op: 'stop', channel: 'helenka:voice', fadeOut: Timing.humEnd, tag: STROKING },
+    ]);
+    expect(one({ type: 'stroke' })[0]?.tag).toBe(STROKING);
+    expect(one({ type: 'helenka-hum', mood: 'tender', tag: STROKING })[0]?.tag).toBe(STROKING);
+    expect(one({ type: 'helenka-hum', mood: 'tender' })[0]?.tag).toBeUndefined();
+    // The window starts at its latch click, the startled cue at its mew,
+    // which ends before the clip's own steps (the run has its footsteps).
+    expect(one({ type: 'window' })[0]?.offset).toBe(Timing.windowOffset);
+    const [startled] = one({ type: 'startled', cat: 'naval' });
+    expect(startled).toMatchObject({
+      offset: Timing.startledOffset,
+      hold: Timing.startledHold,
+      fadeOut: Timing.startledFade,
+    });
+    expect(Timing.startledOffset + Timing.startledHold + Timing.startledFade).toBeLessThan(2.9);
+    // Landing in the box, the jump's wooden landing is not heard over the cardboard.
+    const boxIn = actionsFor({ type: 'box-in', cat: 'naval' }, never);
+    expect(stops(boxIn)).toEqual(['jump:naval']);
+    // Out of the box, its jump's cue ends as it lands, before the head bump.
+    expect(actionsFor({ type: 'jump-end', cat: 'misia' }, never)).toEqual([
+      { op: 'stop', channel: 'jump:misia', fadeOut: Timing.jumpEnd },
+    ]);
+    // Every other sound starts at its beginning.
+    expect(one({ type: 'curtains' })[0]?.offset).toBe(0);
+  });
+
+  it('plays scene 3 and 4 on their own channels: the comforting purr deeper while held', () => {
+    const one = (event: SoundEvent) => plays(actionsFor(event, never));
+    expect(one({ type: 'stroke' })).toMatchObject([
+      { channel: 'helenka:hands', pool: ['hum-stroke'] },
+    ]);
+    expect(one({ type: 'curtains' })).toMatchObject([
+      { channel: 'window', pool: ['obj-curtains'] },
+    ]);
+    expect(one({ type: 'window' })).toMatchObject([{ channel: 'window', pool: ['obj-window'] }]);
+    expect(one({ type: 'gust' })).toMatchObject([{ channel: 'gust', pool: ['obj-gust'] }]);
+    expect(one({ type: 'startled', cat: 'misia' })).toMatchObject([
+      { channel: 'voice:misia', pool: ['cat-startled'] },
+    ]);
+    expect(one({ type: 'box-in', cat: 'misia' })).toMatchObject([
+      { channel: 'box', pool: ['obj-box-in'] },
+    ]);
+    expect(one({ type: 'box-tremble' })).toMatchObject([
+      { channel: 'box', pool: ['obj-box-tremble'] },
+    ]);
+    const [deep] = one({ type: 'comfort-purr', deep: true });
+    const [calm] = one({ type: 'comfort-purr', deep: false });
+    expect(deep).toMatchObject({ channel: 'purr', pool: ['cat-purr-deep'] });
+    expect(deep?.level).toBeGreaterThan(calm?.level ?? 1);
+    expect(deep?.hold).toBeGreaterThan(calm?.hold ?? Infinity);
+    // The finger lets go: the purr playing on settles to the softer level.
+    expect(actionsFor({ type: 'comfort-purr-calm' }, never)).toEqual([
+      { op: 'level', channel: 'purr', level: calm?.level, ramp: Timing.comfortPurrSettle },
+    ]);
+    // A cat jumping (the companion out of the box) parts the purr.
+    expect(stops(actionsFor({ type: 'jump', cat: 'naval' }, never))).toContain('purr');
   });
 
   it("plays the tapped cat's own trills and meows, cutting its previous sound", () => {
@@ -95,7 +180,7 @@ describe('actionsFor', () => {
 
   it('only names cues listed in USED_CUES, and those exist in the cue list', () => {
     const events: SoundEvent[] = [
-      { type: 'unlock' },
+      { type: 'unlock', ambience: 'day' },
       ...CAT_NAMES.flatMap((cat): SoundEvent[] => [
         { type: 'cat-tap', cat },
         { type: 'walk-start', cat },
@@ -123,6 +208,17 @@ describe('actionsFor', () => {
       { type: 'narrator', line: 'wake' },
       { type: 'narrator', line: 'pick-naval' },
       { type: 'narrator', line: 'pick-misia' },
+      { type: 'narrator', line: 'scared-naval' },
+      { type: 'narrator', line: 'scared-misia' },
+      { type: 'ambience', ambience: 'morning' },
+      { type: 'stroke' },
+      { type: 'curtains' },
+      { type: 'window' },
+      { type: 'gust' },
+      { type: 'startled', cat: 'naval' },
+      { type: 'box-in', cat: 'misia' },
+      { type: 'box-tremble' },
+      { type: 'comfort-purr', deep: true },
     ];
     const named = new Set(
       events.flatMap((event) => plays(actionsFor(event, always)).flatMap((p) => p.pool)),
@@ -131,7 +227,7 @@ describe('actionsFor', () => {
     const listed = new Map(cueList.cues.map((cue) => [cue.id, cue]));
     expect(USED_CUES.filter((id) => !listed.has(id))).toEqual([]);
     // The loops used for long sounds really are loops in the cue list.
-    for (const id of ['amb-day', 'cat-purr', 'cat-purr-two']) {
+    for (const id of ['amb-day', 'amb-morning', 'cat-purr', 'cat-purr-two', 'cat-purr-deep']) {
       expect(listed.get(id)).toMatchObject({ loop: true });
     }
   });
@@ -149,7 +245,7 @@ describe('actionsFor', () => {
   it('ends the purr when either cat jumps, as when it walks off', () => {
     for (const cat of CAT_NAMES) {
       const purrStop = actionsFor({ type: 'jump', cat }, never).find(
-        (action) => action.op === 'stop' && action.channel === 'purr',
+        (action): action is StopAction => action.op === 'stop' && action.channel === 'purr',
       );
       expect(purrStop?.fadeOut).toBeGreaterThan(0);
       expect(purrStop?.fadeOut).toBeLessThan(1);
@@ -221,12 +317,15 @@ describe('actionsFor', () => {
     expect(plays(actionsFor({ type: 'narrator', line: 'glasses' }, always))).toMatchObject([
       { channel: 'narrator', pool: ['n-hint-glasses'], restart: false, repeat: false },
     ]);
-    // The lines the game speaks so far: the wake-up's and the glasses hint.
+    // The lines the game speaks so far: the wake-up's, the glasses hint and
+    // the hint about the scared cat in the box.
     expect(USED_CUES.filter((id) => id.startsWith('n-'))).toEqual([
       'n-wake',
       'n-pick-naval',
       'n-pick-misia',
       'n-hint-glasses',
+      'n-hint-scared-naval',
+      'n-hint-scared-misia',
     ]);
     // A cat waking up yawns on its own yawn channel.
     expect(plays(actionsFor({ type: 'wake', cat: 'misia' }, never))).toMatchObject([
@@ -237,7 +336,9 @@ describe('actionsFor', () => {
   it('ends the purr when either cat walks off after a head bump', () => {
     for (const cat of ['naval', 'misia'] as const) {
       const walk = actionsFor({ type: 'walk-start', cat }, never);
-      const purrStop = walk.find((action) => action.op === 'stop' && action.channel === 'purr');
+      const purrStop = walk.find(
+        (action): action is StopAction => action.op === 'stop' && action.channel === 'purr',
+      );
       expect(purrStop).toBeDefined();
       // A fade, not a cut: nothing startles.
       expect(purrStop?.fadeOut).toBeGreaterThan(0);
@@ -270,6 +371,9 @@ describe('actionsFor', () => {
         'basket',
         'glasses',
         'narrator',
+        'helenka:hands',
+        'window',
+        'gust',
         'crawl:misia',
         'crawl:naval',
         'jump:misia',
@@ -283,12 +387,14 @@ describe('actionsFor', () => {
       ].sort(),
     );
     for (const action of leave) {
-      expect(action.fadeOut).toBeGreaterThan(0);
-      expect(action.fadeOut).toBeLessThanOrEqual(0.25);
+      expect(action.op).toBe('stop');
+      const fadeOut = action.op === 'level' ? Number.NaN : action.fadeOut;
+      expect(fadeOut).toBeGreaterThan(0);
+      expect(fadeOut).toBeLessThanOrEqual(0.25);
     }
     // A purr and a yawn still waiting (before audio started) are dropped; the
     // ambience is not.
-    let queue = enqueuePending([], actionsFor({ type: 'unlock' }, never), 0);
+    let queue = enqueuePending([], actionsFor({ type: 'unlock', ambience: 'day' }, never), 0);
     queue = enqueuePending(
       queue,
       actionsFor({ type: 'headbump', cats: ['naval', 'misia'] }, never),
@@ -305,13 +411,17 @@ describe('actionsFor', () => {
 
   it('never uses negative times', () => {
     const all = [
-      ...actionsFor({ type: 'unlock' }, always),
+      ...actionsFor({ type: 'unlock', ambience: 'day' }, always),
       ...actionsFor({ type: 'arrive', cat: 'misia', rest: 'sit' }, always),
       ...actionsFor({ type: 'headbump', cats: ['misia'] }, always),
       ...actionsFor({ type: 'walk-start', cat: 'misia' }, always),
     ];
     const times = all.flatMap((action) =>
-      action.op === 'play' ? [action.fadeOut, action.delay, action.fadeIn] : [action.fadeOut],
+      action.op === 'play'
+        ? [action.fadeOut, action.delay, action.fadeIn]
+        : action.op === 'stop'
+          ? [action.fadeOut]
+          : [action.ramp],
     );
     expect(times.filter((time) => !(time >= 0))).toEqual([]);
   });
@@ -406,7 +516,7 @@ describe('footsteps of a walk in legs', () => {
 describe('waiting for a sound file that is slow to come', () => {
   const late = NARRATOR_FILE_WAIT + 1_000;
   it('still starts the ambience when its file arrives after the narrator would give up', () => {
-    const [ambience] = plays(actionsFor({ type: 'unlock' }, never));
+    const [ambience] = plays(actionsFor({ type: 'unlock', ambience: 'day' }, never));
     expect(ambience?.fileWait).toBeNull();
     expect(dropsLateFile({ fileWait: ambience?.fileWait ?? null }, late)).toBe(false);
     // Nor any other sound: footsteps, purrs, the door.

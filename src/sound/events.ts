@@ -10,9 +10,14 @@ import { NARRATOR_FILE_WAIT } from './narrator-wait';
 /** The pose a cat settles into after a walk. */
 export type RestPose = 'sit' | 'stand';
 
+/** The room's ambience: the quiet morning until scene 3 opens the window, then the sunny day. */
+export type Ambience = 'morning' | 'day';
+
 export type SoundEvent =
-  /** The first tap: audio may start. */
-  | { readonly type: 'unlock' }
+  /** The first tap: audio may start (with the room's ambience as it is now). */
+  | { readonly type: 'unlock'; readonly ambience: Ambience }
+  /** The room's ambience changes (scene 3 opens the window; a restart brings the morning back). */
+  | { readonly type: 'ambience'; readonly ambience: Ambience }
   | { readonly type: 'cat-tap'; readonly cat: CatName }
   | { readonly type: 'walk-start'; readonly cat: CatName }
   /** A cat stopped whatever it was doing, possibly in the middle of a walk. */
@@ -36,7 +41,12 @@ export type SoundEvent =
   | { readonly type: 'helenka-walk-start' }
   | { readonly type: 'helenka-walk-stop' }
   /** Mrs Helenka hums: greeting as she comes in, puzzled while searching, tender when tapped. */
-  | { readonly type: 'helenka-hum'; readonly mood: keyof typeof HELENKA_HUM }
+  | {
+      readonly type: 'helenka-hum';
+      readonly mood: keyof typeof HELENKA_HUM;
+      /** The action the hum belongs to, if it ends with it (her stroking: `STROKING`). */
+      readonly tag?: string;
+    }
   /** Scene 2: Naval pushes the heavy basket aside. */
   | { readonly type: 'basket-push' }
   /** Scene 2: the glasses' temple arm wiggles (a hint). */
@@ -48,6 +58,35 @@ export type SoundEvent =
   | { readonly type: 'glasses-on' }
   /** Scene 0: a sleeping cat wakes up with a yawn. */
   | { readonly type: 'wake'; readonly cat: CatName }
+  /** Scene 3: Mrs Helenka strokes the cats. */
+  | { readonly type: 'stroke' }
+  /** Scene 3: she stops stroking (straightens up): the strokes fade with her hand. */
+  | { readonly type: 'stroke-end' }
+  /** Scene 3: she sets off from the cats: her tender hum fades as she goes. */
+  | { readonly type: 'hum-end' }
+  /** Scene 3: the curtains are drawn open, the window opens, a gust tugs the curtain. */
+  | { readonly type: 'curtains' }
+  | { readonly type: 'window' }
+  | { readonly type: 'gust' }
+  /** Scene 3: the gust startles a cat (a small surprised mew). */
+  | { readonly type: 'startled'; readonly cat: CatName }
+  /** Scene 3: a cat lands in the cardboard box (its jump's own landing is not heard). */
+  | { readonly type: 'box-in'; readonly cat: CatName }
+  /**
+   * Scene 4: the companion has landed out of the box, on the floor right
+   * before the head bump: its jump's cue ends there (its wooden landing
+   * would come long after, over the head bump).
+   */
+  | { readonly type: 'jump-end'; readonly cat: CatName }
+  /** Scene 4: the box trembles slightly (a hint). */
+  | { readonly type: 'box-tremble' }
+  /**
+   * Scene 4: the child's cat lies beside the box and purrs deep and calm;
+   * `deep`: the finger that tapped the box is still down (louder, longer).
+   */
+  | { readonly type: 'comfort-purr'; readonly deep: boolean }
+  /** The finger that kept the comforting purr deep has let go: the purr goes on, softer. */
+  | { readonly type: 'comfort-purr-calm' }
   /** The narrator speaks a line. */
   | { readonly type: 'narrator'; readonly line: keyof typeof NARRATOR }
   /** A narrator's line asked for and not started yet is dropped. */
@@ -79,12 +118,32 @@ export interface PlayAction {
    */
   readonly restart: boolean;
   /**
+   * Whether the sound already on the channel plays on until this one is
+   * ready to start (its file downloaded and decoded), and fades out only as
+   * this one starts, over `fadeOut`: no gap however slow the file is. If
+   * this one never becomes ready (its file fails), the old one stays. When
+   * false, the old sound fades out at once (the usual replacement).
+   */
+  readonly handover: boolean;
+  /**
    * Milliseconds the sound may wait for its file before it is dropped and
    * its channel freed; null waits as long as it takes. Only the narrator's
    * one-shot line gives up (a hung download must not hold its channel);
    * the ambience and every ongoing sound start whenever their file arrives.
    */
   readonly fileWait: number | null;
+  /**
+   * Seconds into the file where the sound starts: a clip whose sound comes
+   * after a quiet lead-in starts at it, in step with what it belongs to.
+   * Ignored by loops.
+   */
+  readonly offset: number;
+  /**
+   * The action the sound belongs to, if it ends with that action (a
+   * StopAction with the same tag ends only this request, never a later
+   * sound on the same channel).
+   */
+  readonly tag?: string;
 }
 
 // How long the narrator's line waits for its file (see PlayAction.fileWait);
@@ -96,9 +155,26 @@ export interface StopAction {
   readonly op: 'stop';
   readonly channel: string;
   readonly fadeOut: number;
+  /**
+   * Only when the channel's current sound (playing or still loading) carries
+   * this tag: an action ends its own sound, not one that came after it.
+   */
+  readonly tag?: string;
 }
 
-export type SoundAction = PlayAction | StopAction;
+/**
+ * Changes the level of what plays on a channel, over `ramp` seconds, keeping
+ * its timing (a hold and its fade-out stay where they were); a sound on the
+ * channel still waiting for its file starts at the new level.
+ */
+export interface LevelAction {
+  readonly op: 'level';
+  readonly channel: string;
+  readonly level: number;
+  readonly ramp: number;
+}
+
+export type SoundAction = PlayAction | StopAction | LevelAction;
 
 export { CAT_VOICE, Cue, HELENKA_HUM, NARRATOR, USED_CUES };
 
@@ -110,6 +186,18 @@ export const YAWN_CHANCE = 0.15;
  * a background behind the cats (the owner's call after hearing the game).
  */
 export const AMBIENCE_LEVEL = 0.5;
+
+/** The ambience cue of each room ambience. */
+export const AMBIENCE_CUE: Readonly<Record<Ambience, string>> = {
+  morning: Cue.ambienceMorning,
+  day: Cue.ambienceDay,
+};
+
+/**
+ * The comforting purr's level against the others: full while the finger
+ * that tapped the box stays down (`deep`), a little softer otherwise.
+ */
+export const COMFORT_PURR_LEVEL = { deep: 1, calm: 0.7 } as const;
 
 export const Timing = {
   ambienceFadeIn: 2,
@@ -128,6 +216,41 @@ export const Timing = {
   purrPart: 0.4,
   /** Reactions still playing fade this quickly when the room shuts down. */
   leave: 0.2,
+  /** One ambience fades into the next (scene 3 opens the window) over this long. */
+  ambienceChange: 2.5,
+  /**
+   * How long the comforting purr holds before fading (it fades sooner when
+   * the companion jumps out of the box): longer while the finger stays down.
+   */
+  comfortPurrHold: { deep: 7, calm: 4 },
+  /** The comforting purr settles to its softer level this quickly when the finger lets go. */
+  comfortPurrSettle: 0.4,
+  /** Her strokes fade this quickly when she straightens up (hum-stroke runs 4 s). */
+  strokeEnd: 0.3,
+  /** Her tender hum fades over this long as she sets off from the cats. */
+  humEnd: 0.6,
+  /**
+   * `cat-startled` starts with a quiet second; its mew lies at about 1.0 to
+   * 1.75 s and its quick steps at about 2.9 to 3.7 s (measured on the
+   * exported file). The cue starts at the mew, so it sounds while the cat
+   * holds its startled pose, and fades out before the steps: the run to the
+   * box has its own footsteps.
+   */
+  startledOffset: 0.95,
+  startledHold: 0.8,
+  startledFade: 0.15,
+  /**
+   * `obj-window` is near silent for its first 2 s; its latch click comes at
+   * about 2.1 s and its creak ends at about 3.2 s. The cue starts just before
+   * the click, so it sounds as the sash opens.
+   */
+  windowOffset: 1.95,
+  /**
+   * A jump's cue fades this quickly where a scene ends it at the landing:
+   * `cat-jump` takes off at about 0.3 s but lands only at about 2.0 s, long
+   * after a 0.5 s jump has landed.
+   */
+  jumpEnd: 0.1,
 } as const;
 
 export const Channel = {
@@ -148,6 +271,9 @@ export const Channel = {
   glasses: 'glasses',
   crawl: (cat: CatName) => `crawl:${cat}`,
   narrator: 'narrator',
+  helenkaHands: 'helenka:hands',
+  window: 'window',
+  gust: 'gust',
 } as const;
 
 function play(
@@ -166,14 +292,21 @@ function play(
     fadeOut: Timing.edge,
     repeat: false,
     restart: true,
+    handover: false,
     fileWait: null,
+    offset: 0,
     ...options,
   };
 }
 
-function stop(channel: string, fadeOut: number): StopAction {
-  return { op: 'stop', channel, fadeOut };
+function stop(channel: string, fadeOut: number, tag?: string): StopAction {
+  return tag === undefined
+    ? { op: 'stop', channel, fadeOut }
+    : { op: 'stop', channel, fadeOut, tag };
 }
+
+/** The tag of the sounds that belong to her stroking (scene 3): her strokes and tender hum. */
+export const STROKING = 'stroking';
 
 /**
  * The events of a cat setting off on one leg of a walk. A fresh walk stops
@@ -200,10 +333,22 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
   switch (event.type) {
     case 'unlock':
       return [
-        play(Channel.ambience, [Cue.ambience], {
+        play(Channel.ambience, [AMBIENCE_CUE[event.ambience]], {
           fadeIn: Timing.ambienceFadeIn,
           level: AMBIENCE_LEVEL,
           restart: false,
+        }),
+      ];
+    case 'ambience':
+      // The new ambience replaces the old one on its channel, at the same
+      // half level: the old one plays on until the new one is ready, then
+      // fades as the new one fades in; if the new file fails, the old stays.
+      return [
+        play(Channel.ambience, [AMBIENCE_CUE[event.ambience]], {
+          fadeIn: Timing.ambienceChange,
+          level: AMBIENCE_LEVEL,
+          fadeOut: Timing.ambienceChange,
+          handover: true,
         }),
       ];
     case 'cat-tap':
@@ -272,7 +417,12 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
       return [stop(Channel.helenkaSteps, Timing.stepsFadeOut)];
     case 'helenka-hum':
       // A new hum cuts the last one short: she mumbles one thing at a time.
-      return [play(Channel.helenkaVoice, [HELENKA_HUM[event.mood]], { fadeOut: Timing.voiceCut })];
+      return [
+        play(Channel.helenkaVoice, [HELENKA_HUM[event.mood]], {
+          fadeOut: Timing.voiceCut,
+          ...(event.tag === undefined ? {} : { tag: event.tag }),
+        }),
+      ];
     case 'basket-push':
       return [play(Channel.basket, [Cue.basketPush])];
     case 'glasses-wiggle':
@@ -285,6 +435,60 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
       return [play(Channel.crawl(event.cat), [Cue.crawl])];
     case 'wake':
       return [play(Channel.yawn(event.cat), [Cue.yawn])];
+    case 'stroke':
+      return [play(Channel.helenkaHands, [Cue.stroke], { tag: STROKING })];
+    // Each ends only the sound her stroking started: a tap answer that has
+    // taken the channel since goes on.
+    case 'stroke-end':
+      return [stop(Channel.helenkaHands, Timing.strokeEnd, STROKING)];
+    case 'hum-end':
+      return [stop(Channel.helenkaVoice, Timing.humEnd, STROKING)];
+    case 'curtains':
+      return [play(Channel.window, [Cue.curtains])];
+    case 'window':
+      return [play(Channel.window, [Cue.window], { offset: Timing.windowOffset })];
+    case 'gust':
+      return [play(Channel.gust, [Cue.gust])];
+    case 'startled':
+      return [
+        stop(Channel.yawn(event.cat), Timing.edge),
+        play(Channel.voice(event.cat), [Cue.startled], {
+          offset: Timing.startledOffset,
+          hold: Timing.startledHold,
+          fadeOut: Timing.startledFade,
+        }),
+      ];
+    case 'box-in':
+      return [
+        // A jump's cue ends with a landing on wood: in the box, the
+        // cardboard is heard instead.
+        stop(Channel.jump(event.cat), Timing.edge),
+        play(Channel.box, [Cue.boxIn]),
+      ];
+    case 'box-tremble':
+      return [play(Channel.box, [Cue.boxTremble])];
+    case 'jump-end':
+      return [stop(Channel.jump(event.cat), Timing.jumpEnd)];
+    case 'comfort-purr': {
+      const mood = event.deep ? 'deep' : 'calm';
+      return [
+        play(Channel.purr, [Cue.purrDeep], {
+          fadeIn: Timing.purrFadeIn,
+          level: COMFORT_PURR_LEVEL[mood],
+          hold: Timing.comfortPurrHold[mood],
+          fadeOut: Timing.purrFadeOut,
+        }),
+      ];
+    }
+    case 'comfort-purr-calm':
+      return [
+        {
+          op: 'level',
+          channel: Channel.purr,
+          level: COMFORT_PURR_LEVEL.calm,
+          ramp: Timing.comfortPurrSettle,
+        },
+      ];
     case 'narrator':
       // A line is never cut short by the next: it plays to its end.
       return [
@@ -311,6 +515,9 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
         stop(Channel.basket, Timing.leave),
         stop(Channel.glasses, Timing.leave),
         stop(Channel.narrator, Timing.leave),
+        stop(Channel.helenkaHands, Timing.leave),
+        stop(Channel.window, Timing.leave),
+        stop(Channel.gust, Timing.leave),
         ...CAT_NAMES.flatMap((cat) => [
           stop(Channel.voice(cat), Timing.leave),
           stop(Channel.yawn(cat), Timing.leave),
