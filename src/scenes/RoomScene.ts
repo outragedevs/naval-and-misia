@@ -811,6 +811,7 @@ export class RoomScene extends Phaser.Scene {
           break;
         case 'cat-wake':
           this.actor(effect.cat).wake();
+          this.game.events.emit('play-begun'); // PLAY_BEGUN in src/pwa/handover.ts
           if (effect.active) {
             this.active = effect.cat;
           }

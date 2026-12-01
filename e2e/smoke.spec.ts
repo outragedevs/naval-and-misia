@@ -17,6 +17,7 @@ import {
   decodedLengths,
   exportedCueFiles,
   hideSoundExport,
+  SOUND_INDEX_REQUESTS,
   recordSoundStarts,
   soundStartsOf,
   startedOneOf,
@@ -2270,7 +2271,7 @@ test.describe('scene 0: the wake-up', () => {
     // index) pass.
     const held: (() => Promise<void>)[] = [];
     let holding = true;
-    await page.route('**/audio/index.json', async (route) => {
+    await page.route(SOUND_INDEX_REQUESTS, async (route) => {
       if (holding) {
         held.push(async () => route.fallback());
         return;
@@ -2521,7 +2522,7 @@ test.describe("the narrator's lines in the order a child meets them (with sound)
     // the test lets it through; later requests (the test's own) pass.
     const held: (() => Promise<void>)[] = [];
     let holding = true;
-    await page.route('**/audio/index.json', async (route) => {
+    await page.route(SOUND_INDEX_REQUESTS, async (route) => {
       if (holding) {
         held.push(async () => route.fallback());
         return;
@@ -2582,7 +2583,7 @@ test('holds the mouse press that unlocks audio for the greeting, though the last
   // and the next press unlocks audio before the game hears its tap.
   const held: (() => Promise<void>)[] = [];
   let holding = true;
-  await page.route('**/audio/index.json', async (route) => {
+  await page.route(SOUND_INDEX_REQUESTS, async (route) => {
     if (holding) {
       held.push(async () => route.fallback());
       return;
@@ -2623,7 +2624,7 @@ test('picks a cat with the first tap when the index request fails between two as
   // The game's request for the index is held back, then made to fail just
   // before the tap, while the story still remembers sound as locked.
   let fail: (() => Promise<void>) | undefined;
-  await page.route('**/audio/index.json', async (route) => {
+  await page.route(SOUND_INDEX_REQUESTS, async (route) => {
     if (!fail) {
       fail = async () => route.fulfill({ status: 404, body: '' });
       return;

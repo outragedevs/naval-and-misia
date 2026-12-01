@@ -5,8 +5,18 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import { exportedCueFiles } from './audio';
-import { captureGame, pauseClock, pickSleepingCat, runUntilWakeUpOver } from './game';
+import { captureGame, pauseClock, pickSleepingCat, runUntilWakeUpOver, wakeProgress } from './game';
 import { E2E_OUT_DIR, SUB_PATH } from '../playwright.config';
+import {
+  BUILD_QUESTION,
+  cacheName,
+  CLIENT_REGISTRY,
+  clientRecordUrl,
+  INSTALL_REGISTRY,
+  installRecordUrl,
+} from '../src/pwa/precache';
+import { longestWait } from '../src/game/wake';
+import { TEST_HOOK_PARAM } from '../src/test-hook';
 import { startHost, type TestHost } from './host';
 import { colorDistance, rgb, samplePixels } from './pixels';
 
@@ -317,7 +327,7 @@ test('plays the exported sound offline from the worker cache', async ({
   await context.setOffline(false);
 
   // The game loaded its index and sound files offline, all from the worker.
-  expect(audio.some((entry) => entry.url.endsWith('/audio/index.json'))).toBe(true);
+  expect(audio.some((entry) => /\/audio\/index-[0-9a-f]{12}\.json$/.test(entry.url))).toBe(true);
   expect(
     (files ?? []).some((name) => audio.some((entry) => entry.url.endsWith(`/audio/${name}`))),
   ).toBe(true);
@@ -347,6 +357,32 @@ function installRecords(page: Page): Promise<string[]> {
     const registry = await caches.open('naval-i-misia:installs');
     return (await registry.keys()).map((request) => request.url);
   });
+}
+
+/**
+ * Waits until a page of `scope` is recorded, as a page of `cache` if given. A
+ * first visit's page is recorded when it tells its worker what it runs.
+ */
+async function expectRecorded(page: Page, scope: string, cache?: string): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          async ({ registry, prefix }) => {
+            if (!(await caches.has(registry))) {
+              return [];
+            }
+            const records = await caches.open(registry);
+            const keys = (await records.keys()).filter((key) => key.url.startsWith(prefix));
+            return Promise.all(
+              keys.map(async (key) => (await (await records.match(key))?.text()) ?? ''),
+            );
+          },
+          { registry: CLIENT_REGISTRY, prefix: clientRecordUrl('', scope) },
+        ),
+      SETTLE,
+    )
+    .toContainEqual(expect.stringContaining(`"cache":"${cache ?? 'naval-i-misia-'}`));
 }
 
 /** Names of this app's caches, as the page sees Cache Storage. */
@@ -389,10 +425,14 @@ test('two deploys on one origin keep their own offline caches', async ({
   expect(rootCaches).toHaveLength(1);
 
   // The sub-path worker installs and activates; its cleanup must leave the
-  // root deploy's cache alone.
+  // root deploy's cache alone. The page starts out controlled by the root
+  // worker (its scope covers /other/); its own worker taking over is a first
+  // install, so the page does not reload.
+  const loads = countLoads(page);
   await page.goto(SUB_PATH);
   await expectGameShown(page);
   await expectControlledBy(page, subScope);
+  expect(loads()).toBe(1);
   const allCaches = await appCaches(page);
   expect(allCaches).toHaveLength(2);
   expect(allCaches).toEqual(expect.arrayContaining(rootCaches));
@@ -548,18 +588,29 @@ test('a new page on the host without its bundles still starts the cached game', 
     const next = await nextBuild(host, { missingScript: true });
     serveBuild(host, next);
     const before = host.requests.length;
+    const controller = await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL);
+    const loads = countLoads(page);
     await page.reload();
     await expectGameShown(page);
     await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(0);
 
-    // The next worker cannot verify the complete build, so it never installs.
+    // The next worker cannot verify the complete build, so it never installs:
+    // the old build stays in charge and nothing reloads.
     expect(await checkForUpdate(page)).toBe('redundant');
+    expect(loads()).toBe(1);
+    expect(await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toBe(
+      controller,
+    );
+    expect(await appCaches(page)).toHaveLength(1);
     await page.close();
     const reopened = await page.context().newPage();
     await reopened.setViewportSize(VIEWPORT);
+    const reopenedLoads = countLoads(reopened);
     await reopened.goto(host.url);
     await expectGameShown(reopened);
     await expect(reopened.locator(NEXT_BUILD_MARKER)).toHaveCount(0);
+    expect(await checkForUpdate(reopened)).toBe('redundant');
+    expect(reopenedLoads()).toBe(1);
 
     // The page came from the cache, not the host, and no page asked for the
     // missing script; only the worker's install did.
@@ -725,47 +776,52 @@ test('a stalled network does not hold up the start', async ({
   await context.unrouteAll({ behavior: 'ignoreErrors' });
 });
 
-test('a new build takes over when the page is opened again', async ({ context }, testInfo) => {
+test('a returning visitor online gets the new build in the same visit', async ({
+  context,
+}, testInfo) => {
   skipUnlessWebgl(testInfo.project.metadata);
   await withHost(async (host) => {
-    const open = async (): Promise<Page> => {
-      const page = await context.newPage();
-      await page.setViewportSize(VIEWPORT);
-      await page.goto(host.url);
-      await expectGameShown(page);
-      return page;
-    };
-    // Start 1: the current build installs.
-    const first = await open();
+    // First visit: the current build installs.
+    const first = await openGame(context, host.url);
     await expectControlledBy(first, host.url);
+    const [firstBuild] = await appCaches(first);
     await first.close();
 
     // The next build is deployed while no page is open.
     serveBuild(host, await nextBuild(host, { missingScript: false }));
 
-    // Start 2: still the cached build; the update check installs the next one,
-    // which waits while this page is open.
-    const second = await open();
-    await expect(second.locator(NEXT_BUILD_MARKER)).toHaveCount(0);
-    expect(await checkForUpdate(second)).toBe('installed');
-    await second.close();
-    // Closing the last page activates the waiting worker. Chromium does that
-    // shortly after the tab is gone; a page reopened within that moment
-    // would still be a client of the old worker (see docs/pwa.md).
-    await expectWaitingActivated(context, host.url);
+    // The next visit starts the cached build, which installs the next one;
+    // the untouched page then reloads once on its own into the next build.
+    // Nobody taps, reloads or closes anything.
+    const page = await context.newPage();
+    await page.setViewportSize(VIEWPORT);
+    const loads = countLoads(page);
+    await page.goto(host.url);
+    await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(1, SETTLE);
+    await expectGameShown(page);
+    expect(loads()).toBe(2);
+    expect(await checkForUpdate(page)).toBe('none');
+    // One generation is kept: the cached build stays beside the new one.
+    expect(await appCaches(page)).toHaveLength(2);
+    expect(await installRecords(page)).toHaveLength(2);
 
-    // Start 3, after every page was closed: the next build is in charge.
-    const third = await open();
-    await expect(third.locator(NEXT_BUILD_MARKER)).toHaveCount(1);
-    expect(await checkForUpdate(third)).toBe('none');
-    // The next build's activation deleted the older build's cache (it started
-    // installing before) and kept its own; the registry holds only its record.
-    expect(await appCaches(third)).toHaveLength(1);
-    expect(await installRecords(third)).toHaveLength(1);
+    // Yet another build: once it is in charge (after a reload by hand, which
+    // finds it, and one automatic reload), the oldest build goes and the one
+    // before it stays.
+    const third = await nextBuild(host, { missingScript: false });
+    serveBuild(host, third);
+    await page.reload();
+    // The reload by hand and the automatic one.
+    await expect.poll(loads, SETTLE).toBe(4);
+    await expectGameShown(page);
+    await expect.poll(() => appCaches(page), SETTLE).not.toContain(firstBuild);
+    expect(await appCaches(page)).toHaveLength(2);
+    expect(await installRecords(page)).toHaveLength(2);
+    expect(await pageFetch(page, './index.html')).toBe(third.page);
   });
 });
 
-test('a new build takes over on the next cold start of the browser', async ({
+test('a new build takes over in the same cold start of the browser', async ({
   playwright,
 }, testInfo) => {
   skipUnlessWebgl(testInfo.project.metadata);
@@ -774,36 +830,476 @@ test('a new build takes over on the next cold start of the browser', async ({
   const profile = mkdtempSync(join(tmpdir(), 'naval-pwa-profile-'));
   try {
     await withHost(async (host) => {
-      const start = async (check: (page: Page) => Promise<void>): Promise<void> => {
+      const start = async (check: (page: Page, loads: () => number) => Promise<void>) => {
         const browser = await playwright.chromium.launchPersistentContext(profile, {
           viewport: VIEWPORT,
         });
         try {
           const page = browser.pages()[0] ?? (await browser.newPage());
+          const loads = countLoads(page);
           await page.goto(host.url);
-          await expectGameShown(page);
-          await check(page);
+          await check(page, loads);
         } finally {
           await browser.close();
         }
       };
       // Start 1: the current build installs.
-      await start((page) => expectControlledBy(page, host.url));
+      await start(async (page) => {
+        await expectGameShown(page);
+        await expectControlledBy(page, host.url);
+      });
       // The next build is deployed while the app is closed.
       serveBuild(host, await nextBuild(host, { missingScript: false }));
-      // Start 2: the cached build starts; the next one installs and waits.
-      await start(async (page) => {
-        await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(0);
-        expect(await checkForUpdate(page)).toBe('installed');
-      });
-      // Start 3: the next build is in charge.
-      await start(async (page) => {
-        await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(1);
+      // Start 2: the next build is in charge before play begins, after one
+      // automatic reload.
+      await start(async (page, loads) => {
+        // The canvas is only sampled once no reload can come in between.
+        await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(1, SETTLE);
+        await expectGameShown(page);
+        expect(loads()).toBe(2);
       });
     });
   } finally {
     rmSync(profile, { recursive: true, force: true });
   }
+});
+
+test('a reload of an open page lands in the new build', async ({ context }, testInfo) => {
+  skipUnlessWebgl(testInfo.project.metadata);
+  await withHost(async (host) => {
+    const page = await openGame(context, host.url);
+    await expectControlledBy(page, host.url);
+    await tapGame(page);
+
+    // Deployed while the game is in play; nothing has checked for it yet.
+    serveBuild(host, await nextBuild(host, { missingScript: false }));
+    const loads = countLoads(page);
+    await page.reload();
+    await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(1, SETTLE);
+    await expectGameShown(page);
+    // The reload, plus at most one automatic reload.
+    expect(loads()).toBeGreaterThanOrEqual(1);
+    expect(loads()).toBeLessThanOrEqual(2);
+  });
+});
+
+test('a game in play is never reloaded and keeps the files of its own build', async ({
+  context,
+}, testInfo) => {
+  skipUnlessWebgl(testInfo.project.metadata);
+  await withHost(async (host) => {
+    const old = await context.newPage();
+    await watchPageLife(old);
+    await old.setViewportSize(VIEWPORT);
+    await old.goto(host.url);
+    await expectGameShown(old);
+    await expectControlledBy(old, host.url);
+    await expectRecorded(old, host.url);
+    const [running] = await appCaches(old);
+    // The child has touched the game: play has begun.
+    await tapGame(old);
+    // The first install's clients.claim() counts as one change already.
+    const changesBefore = (await pageLife(old)).settledChanges;
+
+    // The next build is deployed and activates while the game is in play.
+    serveBuild(host, await nextBuild(host, { missingScript: false }));
+    expect(await checkForUpdate(old)).toBe('activated');
+    await expect
+      .poll(async () => (await pageLife(old)).settledChanges, SETTLE)
+      .toBeGreaterThan(changesBefore);
+    // The page in play did not start to reload ...
+    expect((await pageLife(old)).unloading).toBe(false);
+    await expect(old.locator(NEXT_BUILD_MARKER)).toHaveCount(0);
+    // ... and still gets the files of its own build: the page it was built
+    // with, not the next build's (the only file the two builds differ in).
+    expect(await pageFetch(old, './index.html')).not.toContain(NEXT_BUILD_NAME);
+
+    // A page opened meanwhile (another tab; nothing is closed) gets the next
+    // build at once, without a reload, and only files of that build.
+    const fresh = await context.newPage();
+    await fresh.setViewportSize(VIEWPORT);
+    const freshLoads = countLoads(fresh);
+    await fresh.goto(host.url);
+    await expect(fresh.locator(NEXT_BUILD_MARKER)).toHaveCount(1, SETTLE);
+    await expectGameShown(fresh);
+    expect(freshLoads()).toBe(1);
+    expect(await pageFetch(fresh, './index.html')).toContain(NEXT_BUILD_NAME);
+    // Both builds' caches stay while the game in play is open.
+    expect(await appCaches(fresh)).toHaveLength(2);
+    // Asked at a page's start (src/pwa/register.ts), the worker tells the old
+    // page that it is served from the older build's cache, and the new page
+    // that it is not.
+    expect(await askBuild(old)).toBe(running);
+    expect(await askBuild(fresh)).toBeNull();
+    expect(await pageFetch(old, './index.html')).not.toContain(NEXT_BUILD_NAME);
+    expect((await pageLife(old)).unloading).toBe(false);
+
+    // Nothing of that lives only in the worker's memory: after the worker is
+    // stopped and starts again, the old page still gets its own build.
+    const cdp = await context.newCDPSession(old);
+    await cdp.send('ServiceWorker.enable');
+    await cdp.send('ServiceWorker.stopAllWorkers');
+    expect(await pageFetch(old, './index.html')).not.toContain(NEXT_BUILD_NAME);
+    expect(await askBuild(old)).toBe(running);
+
+    // Its next reload lands in the next build directly; the older build's
+    // cache stays as the previous generation.
+    const oldLoads = countLoads(old);
+    await old.reload();
+    await expect(old.locator(NEXT_BUILD_MARKER)).toHaveCount(1, SETTLE);
+    expect(oldLoads()).toBe(1);
+    expect(await appCaches(fresh)).toHaveLength(2);
+  });
+});
+
+test('a story that started by itself is never reloaded', async ({ context }, testInfo) => {
+  skipUnlessWebgl(testInfo.project.metadata);
+  await withHost(async (host) => {
+    const page = await context.newPage();
+    await captureGame(page);
+    await page.clock.install();
+    await watchPageLife(page);
+    await page.setViewportSize(VIEWPORT);
+    await page.goto(`${host.url}?${TEST_HOOK_PARAM}`);
+    await expectGameShown(page);
+    await expectControlledBy(page, host.url);
+    // The first install's clients.claim() counts as one change already.
+    await expect.poll(async () => (await pageLife(page)).settledChanges, SETTLE).toBe(1);
+
+    // Nobody touches the game: after its hints the story starts by itself.
+    await pauseClock(page);
+    await page.evaluate(() => {
+      const drawing: unknown = Reflect.get(window, 'e2eDrawing');
+      if (typeof drawing !== 'function') {
+        throw new Error('no test hook');
+      }
+      Reflect.apply(drawing, window, [false]);
+    });
+    let passed = 0;
+    // oxlint-disable-next-line no-await-in-loop -- read after each step of the stopped clock
+    while ((await wakeProgress(page)).stage === 'asleep') {
+      expect(passed, 'the story has not started').toBeLessThan(longestWait() + 10_000);
+      // oxlint-disable-next-line no-await-in-loop -- one step of the stopped clock at a time
+      await page.clock.runFor(2_000);
+      passed += 2_000;
+    }
+
+    // The next build takes over only now: the running game stays.
+    serveBuild(host, await nextBuild(host, { missingScript: false }));
+    expect(await checkForUpdate(page)).toBe('activated');
+    await expect
+      .poll(async () => {
+        await page.clock.runFor(20);
+        return (await pageLife(page)).settledChanges;
+      }, SETTLE)
+      .toBe(2);
+    expect((await pageLife(page)).unloading).toBe(false);
+    await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(0);
+  });
+});
+
+test('a page keeps its build when an install that never activated lies in between', async ({
+  context,
+}, testInfo) => {
+  skipUnlessWebgl(testInfo.project.metadata);
+  await withHost(async (host) => {
+    const page = await context.newPage();
+    await watchPageLife(page);
+    await page.setViewportSize(VIEWPORT);
+    await page.goto(host.url);
+    await expectGameShown(page);
+    await expectControlledBy(page, host.url);
+    await expectRecorded(page, host.url);
+    await tapGame(page);
+    // The first install's clients.claim() counts as one change already.
+    const changesBefore = (await pageLife(page)).settledChanges;
+    const [running] = await appCaches(page);
+
+    // An install that was cut off (the browser closed while it precached)
+    // leaves its cache and install record behind; it started after the
+    // running build's install, but never activated.
+    const interrupted = cacheName(host.url, '00000000c0ffee00');
+    await page.evaluate(
+      async ({ name, registry, key }) => {
+        await caches.open(name);
+        await (
+          await caches.open(registry)
+        ).put(key, new Response(JSON.stringify({ started: Date.now(), tie: 0 })));
+      },
+      {
+        name: interrupted,
+        registry: INSTALL_REGISTRY,
+        key: installRecordUrl(interrupted, host.url),
+      },
+    );
+
+    // The next build activates while the game is in play: the page stays on
+    // the build it runs, not on the interrupted one.
+    serveBuild(host, await nextBuild(host, { missingScript: false }));
+    expect(await checkForUpdate(page)).toBe('activated');
+    await expect
+      .poll(async () => (await pageLife(page)).settledChanges, SETTLE)
+      .toBeGreaterThan(changesBefore);
+    expect((await pageLife(page)).unloading).toBe(false);
+    expect(await appCaches(page)).toContain(running);
+    // Its own build's page comes from its cache, also offline.
+    host.setReachable(false);
+    expect(await pageFetch(page, './index.html')).not.toContain(NEXT_BUILD_NAME);
+  });
+});
+
+/**
+ * The two ways a new build can find no records at all: a worker from before
+ * any page records (the first deploy over an older version of this game), or
+ * records that were cleared while the game is open.
+ */
+for (const bookkeeping of ['a worker from before page records', 'cleared records']) {
+  test(`over ${bookkeeping}, a new build takes over at once and breaks no open game`, async ({
+    context,
+  }, testInfo) => {
+    skipUnlessWebgl(testInfo.project.metadata);
+    await withHost(async (host) => {
+      // The running build has files the game has not loaded yet, which the
+      // next build no longer has, and an unhashed file that differs.
+      const running = withFiles(
+        { ...(await currentBuild(host)), missing: null },
+        { ...LATE_FILES, [UNHASHED]: 'running' },
+      );
+      const derived = await nextBuild(host, { missingScript: false, newScript: true });
+      const next = withFiles(derived, { [UNHASHED]: 'next' });
+      const third = withFiles(derived, { [UNHASHED]: 'third' });
+      serveBuild(
+        host,
+        bookkeeping === 'cleared records'
+          ? running
+          : { ...running, worker: legacyWorker(running.worker) },
+      );
+      const page = await context.newPage();
+      await watchPageLife(page);
+      if (bookkeeping !== 'cleared records') {
+        // The page is as old as its worker: it does not say what it runs.
+        await page.addInitScript(() => {
+          ServiceWorker.prototype.postMessage = () => undefined;
+        });
+      }
+      await page.setViewportSize(VIEWPORT);
+      await page.goto(host.url);
+      await expectGameShown(page);
+      await expectControlledBy(page, host.url);
+      const [runningCache] = await appCaches(page);
+      expect(runningCache).toBeDefined();
+      await tapGame(page);
+      // The first install's clients.claim() counts as one change already.
+      const changesBefore = (await pageLife(page)).settledChanges;
+      if (bookkeeping === 'cleared records') {
+        await expectRecorded(page, host.url);
+        await page.evaluate(
+          (names) => Promise.all(names.map((name) => caches.delete(name))),
+          [CLIENT_REGISTRY, INSTALL_REGISTRY],
+        );
+      }
+      expect(await page.evaluate((name) => caches.has(name), CLIENT_REGISTRY)).toBe(false);
+
+      // The next build takes over at once, with the game open and in play.
+      serveBuild(host, next);
+      for (const path of Object.keys(LATE_FILES)) {
+        host.replace(`/${path}`, null);
+      }
+      expect(await checkForUpdate(page)).toBe('activated');
+      await expect
+        .poll(async () => (await pageLife(page)).settledChanges, SETTLE)
+        .toBeGreaterThan(changesBefore);
+      expect((await pageLife(page)).unloading).toBe(false);
+      if (bookkeeping === 'cleared records') {
+        // The game has told the new worker which build it runs.
+        await expectRecorded(page, host.url, runningCache);
+      }
+
+      // The open game still gets every file of its own build, online and offline.
+      const expectRunningFiles = async (): Promise<void> => {
+        for (const [path, body] of Object.entries(LATE_FILES)) {
+          // oxlint-disable-next-line no-await-in-loop -- one request after another
+          expect(await pageFetch(page, `./${path}`), path).toBe(body);
+        }
+        expect(await pageFetch(page, `./${UNHASHED}`)).toBe('running');
+        expect(await pageFetch(page, './index.html')).not.toContain(NEXT_BUILD_NAME);
+      };
+      await expectRunningFiles();
+      host.setReachable(false);
+      await context.setOffline(true);
+      await expectRunningFiles();
+      expect((await pageLife(page)).unloading).toBe(false);
+      await context.setOffline(false);
+      host.setReachable(true);
+      expect(await appCaches(page)).toContain(runningCache);
+
+      // A page opened now gets the new build, with its files only.
+      const fresh = await context.newPage();
+      await fresh.goto(host.url);
+      await expect(fresh.locator(NEXT_BUILD_MARKER)).toHaveCount(1, SETTLE);
+      expect(await pageFetch(fresh, `./${UNHASHED}`)).toBe('next');
+      await fresh.close();
+
+      // The open game keeps its files through a second update too.
+      const changesBetween = (await pageLife(page)).settledChanges;
+      serveBuild(host, third);
+      expect(await checkForUpdate(page)).toBe('activated');
+      await expect
+        .poll(async () => (await pageLife(page)).settledChanges, SETTLE)
+        .toBeGreaterThan(changesBetween);
+      await expectRunningFiles();
+      host.setReachable(false);
+      await expectRunningFiles();
+      host.setReachable(true);
+      expect((await pageLife(page)).unloading).toBe(false);
+      expect(await appCaches(page)).toContain(runningCache);
+
+      // A reload of this very tab shows the newest build, with its files only.
+      const loads = countLoads(page);
+      await page.reload();
+      await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(1, SETTLE);
+      await expectGameShown(page);
+      expect(await pageFetch(page, `./${UNHASHED}`)).toBe('third');
+      expect(loads()).toBe(1);
+    });
+  });
+}
+
+test('a page another deploy took over keeps its build when its own deploy updates', async ({
+  context,
+}, testInfo) => {
+  skipUnlessWebgl(testInfo.project.metadata);
+  await withHost(async (host) => {
+    const subScope = new URL(SUB_PATH, host.url).href;
+    const page = await openGame(context, host.url);
+    await expectControlledBy(page, host.url);
+
+    // /other/ cannot install yet (a file it lists is missing), so the root
+    // worker, whose scope covers /other/, controls the page there.
+    const manifestPath = `${SUB_PATH}manifest.webmanifest`;
+    const manifest = await (await fetch(new URL(manifestPath, host.url))).text();
+    host.replace(manifestPath, null);
+    await page.goto(subScope);
+    await expectGameShown(page);
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            async () => (await navigator.serviceWorker.getRegistration())?.scope ?? 'none',
+          ),
+        SETTLE,
+      )
+      .toBe(host.url);
+    await expectControlledBy(page, host.url);
+    await tapGame(page);
+
+    // The root deploy updates meanwhile; its new worker takes the page over.
+    serveBuild(host, await nextBuild(host, { missingScript: false }));
+    expect(await checkForUpdate(page, host.url)).toBe('activated');
+
+    // /other/ installs its own worker, which takes the page from the root one.
+    host.replace(manifestPath, manifest);
+    await page.evaluate(async (scope) => {
+      await navigator.serviceWorker.register(`${scope}sw.js`, { scope, updateViaCache: 'none' });
+    }, subScope);
+    await expectControlledBy(page, subScope);
+    await expectRecorded(page, subScope);
+
+    // Then /other/ updates: the page has told its worker which /other/ build
+    // it runs, so its page still comes from that build's cache.
+    const base = SUB_PATH.slice(1);
+    serveBuild(host, await nextBuild(host, { missingScript: false, base }), base);
+    expect(await checkForUpdate(page, subScope)).toBe('activated');
+    await expectControlledBy(page, subScope);
+    expect(await pageFetch(page, './index.html')).not.toContain(NEXT_BUILD_NAME);
+  });
+});
+
+test('offline, the cached build starts although a new one is deployed', async ({
+  context,
+}, testInfo) => {
+  skipUnlessWebgl(testInfo.project.metadata);
+  await withHost(async (host) => {
+    const page = await openGame(context, host.url);
+    await expectControlledBy(page, host.url);
+    serveBuild(host, await nextBuild(host, { missingScript: false }));
+    // The device is offline: neither the page nor the browser's update check
+    // reaches the host.
+    host.setReachable(false);
+    const before = host.requests.length;
+    const loads = countLoads(page);
+    await expectOfflineStart(page, context, host.url);
+    await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(0);
+    expect(await checkForUpdate(page)).toBe('none');
+    expect(loads()).toBe(1);
+    expect(host.requests.length).toBe(before);
+  });
+});
+
+test('a stalled install of a new build does not hold up the start', async ({
+  context,
+}, testInfo) => {
+  skipUnlessWebgl(testInfo.project.metadata);
+  await withHost(async (host) => {
+    const page = await openGame(context, host.url);
+    await expectControlledBy(page, host.url);
+
+    // The next build is deployed, but the host never finishes answering the
+    // worker's fetch of its page; the entry page itself comes from the cache.
+    serveBuild(host, await nextBuild(host, { missingScript: false }));
+    host.replace('/', { stall: true });
+    const loads = countLoads(page);
+    await page.reload();
+    await expectGameShown(page);
+    // The next worker hangs in its install; the cached build runs meanwhile.
+    await expect
+      .poll(
+        () =>
+          page.evaluate(
+            async () =>
+              (await navigator.serviceWorker.getRegistration())?.installing?.state ?? 'none',
+          ),
+        SETTLE,
+      )
+      .toBe('installing');
+    await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(0);
+    expect(loads()).toBe(1);
+  });
+});
+
+test('a host with a different sw.js on every request causes at most one automatic reload', async ({
+  context,
+}, testInfo) => {
+  skipUnlessWebgl(testInfo.project.metadata);
+  await withHost(async (host) => {
+    const first = await openGame(context, host.url);
+    await expectControlledBy(first, host.url);
+    await first.close();
+
+    // Every fetch of sw.js gets a new worker (a new version of the next
+    // build), as a host that stamps each answer would serve it.
+    const next = await nextBuild(host, { missingScript: false });
+    host.replace('/', next.page);
+    host.replace('/index.html', next.page);
+    let workers = 0;
+    host.replace('/sw.js', () => {
+      workers += 1;
+      return `${next.worker.replace(/"version":"[0-9a-f]+"/, `"version":"${sha256(`${next.page}${workers}`).slice(0, 16)}"`)}\n// ${workers}\n`;
+    });
+
+    const page = await context.newPage();
+    await watchPageLife(page);
+    await page.setViewportSize(VIEWPORT);
+    const loads = countLoads(page);
+    await page.goto(host.url);
+    // One automatic reload into the next build ...
+    await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(1, SETTLE);
+    // ... where yet another worker activates, and the page stays.
+    await expect.poll(async () => (await pageLife(page)).settledChanges, SETTLE).toBeGreaterThan(0);
+    expect((await pageLife(page)).unloading).toBe(false);
+    expect(loads()).toBe(2);
+    expect(workers).toBeGreaterThanOrEqual(2);
+  });
 });
 
 test('files evicted from the cache are fetched from the network', async ({
@@ -887,8 +1383,89 @@ test('a file outside the precache is fetched but never cached', async ({
   expect(cached).toBe(0);
 });
 
-/** Marks the page of the next build (see `nextBuild`); never on screen. */
-const NEXT_BUILD_MARKER = 'meta[name="naval-e2e-build"]';
+/** Name of the meta tag that marks the page of the next build (see `nextBuild`). */
+const NEXT_BUILD_NAME = 'naval-e2e-build';
+
+/** Marks the page of the next build; never on screen. */
+const NEXT_BUILD_MARKER = `meta[name="${NEXT_BUILD_NAME}"]`;
+
+/** Opens the game at `url` in a new page of `context` and waits until it is drawn. */
+async function openGame(context: BrowserContext, url: string): Promise<Page> {
+  const page = await context.newPage();
+  await page.setViewportSize(VIEWPORT);
+  await page.goto(url);
+  await expectGameShown(page);
+  return page;
+}
+
+/** Taps the middle of the game: play has begun (see src/pwa/handover.ts). */
+async function tapGame(page: Page): Promise<void> {
+  const box = await page.locator('#game canvas').boundingBox();
+  if (!box) {
+    throw new Error('no canvas');
+  }
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+}
+
+/** Counts the documents loaded in `page` from now on (reloads included). */
+function countLoads(page: Page): () => number {
+  let loads = 0;
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame()) {
+      loads += 1;
+    }
+  });
+  return () => loads;
+}
+
+/** What `watchPageLife` saw in the current document of a page. */
+interface PageLife {
+  /** The page started to unload (a reload called by the page itself, say). */
+  readonly unloading: boolean;
+  /** Controller changes whose every listener, the page's own included, has run. */
+  readonly settledChanges: number;
+}
+
+/**
+ * Watches every document of `page` from before its scripts run: whether it
+ * starts to unload (`beforeunload` fires as soon as the page calls
+ * `location.reload()`) and how many controller changes it has fully
+ * handled. Call before the page loads.
+ */
+async function watchPageLife(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const life = { unloading: false, changes: 0, settledChanges: 0 };
+    Reflect.set(window, 'e2ePageLife', life);
+    window.addEventListener('beforeunload', () => {
+      life.unloading = true;
+    });
+    // Registered before the page's own listener; the timeout runs after it.
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      life.changes += 1;
+      setTimeout(() => {
+        life.settledChanges = life.changes;
+      }, 0);
+    });
+  });
+}
+
+/** Reads what `watchPageLife` saw in the current document. */
+async function pageLife(page: Page): Promise<PageLife> {
+  return page.evaluate(() => {
+    const life: unknown = Reflect.get(window, 'e2ePageLife');
+    const unloading: unknown = Reflect.get(Object(life), 'unloading');
+    const settledChanges: unknown = Reflect.get(Object(life), 'settledChanges');
+    if (typeof unloading !== 'boolean' || typeof settledChanges !== 'number') {
+      throw new Error('no page life: call watchPageLife before the page loads');
+    }
+    return { unloading, settledChanges };
+  });
+}
+
+/** The body of `url` as the page itself fetches it (through its worker). */
+function pageFetch(page: Page, url: string): Promise<string> {
+  return page.evaluate(async (target) => (await fetch(target, { cache: 'no-store' })).text(), url);
+}
 
 /** The next build: a changed page and its worker. */
 interface HostBuild {
@@ -896,6 +1473,8 @@ interface HostBuild {
   readonly worker: string;
   /** Path of a file the page needs that the host does not have yet. */
   readonly missing: string | null;
+  /** Further files to serve, by path. */
+  readonly files?: Readonly<Record<string, string>>;
 }
 
 /** Whether a URL is an entry URL of the root deploy. */
@@ -908,6 +1487,9 @@ const precacheEntry = (path: string): RegExp =>
   new RegExp(`\\{"path":"${path.replaceAll('.', '\\.')}","sha256":"[0-9a-f]+"\\}`);
 
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
+
+/** The next build's game script, where it has its own (`newScript`). */
+const NEXT_SCRIPT = 'assets/index-next1234.js';
 
 /** The root build the e2e web server made (in E2E_OUT_DIR). */
 const DIST = fileURLToPath(new URL(`../${E2E_OUT_DIR}`, import.meta.url));
@@ -925,27 +1507,35 @@ async function withHost(body: (host: TestHost) => Promise<void>): Promise<void> 
 /**
  * Derives the next build from the current one without rebuilding: index.html
  * gets a marker (and, for a partial rollout, a game script the host does not
- * have), and sw.js gets the new page hash, the new script path and a new
+ * have, or with `newScript` one that differs under a new name), and sw.js gets the new page hash, the new script path and a new
  * version in its precache list, as the build would write them.
  */
 async function nextBuild(
   host: TestHost,
-  { missingScript }: { missingScript: boolean },
+  {
+    missingScript,
+    newScript = false,
+    base = '',
+  }: { missingScript: boolean; newScript?: boolean; base?: string },
 ): Promise<HostBuild> {
   const fetchText = async (path: string): Promise<string> => {
-    const response = await fetch(new URL(path, host.url));
+    const response = await fetch(new URL(`${base}${path}`, host.url));
     expect(response.status, path).toBe(200);
     return response.text();
   };
   const [page, worker] = await Promise.all([fetchText('index.html'), fetchText('sw.js')]);
-  const script = /src="\/(assets\/index-[^"]+\.js)"/.exec(page)?.[1];
+  const script = new RegExp(`src="/${base}(assets/index-[^"]+\\.js)"`).exec(page)?.[1];
   if (!script) {
     throw new Error('index.html has no game script');
   }
   const missing = missingScript ? 'assets/index-next-rollout.js' : null;
   let nextPage = page.replace('<head>', '<head><meta name="naval-e2e-build" content="next">');
   if (missing) {
-    nextPage = nextPage.replace(`/${script}`, `/${missing}`);
+    nextPage = nextPage.replace(`/${base}${script}`, `/${base}${missing}`);
+  }
+  const code = newScript ? `${await fetchText(script)}\n// next build\n` : null;
+  if (code !== null) {
+    nextPage = nextPage.replace(`/${base}${script}`, `/${base}${NEXT_SCRIPT}`);
   }
   expect(worker).toMatch(precacheEntry('index.html'));
   expect(worker).toMatch(precacheEntry(script));
@@ -958,51 +1548,127 @@ async function nextBuild(
   if (missing) {
     nextWorker = nextWorker.replace(`"path":"${script}"`, `"path":"${missing}"`);
   }
-  return { page: nextPage, worker: nextWorker, missing };
-}
-
-/** Makes `host` serve `build` from now on (the missing file answers 404). */
-function serveBuild(host: TestHost, build: HostBuild): void {
-  host.replace('/', build.page);
-  host.replace('/index.html', build.page);
-  host.replace('/sw.js', build.worker);
-  if (build.missing) {
-    host.replace(`/${build.missing}`, null);
+  if (code !== null) {
+    nextWorker = nextWorker.replace(
+      precacheEntry(script),
+      JSON.stringify({ path: NEXT_SCRIPT, sha256: sha256(code) }),
+    );
   }
+  return {
+    page: nextPage,
+    worker: nextWorker,
+    missing,
+    ...(code === null ? {} : { files: { [NEXT_SCRIPT]: code } }),
+  };
 }
 
 /**
- * Waits until the registration for `scope` has no waiting or installing worker
- * and an activated one, as the context's running service workers see it.
+ * Makes `host` serve `build` from now on (the missing file answers 404),
+ * for the root deploy or the one under `base` (say `other/`).
  */
-async function expectWaitingActivated(context: BrowserContext, scope: string): Promise<void> {
-  await expect
-    .poll(async () => {
-      const workers = context.serviceWorkers().filter((worker) => worker.url().startsWith(scope));
-      const states = await Promise.all(
-        workers.map((worker) =>
-          worker
-            .evaluate(() => {
-              const self: unknown = globalThis;
-              if (
-                typeof self !== 'object' ||
-                self === null ||
-                !('registration' in self) ||
-                !(self.registration instanceof ServiceWorkerRegistration)
-              ) {
-                return 'not a service worker';
-              }
-              const { active, waiting, installing } = self.registration;
-              return waiting === null && installing === null
-                ? (active?.state ?? 'none')
-                : 'waiting';
-            })
-            .catch(() => 'stopped'),
-        ),
-      );
-      return states.includes('activated');
-    }, SETTLE)
-    .toBe(true);
+function serveBuild(host: TestHost, build: HostBuild, base = ''): void {
+  host.replace(`/${base}`, build.page);
+  host.replace(`/${base}index.html`, build.page);
+  host.replace(`/${base}sw.js`, build.worker);
+  if (build.missing) {
+    host.replace(`/${base}${build.missing}`, null);
+  }
+  for (const [path, body] of Object.entries(build.files ?? {})) {
+    host.replace(`/${base}${path}`, body);
+  }
+}
+
+/** The build the host serves now. */
+async function currentBuild(host: TestHost): Promise<Omit<HostBuild, 'missing'>> {
+  const [page, worker] = await Promise.all(
+    ['index.html', 'sw.js'].map(async (path) => (await fetch(new URL(path, host.url))).text()),
+  );
+  return { page: page ?? '', worker: worker ?? '' };
+}
+
+/**
+ * Files of the running build only: two named by their contents like the real
+ * ones, and the sound index under the name older versions of the game used.
+ */
+const LATE_FILES: Readonly<Record<string, string>> = {
+  'audio/e2e-late-0123456789ab.mp3': 'late sound of the running build',
+  'assets/e2e-late-0a1b2c3d.json': '"late asset of the running build"',
+  'audio/index.json': '"sound index of the running build"',
+};
+/** A file both builds have under the same name, with different contents. */
+const UNHASHED = 'e2e-unhashed.json';
+
+/** `build` with extra files in its precache list. */
+function withFiles(build: HostBuild, files: Readonly<Record<string, string>>): HostBuild {
+  const list = Object.entries(files).map(([path, body]) => ({ path, sha256: sha256(body) }));
+  expect(build.worker).toContain('"files":[{');
+  const worker = build.worker
+    .replace('"files":[{', `"files":[${JSON.stringify(list).slice(1, -1)},{`)
+    .replace(
+      /"version":"[0-9a-f]+"/,
+      `"version":"${sha256(build.worker + JSON.stringify(list)).slice(0, 16)}"`,
+    );
+  return { ...build, worker, files: { ...build.files, ...files } };
+}
+
+/**
+ * A worker for the precache list in `worker` that behaves like the ones from
+ * before page records: it keeps an install record but no page records, never
+ * skips waiting, and answers everything from its own cache, else the network.
+ */
+function legacyWorker(worker: string): string {
+  const list = /\{"version":"[0-9a-f]+","files":\[[^\]]*\]\}/.exec(worker)?.[0];
+  if (!list) {
+    throw new Error('sw.js has no precache list');
+  }
+  return `
+    const { version, files } = ${list};
+    const scope = self.registration.scope;
+    const cacheName = 'naval-i-misia-' + version + ' ' + scope;
+    const recordUrl = new URL('/naval-i-misia-installs/' + encodeURIComponent(cacheName), scope).href;
+    self.addEventListener('install', (event) => event.waitUntil((async () => {
+      const registry = await caches.open('${INSTALL_REGISTRY}');
+      await registry.put(recordUrl, new Response(JSON.stringify({ started: Date.now(), tie: 0.5 })));
+      const cache = await caches.open(cacheName);
+      await Promise.all(files.map(async ({ path }) => {
+        const response = await fetch(new URL(path, scope), { cache: 'reload' });
+        if (!response.ok) throw new Error(path);
+        await cache.put(new URL(path, scope).href, response);
+      }));
+    })()));
+    self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+    self.addEventListener('fetch', (event) => {
+      const url = event.request.mode === 'navigate' ? new URL('index.html', scope).href : event.request.url;
+      event.respondWith(caches.open(cacheName)
+        .then((cache) => cache.match(url))
+        .then((cached) => cached || fetch(event.request)));
+    });
+  `;
+}
+
+/**
+ * The page's controlling worker's answer to the build question
+ * (`BUILD_QUESTION` in src/pwa/precache.ts), as the page asks it at start.
+ */
+async function askBuild(page: Page): Promise<unknown> {
+  return page.evaluate(
+    (question) =>
+      new Promise<unknown>((resolve, reject) => {
+        const controller = navigator.serviceWorker.controller;
+        if (!controller) {
+          reject(new Error('no controller'));
+          return;
+        }
+        const channel = new MessageChannel();
+        channel.port1.addEventListener('message', (event: MessageEvent<unknown>) => {
+          const data: unknown = event.data;
+          resolve(Reflect.get(Object(data), 'older'));
+        });
+        channel.port1.start();
+        controller.postMessage({ type: question }, [channel.port2]);
+      }),
+    BUILD_QUESTION,
+  );
 }
 
 /** The app's single cache and the URLs in it, sorted. */
@@ -1045,28 +1711,30 @@ function installOutcome(page: Page): Promise<string> {
 
 /**
  * Asks the browser to check for a new sw.js now and waits for the outcome:
- * `installed` (a new worker verified the build and waits), `redundant` (its
- * install failed) or `none` (nothing new).
+ * `activated` (a new worker verified the build and took over), `redundant`
+ * (its install failed) or `none` (nothing new). Checks the registration
+ * for `scope`, by default the one for the page's own URL.
  */
-function checkForUpdate(page: Page): Promise<string> {
-  return page.evaluate(async () => {
-    const registration = await navigator.serviceWorker.getRegistration();
+function checkForUpdate(page: Page, scope?: string): Promise<string> {
+  return page.evaluate(async (target) => {
+    const registration = await navigator.serviceWorker.getRegistration(target);
     if (!registration) {
       return 'no registration';
     }
+    const before = registration.active;
     await registration.update().catch(() => undefined);
-    const worker = registration.installing;
+    const worker = registration.installing ?? registration.waiting;
     if (!worker) {
-      return registration.waiting ? 'installed' : 'none';
+      return registration.active === before ? 'none' : 'activated';
     }
     return new Promise<string>((resolve) => {
       const settle = (): void => {
-        if (worker.state === 'installed' || worker.state === 'redundant') {
+        if (worker.state === 'activated' || worker.state === 'redundant') {
           resolve(worker.state);
         }
       };
       worker.addEventListener('statechange', settle);
       settle();
     });
-  });
+  }, scope);
 }

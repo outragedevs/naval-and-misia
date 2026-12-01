@@ -3,11 +3,21 @@ import {
   acceptableType,
   cacheName,
   cacheScope,
+  cleanupPlan,
+  cachesInUse,
+  CLIENT_REGISTRY,
+  clientIdOf,
+  clientRecordUrl,
   isPrecached,
   deletableCaches,
   INSTALL_REGISTRY,
   installRecordUrl,
+  parsePageRecord,
+  RECORD_GRACE,
+  BUILD_QUESTION,
+  parseBuildQuestion,
   parseInstallRecord,
+  recordedBuild,
   recordForRefill,
   startedBefore,
   type InstallRecord,
@@ -248,6 +258,133 @@ describe('deletableCaches', () => {
 
   it('never takes the install registry for a version cache', () => {
     expect(cacheScope(INSTALL_REGISTRY)).toBeNull();
+    expect(cacheScope(CLIENT_REGISTRY)).toBeNull();
+  });
+
+  it('keeps an older cache while an open page still uses it', () => {
+    const records = new Map([
+      [v1, at(1)],
+      [v2, at(2)],
+      [v3, at(3)],
+    ]);
+    expect(deletableCaches(v3, [v1, v2, v3], records, new Set([v2]))).toEqual([v1]);
+    expect(deletableCaches(v3, [v1, v2, v3], records, new Set([v1, v2]))).toEqual([]);
+  });
+});
+
+describe('build question', () => {
+  it('is recognised', () => {
+    const script = 'https://example.test/assets/index-a.js';
+    expect(parseBuildQuestion({ type: BUILD_QUESTION, script })).toEqual({ script });
+    for (const none of [undefined, '', 1]) {
+      expect(parseBuildQuestion({ type: BUILD_QUESTION, script: none })).toEqual({ script: null });
+    }
+    for (const data of [null, BUILD_QUESTION, {}, { type: 'other' }]) {
+      expect(parseBuildQuestion(data)).toBeNull();
+    }
+  });
+});
+
+describe('cleanup plan', () => {
+  const ROOT = 'https://example.test/';
+  const a = cacheName(ROOT, 'a');
+  const b = cacheName(ROOT, 'b');
+  const c = cacheName(ROOT, 'c');
+  const d = cacheName(ROOT, 'd');
+  const legacy = cacheName(ROOT, 'legacy');
+  const other = cacheName('https://example.test/other/', 'a');
+  const installs = new Map([
+    [a, at(1)],
+    [b, at(2)],
+    [c, at(3)],
+    [d, at(4)],
+  ]);
+  const plan = (overrides: Partial<Parameters<typeof cleanupPlan>[0]> = {}) =>
+    cleanupPlan({
+      own: c,
+      // Neither an unrecorded cache nor another scope's is ever deleted.
+      names: [legacy, other, b, a, c, d],
+      installs,
+      pages: [],
+      live: new Set(),
+      open: [],
+      now: 0,
+      ...overrides,
+    });
+
+  it('always keeps the previous build, and deletes the ones before it', () => {
+    expect(plan()).toEqual({ caches: [a], stale: [] });
+  });
+
+  it('keeps every cache an open page uses', () => {
+    const pages = [{ clientId: 'page', cache: a, at: 0 }];
+    expect(plan({ pages, live: new Set(['page']), open: ['page'] })?.caches).toEqual([]);
+  });
+
+  it('deletes nothing while an open game page has no record', () => {
+    expect(plan({ live: new Set(['page']), open: ['page'] })).toBeNull();
+  });
+
+  it('deletes no cache without its own install record', () => {
+    expect(plan({ installs: new Map([[a, at(1)]]) })?.caches).toEqual([]);
+  });
+});
+
+describe('client records', () => {
+  const ROOT = 'https://example.test/';
+  const OTHER = 'https://example.test/other/';
+  const v1 = cacheName(ROOT, 'v1');
+  const v2 = cacheName(ROOT, 'v2');
+  const o1 = cacheName(OTHER, 'o1');
+
+  it('keys a record by scope and page id and reads the id back', () => {
+    const id = 'a1b2-c3 d4/é';
+    const url = clientRecordUrl(id, OTHER);
+    expect(url.startsWith('https://example.test/naval-i-misia-clients/')).toBe(true);
+    expect(clientIdOf(url, OTHER)).toBe(id);
+    // Each scope has its own keys: the root worker never reads or overwrites
+    // the /other/ worker's record for the same page.
+    expect(clientRecordUrl(id, ROOT)).not.toBe(url);
+    expect(clientIdOf(url, ROOT)).toBeNull();
+    const prefix = clientRecordUrl('', OTHER);
+    expect(clientIdOf(prefix, OTHER)).toBeNull();
+    expect(clientIdOf('https://example.test/naval-i-misia-installs/x', OTHER)).toBeNull();
+    expect(clientIdOf(`${prefix}%E0%A4%A`, OTHER)).toBeNull();
+  });
+
+  it('parses a stored record and rejects anything else', () => {
+    expect(parsePageRecord(JSON.stringify({ cache: v1, at: 5 }))).toEqual({ cache: v1, at: 5 });
+    expect(parsePageRecord(JSON.stringify({ cache: v1 }))).toEqual({ cache: v1, at: 0 });
+    for (const text of ['', 'not json', '{}', '{"cache":5}', '{"cache":"some-other-app"}']) {
+      expect(parsePageRecord(text)).toBeNull();
+    }
+  });
+
+  it('splits the records of its scope into caches in use and pages that are gone', () => {
+    const now = 1_000_000;
+    const { inUse, stale } = cachesInUse(
+      [
+        { clientId: 'open', cache: v1, at: 0 },
+        { clientId: 'closed', cache: v2, at: now - RECORD_GRACE - 1 },
+        // Recorded while its navigation was answered, not open yet: kept.
+        { clientId: 'opening', cache: v2, at: now - 10 },
+        { clientId: 'other-deploy', cache: o1, at: 0 },
+      ],
+      new Set(['open']),
+      ROOT,
+      now,
+    );
+    expect([...inUse]).toEqual([v1]);
+    // The other deploy's record belongs to its own worker.
+    expect(stale).toEqual(['closed']);
+  });
+
+  it('reads the build a page record names, never one of another scope', () => {
+    expect(recordedBuild(ROOT, v1)).toBe(v1);
+    expect(recordedBuild(ROOT, null)).toBeNull();
+    // The root deploy's worker served the page: no record for /other/.
+    expect(recordedBuild(OTHER, v1)).toBeNull();
+    expect(recordedBuild(OTHER, o1)).toBe(o1);
   });
 });
 
