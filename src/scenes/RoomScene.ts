@@ -552,6 +552,8 @@ export class RoomScene extends Phaser.Scene {
           naval: this.actor('naval').sleepingHeadLooks(),
           misia: this.actor('misia').sleepingHeadLooks(),
         },
+        // Sound at a touch, as it stands then (see WakeBeat's soundNow).
+        () => gameSound.soundAtTouch('wake'),
       ),
       freePlay,
       new HelenkaEntersBeat(

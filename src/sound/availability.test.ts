@@ -47,6 +47,17 @@ describe('whether the narrator can speak a line', () => {
       expect(lineAvailability({ ...READY, index: 'loading', known: false, waited })).toBe(
         'pending',
       );
+      // Before the first tap too: the wake-up then lets that tap pick a cat.
+      expect(
+        lineAvailability({
+          ...READY,
+          index: 'loading',
+          known: false,
+          waited,
+          unlocked: false,
+          running: false,
+        }),
+      ).toBe('pending');
     }
     // The index that then arrives decides for good.
     expect(lineAvailability({ ...READY, index: 'loaded', known: true })).toBe('now');

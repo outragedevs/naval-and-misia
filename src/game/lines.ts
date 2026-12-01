@@ -28,7 +28,9 @@ export interface LineRequest {
 /** How an asked line ended: heard, skipped (cannot be heard) or dropped unheard. */
 export type LineOutcome = 'heard' | 'skipped' | 'dropped';
 
-interface Asking extends LineRequest {
+interface Asking extends Omit<LineRequest, 'giveUp'> {
+  /** How long it may wait to be heard, from `due` (see {@link LineAsker.limit}). */
+  giveUp: number;
   readonly attempt: number;
   readonly due: number;
   finalAsked: boolean;
@@ -39,11 +41,15 @@ interface Asking extends LineRequest {
  * until it is answered for good. After its give-up time one last ask only
  * confirms a line that has started; unanswered or not started, it is
  * dropped (`hint-cancel`, which drops a line not started yet and never cuts
- * one already speaking). `over` hears how each line ended.
+ * one already speaking). `over` hears how each line ended. One more line
+ * may wait its turn ({@link LineAsker.askNext}): it is asked for as soon as
+ * the line asked for now is over.
  */
 export class LineAsker {
   private attempt = 0;
   private asking: Asking | undefined;
+  /** The line asked for once the current one is over, if any. */
+  private next: LineRequest | undefined;
   private nextAsk = Infinity;
 
   constructor(
@@ -64,6 +70,27 @@ export class LineAsker {
     this.attempt += 1;
     this.asking = { ...request, attempt: this.attempt, due: now, finalAsked: false };
     return this.askAgain(now);
+  }
+
+  /**
+   * Asks for `request` once the line asked for now is over (heard, skipped
+   * or dropped), or at once when none is; its give-up time counts from when
+   * it is asked. A line already waiting its turn is replaced.
+   */
+  askNext(request: LineRequest, now: number): StoryEffect[] {
+    if (!this.asking) {
+      return this.ask(request, now);
+    }
+    this.next = request;
+    return [];
+  }
+
+  /** Gives the line asked for now at most `giveUp` more ms to be heard. */
+  limit(giveUp: number, now: number): void {
+    const asking = this.asking;
+    if (asking && !asking.finalAsked) {
+      asking.giveUp = Math.min(asking.giveUp, now - asking.due + giveUp);
+    }
   }
 
   /** Game time passes: asks again when due. */
@@ -95,6 +122,12 @@ export class LineAsker {
       return [];
     }
     if (event.kind !== 'line-answer') {
+      // A line waiting its turn is dropped on its own report, never asked.
+      const next = this.next;
+      if (next?.dropOn?.(event) === true) {
+        this.next = undefined;
+        this.over(next.line, 'dropped', now);
+      }
       return asking.dropOn?.(event) === true ? this.end('dropped', now) : [];
     }
     if (event.attempt !== asking.attempt) {
@@ -118,11 +151,17 @@ export class LineAsker {
     return [];
   }
 
-  /** Stops asking: a line not started yet is dropped. */
+  /** Stops asking: a line not started yet is dropped, and so is one waiting its turn. */
   drop(now: number): StoryEffect[] {
+    const next = this.next;
+    this.next = undefined;
+    if (next) {
+      this.over(next.line, 'dropped', now);
+    }
     return this.asking ? this.end('dropped', now) : [];
   }
 
+  /** The line asked for now is over; the one waiting its turn, if any, is asked for. */
   private end(outcome: LineOutcome, now: number): StoryEffect[] {
     const asking = this.asking;
     this.asking = undefined;
@@ -130,6 +169,12 @@ export class LineAsker {
     if (asking) {
       this.over(asking.line, outcome, now);
     }
-    return outcome === 'dropped' ? [{ kind: 'hint-cancel' }] : [];
+    const effects: StoryEffect[] = outcome === 'dropped' ? [{ kind: 'hint-cancel' }] : [];
+    const next = this.next;
+    this.next = undefined;
+    if (next && !this.asking) {
+      effects.push(...this.ask(next, now));
+    }
+    return effects;
   }
 }

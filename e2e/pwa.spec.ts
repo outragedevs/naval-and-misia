@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import { exportedCueFiles } from './audio';
-import { captureGame, pauseClock, runUntilWakeUpOver } from './game';
+import { captureGame, pauseClock, pickSleepingCat, runUntilWakeUpOver } from './game';
 import { E2E_OUT_DIR, SUB_PATH } from '../playwright.config';
 import { startHost, type TestHost } from './host';
 import { colorDistance, rgb, samplePixels } from './pixels';
@@ -283,8 +283,9 @@ test('plays the exported sound offline from the worker cache', async ({
     files ?? [],
   );
 
-  // The first tap starts audio and wakes Naval; once he stands, a tap on
-  // him plays his voice.
+  // The first tap starts audio (it is held for the narrator's greeting) and
+  // the next wakes Naval (pickSleepingCat); once he stands, a tap on him
+  // plays his voice.
   const canvas = page.locator('#game canvas');
   const box = await canvas.boundingBox();
   if (!box) {
@@ -294,9 +295,8 @@ test('plays the exported sound offline from the worker cache', async ({
   // over, however slow the machine (see runUntilWakeUpOver); then the clock
   // runs in real time again.
   await pauseClock(page);
-  await page.mouse.click(
-    box.x + NAVAL_ASLEEP.at.x * box.width,
-    box.y + NAVAL_ASLEEP.at.y * box.height,
+  await pickSleepingCat(page, async () =>
+    page.mouse.click(box.x + NAVAL_ASLEEP.at.x * box.width, box.y + NAVAL_ASLEEP.at.y * box.height),
   );
   await runUntilWakeUpOver(page);
   await page.clock.resume();

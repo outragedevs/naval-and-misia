@@ -16,7 +16,7 @@ export interface LineConditions {
   readonly waited: number;
   /** A first tap has unlocked audio (browsers keep it locked until then). */
   readonly unlocked: boolean;
-  /** The line's cue is in the index. */
+  /** The line's cue is in the index, with a file not known to have failed (download or decode). */
   readonly known: boolean;
   /** Audio runs: unlocked, and the page is shown. */
   readonly running: boolean;
@@ -49,12 +49,13 @@ export type LineAvailability = 'now' | 'later' | 'locked' | 'pending' | 'never';
  * line playing, the page hidden, the index still on its way, at most
  * {@link INDEX_WAIT}); ask again. `locked`: audio has not started because
  * nobody has tapped yet; it will once someone does, which may take long.
- * `pending`: the index is still on its way after {@link INDEX_WAIT}; it may
- * yet arrive. For both, a hint is skipped, so the hints go on, while a line
- * that may wait for audio (the wake-up's pick line) asks again within its
- * own give-up time. `never`: it cannot be heard in this game at all, for
- * good: no audio export, no Web Audio, an index request that finished
- * without an index, or no such cue in the index that arrived.
+ * `pending`: the index is still on its way after {@link INDEX_WAIT}, tapped
+ * or not; it may yet arrive. For both, a hint is skipped, so the hints go
+ * on, while a line that may wait for audio (the wake-up's pick line) asks
+ * again within its own give-up time. `never`: it cannot be heard in this
+ * game at all, for good: no audio export, no Web Audio, an index request
+ * that finished without an index, no such cue in the index that arrived,
+ * or every file of it failed to download or decode.
  */
 export function lineAvailability(conditions: LineConditions): LineAvailability {
   if (!conditions.exported || !conditions.audio || conditions.index === 'failed') {
@@ -63,11 +64,17 @@ export function lineAvailability(conditions: LineConditions): LineAvailability {
   if (conditions.index === 'loaded' && !conditions.known) {
     return 'never';
   }
+  // A late index is told apart from locked audio even before the first tap:
+  // the wake-up holds the first touch for its greeting only while sound may
+  // start soon (src/game/wake.ts holdsTouch).
+  if (conditions.index === 'loading' && conditions.waited >= INDEX_WAIT) {
+    return 'pending';
+  }
   if (!conditions.unlocked) {
     return 'locked';
   }
   if (conditions.index === 'loading') {
-    return conditions.waited < INDEX_WAIT ? 'later' : 'pending';
+    return 'later';
   }
   if (!conditions.known) {
     return 'never';

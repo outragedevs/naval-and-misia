@@ -21,11 +21,74 @@ Tapping a cat picks it; the other becomes the companion and follows.
 **In the game today** (`WakeBeat` in `src/game/wake.ts`, the story's first
 beat): the room opens with both cats lying in `sleep` on the rug, breathing
 slowly (a gentle swell of the body; still under reduced motion). The
-narrator's line (`n-wake`) is asked for until it is heard: audio starts only
-with the first tap, so it plays as soon as sound can be heard while the cats
-still sleep, usually after a first tap that woke nobody.
+narrator's greeting (`n-wake`) is asked for until it is heard: browsers
+start audio only with the first touch, so it plays as soon as sound can be
+heard while the cats still sleep.
 
-- **A tap on a sleeping cat** picks it: it yawns (`cat-yawn`), eases up from
+- **The first touch belongs to the greeting.** While the game has sound but
+  it is still locked (nobody has touched the screen yet), the first touch,
+  wherever it lands, also on a sleeping cat, picks no cat: it unlocks sound,
+  the cat under the finger (or, elsewhere, the sleeping cat nearest it)
+  twitches an ear, and the greeting starts (within about half a second, at
+  the narrator's next ask) and is heard in full (`holdsTouch` in
+  `src/game/wake.ts`). This happens once per start of the room. The
+  greeting then waits at most 8 s for audio, a late index and its file
+  (`WakeTiming.greetingGiveUp`); given up, it is dropped. Within that
+  wait neither a further touch off the cats nor a pick drops it, also while
+  the index is late. Should sound turn out to be missing while the held touch's
+  greeting waits (on a touch screen audio starts only as the finger lifts,
+  and only then can the browser fail to make it), the held touch picks the
+  cat it landed on after all, with no line; off the cats the hold is only
+  released, and the next tap on a cat picks it. A tap on a
+  sleeping cat after that touch picks it as below, at once, even while the
+  greeting is still on its way or speaking: the greeting is heard first and
+  the pick line follows when it has ended.
+- **When no touch is held:** in a game with no sound at all (no audio
+  export, as on a clean checkout and in CI; no Web Audio, or an audio
+  context the browser could not make; no such cue; an index request that
+  failed; a greeting file that failed to download or decode), when
+  the audio index is still on its way after its short wait (5 s from the
+  start, `INDEX_WAIT`), and when sound was unlocked before the room started
+  (the room starts again), the first tap on a sleeping cat picks it. Sound
+  already running plays the greeting at the start of the room. With no
+  sound or a late index, a first touch elsewhere drops the greeting too, so
+  it is never heard late should the index still arrive (`dropsGreeting`);
+  the hint rounds repeat it as usual. What becomes of the greeting is
+  decided once per room (`GreetingDecision`: held or dropped): a dropped
+  greeting is never ordered again by a later touch, which picks the cat
+  (also a second finger landing on a cat once the index has arrived). A
+  pick keeps a greeting still on its way by sound as it stands at that
+  tap, never by an older ask.
+- **Sound as it stands at the touch decides.** The story asks for its lines
+  every half second, and sound may change in between (the index request or
+  the greeting's file fails, the index becomes late, or arrives): a touch
+  reads the greeting's availability at that very moment (the beat's
+  `soundNow`, `gameSound.soundAtTouch`), so the first tap picks whenever the
+  greeting can no longer play. A mouse press starts audio before the game
+  hears its tap, so sound already runs at that tap: the sound engine notes
+  which input event set audio starting (`startedByLastGesture`), and the
+  press that did is still the one held for the greeting, whatever the
+  last ask found (also an index that was late then and has arrived since).
+  A touch on a touch screen starts audio only as the finger lifts, after
+  its tap, so sound is still locked when its tap is judged.
+  The press whose start of audio is still under way stays the one that
+  started it (`src/sound/unlock.ts`): a press on a cat that follows before
+  it has settled (the first press landed outside the game or while it
+  loaded) finds sound already coming, picks the cat, and the greeting is
+  heard first.
+
+The first touch, by sound when it comes and where it lands; the last column is the tap that picks a cat (the first
+touch itself where it picks, else the next tap on a sleeping cat), by how
+the greeting stands then:
+
+| Sound at the first touch | First touch on a sleeping cat                                               | First touch elsewhere                            | The tap that picks, by greeting                                                                                                                                                                                              |
+| ------------------------ | --------------------------------------------------------------------------- | ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| none at all              | picks it; every line skipped                                                | the nearest cat stirs; the greeting is dropped   | picks it; no line                                                                                                                                                                                                            |
+| locked                   | held: the cat stirs, the greeting starts                                    | held: the nearest cat stirs, the greeting starts | not started yet: picks, greeting first, then the pick line; speaking: picks, pick line after it; ended: picks, pick line at once; failed (given up after 8 s): picks, pick line at once (it waits for audio within its 15 s) |
+| index late (over 5 s)    | picks it; the greeting is dropped, the pick line waits for the index (15 s) | the nearest cat stirs; the greeting is dropped   | picks it; greeting dropped, pick line waits for the index                                                                                                                                                                    |
+| running (room restarted) | picks it; the greeting started at the room's start                          | the nearest cat stirs                            | not started yet: picks, greeting first (within 8 s), then the pick line; speaking: picks, pick line after it; ended: picks, pick line at once                                                                                |
+
+- **A tap on a sleeping cat** (other than a held first touch) picks it: it yawns (`cat-yawn`), eases up from
   `sleep` into `sit`, holds the yawn and gets up into `stand` (its head,
   drawn mirrored while curled back in sleep, turns round at once halfway,
   never squeezed through zero width; `blendScale` in `src/game/rig.ts`). It is the
@@ -40,21 +103,28 @@ still sleep, usually after a first tap that woke nobody.
   round its drawn parts plus the usual 32-unit margin), not to the space it
   takes standing, so the bare wall above it stays wall; so is that of a cat
   getting up, until it stands.
-- **The narrator's lines never overlap.** When a cat is picked, `n-wake`
-  not started yet is dropped; one already speaking plays to its end and the
-  pick line follows it (asked for again until the voice is free, given up
-  after 15 s), as a hint line and the next step do in scene 2.
-- **The pick line waits for sound.** On a touch screen the very first touch
-  picks the cat as the finger lands, but browsers start audio only as it
-  lifts: while audio is locked (it will start) the pick line is asked for
-  again until audio has started (within the same 15 s), so it is heard. In
-  a game with no sound at all (no audio export, as on a clean checkout and
-  in CI; no Web Audio; no such cue) every line is skipped at once. The pick
-  line never holds the story back: free play begins, and counts, as soon as
-  both cats are awake, and goes on asking for it (`FreePlayBeat.carry`); it
-  is dropped if the child makes the other cat theirs before it has started,
-  so it never names the wrong cat, and when free play ends, so it never
-  meets a later scene's lines. A line already speaking is never cut.
+- **The narrator's lines never overlap.** When a cat is picked, a greeting
+  on its way (asked for after the held touch, or with sound running and its
+  file coming) is kept within its 8 s and heard first; the pick line waits
+  its turn behind it (`LineAsker.askNext` in `src/game/lines.ts`). A
+  greeting that could not start soon (sound still locked with no touch
+  held, as at the self-start, or the index late) is dropped, and so is a
+  hint round's repeat of the line not started yet, so after a pick the
+  narrator never asks who the child wants to be. One already
+  speaking plays to its end and the pick line follows it (asked for again
+  until the voice is free, given up after 15 s counted from when it is
+  asked), as a hint line and the next step do in scene 2.
+- **The pick line waits for sound.** While audio is locked (a held touch
+  that did not start it, the self-start before any touch) or the index is
+  late, the pick line is asked for again until audio has started (within
+  its 15 s), so it is heard. In a game with no sound at all every line is
+  skipped at once. The pick line never holds the story back: free play
+  begins, and counts, as soon as both cats are awake, and goes on asking
+  for it (`FreePlayBeat.carry`); it is dropped if the child makes the other
+  cat theirs before it has started (also while it still waits behind the
+  greeting), so it never names the wrong cat, and when free play ends, so
+  it never meets a later scene's lines. A line already speaking is never
+  cut.
 - **Hints** when no cat is tapped (design principle 11: the object moves,
   then the other cat, then the narrator; `WakeTiming`), in rounds: 8 s
   after the start one sleeping cat stirs (an ear twitch); 8 s later the
@@ -65,8 +135,9 @@ still sleep, usually after a first tap that woke nobody.
   later
   the narrator says `n-wake` once more (skipped when it cannot be heard,
   given up when its file takes longer than 8 s; an `n-wake` heard earlier
-  in the same round, after a first tap that woke nobody, counts as it, so
-  the line never comes twice in a row); then a quiet 12 s. The answering
+  in the same round, after the first touch, counts as it, so the line
+  never comes twice in a row); then a quiet 12 s. The held first touch
+  changes none of these times. The answering
   cat looks towards the one that stirred, judged by where its drawn head
   looks (its eyes and nose; `headLooks` in `src/game/rig.ts`): asleep, a
   cat's head is curled back and looks left, so only Misia's looks towards

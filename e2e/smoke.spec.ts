@@ -11,13 +11,16 @@ import { INDEX_WAIT } from '../src/sound/availability';
 import { computeLayout, SAFE_HEIGHT, SAFE_WIDTH } from '../src/game/layout';
 import { TEST_HOOK_PARAM } from '../src/test-hook';
 import { colorDistance, rgb, samplePixels, type Rgb } from './pixels';
-import { captureGame, pauseClock, runUntilWakeUpOver } from './game';
+import { captureGame, pauseClock, pickSleepingCat, runUntilWakeUpOver, wakeProgress } from './game';
 import {
+  audioClock,
   decodedLengths,
   exportedCueFiles,
   hideSoundExport,
   recordSoundStarts,
+  soundStartsOf,
   startedOneOf,
+  type SoundStart,
 } from './audio';
 
 const viewports = [
@@ -413,7 +416,8 @@ async function catsAwake(page: Page, canvas: Locator, view: View): Promise<boole
 /**
  * Scene 0 opens with both cats asleep on the rug: wakes them the way a child
  * does, with a real tap on sleeping Naval (he becomes the child's cat, Misia
- * wakes a moment later), and lets the wake-up run until the game says both
+ * wakes a moment later; in a build with sound the first touch is held for
+ * the narrator's greeting, so Naval is tapped twice, see pickSleepingCat), and lets the wake-up run until the game says both
  * stand at rest in free play (runUntilWakeUpOver), then until a drawn frame
  * shows them up. All of it runs on the stopped clock, however slow the
  * machine: in real time the wake-up did not end within 30 s on a software-GL
@@ -440,7 +444,7 @@ async function wakeCats(page: Page, canvas: Locator, view: View): Promise<void> 
   // the last frame drawn (src/game/frame.ts), here the one just sampled, so
   // it needs no drawing either.
   await drawing(page, false);
-  await tapArt(page, canvas, view, Probe.navalAsleep);
+  await pickSleepingCat(page, async () => tapArt(page, canvas, view, Probe.navalAsleep));
   await runUntilWakeUpOver(page);
   await drawing(page, true);
   await page.clock.runFor(20);
@@ -2138,7 +2142,9 @@ test.describe('scene 0: the wake-up', () => {
       const problems = watchErrors(page);
       const { canvas, view } = await openAsleep(page, viewport);
       const other = cat === 'naval' ? 'misia' : 'naval';
-      await tapArt(page, canvas, view, cat === 'naval' ? Probe.navalAsleep : Probe.misiaAsleep);
+      await pickSleepingCat(page, async () =>
+        tapArt(page, canvas, view, cat === 'naval' ? Probe.navalAsleep : Probe.misiaAsleep),
+      );
       await advance(page, 300);
       const waking = await wakeState(page);
       expect(waking[cat]).not.toBe('sleeping');
@@ -2216,7 +2222,7 @@ test.describe('scene 0: the wake-up', () => {
   }) => {
     const problems = watchErrors(page);
     const { canvas, view } = await openAsleep(page, viewport);
-    await tapArt(page, canvas, view, Probe.navalAsleep);
+    await pickSleepingCat(page, async () => tapArt(page, canvas, view, Probe.navalAsleep));
     await advance(page, 200);
     // In one frame: a tap on sleeping Misia (she begins to get up) and one on
     // the bare wall above her, where she would stand (review case).
@@ -2235,7 +2241,7 @@ test.describe('scene 0: the wake-up', () => {
   }) => {
     const problems = watchErrors(page);
     const { canvas, view } = await openAsleep(page, viewport);
-    await tapArt(page, canvas, view, Probe.navalAsleep);
+    await pickSleepingCat(page, async () => tapArt(page, canvas, view, Probe.navalAsleep));
     // Free play: Misia gets up by herself a moment after Naval.
     await advance(page, WakeTiming.otherWakes + 200);
     expect(await soundEvents(page)).toContainEqual({ type: 'wake', cat: 'misia' });
@@ -2279,7 +2285,10 @@ test.describe('scene 0: the wake-up', () => {
     test.skip(!files?.length, 'a build without the exported pick line speaks none');
     const lengths = await decodedLengths(page, files ?? []);
     await advanceTo(page, 6_000);
+    // The index is late past its short wait: this first tap picks Naval at
+    // once (no touch is held for a greeting that could not start soon).
     await tapArt(page, canvas, view, Probe.navalAsleep);
+    expect(await wakeProgress(page)).toEqual({ stage: 'waking', held: false });
     await advance(page, 100);
     expect(await askedLine(page)).toBe('pick-naval');
     // Free play begins on time: the story never waits for the line.
@@ -2308,7 +2317,10 @@ test.describe('scene 0: the wake-up', () => {
     // without the export, no request at all): the line can never be heard.
     await hideSoundExport(page);
     const { canvas, view } = await openAsleep(page, viewport);
+    // With no sound to unlock, the very first tap picks Naval at once.
     await tapArt(page, canvas, view, Probe.navalAsleep);
+    expect(await wakeProgress(page)).toEqual({ stage: 'waking', held: false });
+    expect((await wakeState(page)).active).toBe('naval');
     // Skipped well inside the short index wait: nothing waits on it in CI.
     const skippedWithin = async (left: number): Promise<boolean> => {
       if ((await askedLine(page)) === null) {
@@ -2378,29 +2390,312 @@ test('takes a host that answers the missing audio index with its page for a buil
   expect(await exportedCueFiles(page, ['n-pick-naval'])).toBeNull();
 });
 
-test.describe('scene 0 on a touch screen', () => {
-  // As 'on a touch screen': touch events on a phone. Audio starts only as
-  // the first finger lifts, after the tap that picked the cat.
-  const phone = viewports[1] ?? { width: 812, height: 375 };
-  test.use({ hasTouch: true, isMobile: true, deviceScaleFactor: 3, viewport: phone });
+/** The narrator's lines followed through scenes 0–2 (NARRATOR in src/sound/cues.ts). */
+const NARRATOR_CUES = ['n-wake', 'n-pick-naval', 'n-pick-misia', 'n-hint-glasses'] as const;
 
-  test('names the cat the very first touch picks, once audio has started', async ({ page }) => {
+/**
+ * How long each exported take of every narrator line is, decoded from the
+ * build; null (the test skips) in a build without them all.
+ */
+async function narratorLengths(
+  page: Page,
+): Promise<Record<(typeof NARRATOR_CUES)[number], number[]> | null> {
+  const lengths = await Promise.all(
+    NARRATOR_CUES.map(async (cue) => {
+      const files = await exportedCueFiles(page, [cue]);
+      return files?.length ? decodedLengths(page, files) : null;
+    }),
+  );
+  const [wake, pickNaval, pickMisia, hintGlasses] = lengths;
+  if (!wake || !pickNaval || !pickMisia || !hintGlasses) {
+    return null;
+  }
+  return {
+    'n-wake': wake,
+    'n-pick-naval': pickNaval,
+    'n-pick-misia': pickMisia,
+    'n-hint-glasses': hintGlasses,
+  };
+}
+
+/** Lets game time pass (see pollOnStoppedClock) until a buffer of `lengths` has started; returns its start. */
+async function untilStarted(page: Page, lengths: readonly number[]): Promise<SoundStart> {
+  await pollOnStoppedClock(page, async () => (await soundStartsOf(page, lengths)).length > 0);
+  const [first] = await soundStartsOf(page, lengths);
+  if (!first) {
+    throw new Error('no start logged');
+  }
+  return first;
+}
+
+/** Lets game time pass until a buffer that started (`start`) has played to its end on the audio clock. */
+async function untilEnded(page: Page, start: SoundStart): Promise<void> {
+  await pollOnStoppedClock(page, async () => (await audioClock(page)) >= start.at + start.duration);
+}
+
+/** Notes when a narrator line started (play time and audio clock) as an annotation of the test. */
+function logStart(name: string, start: SoundStart): void {
+  test.info().annotations.push({
+    type: 'narrator',
+    description: `${name}: started at play time ${start.game?.toFixed(0) ?? '?'} ms, audio clock ${start.at.toFixed(2)} s`,
+  });
+}
+
+test.describe("the narrator's lines in the order a child meets them (with sound)", () => {
+  const viewport = viewports[2] ?? { width: 1280, height: 800 };
+
+  test('first touch on a cat: the greeting, a tap during it picks, then the pick line, then the glasses hint', async ({
+    page,
+  }) => {
     const problems = watchErrors(page);
     await recordSoundStarts(page);
-    const { canvas, view } = await openAsleep(page, phone);
-    const files = await exportedCueFiles(page, ['n-pick-naval']);
-    test.skip(!files?.length, 'a build without the exported pick line speaks none');
-    // How long each exported take of the pick line is, decoded from the build.
-    const lengths = await decodedLengths(page, files ?? []);
-    expect((await soundEvents(page)).map((event) => event.type)).not.toContain('unlock');
-    await touchArt(page, canvas, view, Probe.navalAsleep);
-    // The pick line's buffer really starts playing (audio starts in real
-    // time, so game time passes in steps while it does).
-    await pollOnStoppedClock(page, async () => startedOneOf(page, lengths));
-    expect((await soundEvents(page)).map((event) => event.type)).toContain('unlock');
+    const { canvas, view } = await openAsleep(page, viewport);
+    const lengths = await narratorLengths(page);
+    test.skip(lengths === null, 'a build without the exported narrator lines speaks none');
+    if (!lengths) {
+      return;
+    }
+    // The first touch, on sleeping Naval: it unlocks sound, Naval stirs,
+    // nobody is picked, and the greeting starts.
+    await tapArt(page, canvas, view, Probe.navalAsleep);
+    expect(await wakeProgress(page)).toEqual({ stage: 'asleep', held: true });
+    expect((await wakeState(page)).navalStirs).toBe(true);
+    const greeting = await untilStarted(page, lengths['n-wake']);
+    logStart('n-wake', greeting);
+    expect(await wakeState(page)).toMatchObject({ naval: 'sleeping', misia: 'sleeping' });
+    // A tap on Naval while the greeting still speaks picks him at once.
+    expect(await audioClock(page)).toBeLessThan(greeting.at + greeting.duration);
+    await tapArt(page, canvas, view, Probe.navalAsleep);
+    expect((await wakeProgress(page)).stage).toBe('waking');
+    expect((await wakeState(page)).active).toBe('naval');
+    // His pick line starts once the greeting has ended, never over it.
+    const pick = await untilStarted(page, lengths['n-pick-naval']);
+    logStart('n-pick-naval', pick);
+    expect(pick.at).toBeGreaterThanOrEqual(greeting.at + greeting.duration - 0.01);
+    expect(await narratorPlayed(page)).toEqual(['wake', 'pick-naval']);
+    await untilEnded(page, pick);
+    await runUntilWakeUpOver(page);
+
+    // Scene 1, then scene 2 with no tap near the dresser: the third hint is
+    // the narrator's line.
+    await playThree(page, canvas, view);
+    await advance(page, HELENKA_IN + 25_000);
+    const hint = await untilStarted(page, lengths['n-hint-glasses']);
+    logStart('n-hint-glasses', hint);
+    expect(await narratorPlayed(page)).toEqual(['wake', 'pick-naval', 'glasses']);
 
     expect(problems).toEqual([]);
   });
+
+  test('first touch on the floor: the greeting; a cat tap after it picks, and the pick line follows at once', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    await recordSoundStarts(page);
+    const { canvas, view } = await openAsleep(page, viewport);
+    const lengths = await narratorLengths(page);
+    test.skip(lengths === null, 'a build without the exported narrator lines speaks none');
+    if (!lengths) {
+      return;
+    }
+    await tapArt(page, canvas, view, Probe.floorBelowMisia);
+    expect(await wakeProgress(page)).toEqual({ stage: 'asleep', held: true });
+    const greeting = await untilStarted(page, lengths['n-wake']);
+    logStart('n-wake', greeting);
+    await untilEnded(page, greeting);
+    expect(await wakeState(page)).toMatchObject({ naval: 'sleeping', misia: 'sleeping' });
+    await tapArt(page, canvas, view, Probe.misiaAsleep);
+    expect((await wakeState(page)).active).toBe('misia');
+    const pick = await untilStarted(page, lengths['n-pick-misia']);
+    logStart('n-pick-misia', pick);
+    expect(await narratorPlayed(page)).toEqual(['wake', 'pick-misia']);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('a very early touch, before the sound index has arrived: the greeting comes with it', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    // The game's request for the index, made as it boots, is held back until
+    // the test lets it through; later requests (the test's own) pass.
+    const held: (() => Promise<void>)[] = [];
+    let holding = true;
+    await page.route('**/audio/index.json', async (route) => {
+      if (holding) {
+        held.push(async () => route.fallback());
+        return;
+      }
+      await route.fallback();
+    });
+    await recordSoundStarts(page);
+    const { canvas, view } = await openAsleep(page, viewport);
+    holding = false;
+    const lengths = await narratorLengths(page);
+    test.skip(lengths === null, 'a build without the exported narrator lines speaks none');
+    if (!lengths) {
+      return;
+    }
+    // Well inside the short index wait: the touch is held for the greeting.
+    expect(await playTime(page)).toBeLessThan(INDEX_WAIT - 3_000);
+    await tapArt(page, canvas, view, Probe.navalAsleep);
+    expect(await wakeProgress(page)).toEqual({ stage: 'asleep', held: true });
+    await advance(page, 1_000);
+    expect(await narratorPlayed(page)).toEqual([]);
+    // The index arrives: the greeting starts, and a tap then picks Naval.
+    await Promise.all(held.splice(0).map(async (release) => release()));
+    const greeting = await untilStarted(page, lengths['n-wake']);
+    logStart('n-wake', greeting);
+    await tapArt(page, canvas, view, Probe.navalAsleep);
+    expect((await wakeState(page)).active).toBe('naval');
+    const pick = await untilStarted(page, lengths['n-pick-naval']);
+    logStart('n-pick-naval', pick);
+    expect(pick.at).toBeGreaterThanOrEqual(greeting.at + greeting.duration - 0.01);
+
+    expect(problems).toEqual([]);
+  });
+});
+
+/**
+ * The wake-up's view of sound: its last answer to a narrator's ask, and the
+ * greeting's availability at this very moment (its `soundNow`).
+ */
+async function wakeSound(page: Page): Promise<{ answer: string; now: string }> {
+  return page.evaluate(() => {
+    const wake: unknown = window.capturedGame?.scene.getScene('Room')?.story?.beats[0];
+    const soundNow: unknown = Reflect.get(Object(wake), 'soundNow');
+    const sound: unknown =
+      typeof soundNow === 'function' ? Reflect.apply(soundNow, wake, []) : undefined;
+    return {
+      answer: String(Reflect.get(Object(wake), 'answer')),
+      now: String(Reflect.get(Object(sound), 'availability')),
+    };
+  });
+}
+
+test('holds the mouse press that unlocks audio for the greeting, though the last ask found the index late', async ({
+  page,
+}) => {
+  const problems = watchErrors(page);
+  // The game's request for the index is held back past its short wait, so
+  // the narrator's asks answer pending; it then arrives between two asks,
+  // and the next press unlocks audio before the game hears its tap.
+  const held: (() => Promise<void>)[] = [];
+  let holding = true;
+  await page.route('**/audio/index.json', async (route) => {
+    if (holding) {
+      held.push(async () => route.fallback());
+      return;
+    }
+    await route.fallback();
+  });
+  await recordSoundStarts(page);
+  const viewport = viewports[2] ?? { width: 1280, height: 800 };
+  const { canvas, view } = await openAsleep(page, viewport);
+  holding = false;
+  const lengths = await narratorLengths(page);
+  test.skip(lengths === null, 'a build without the exported narrator lines speaks none');
+  if (!lengths) {
+    return;
+  }
+  await advanceTo(page, INDEX_WAIT + 1_000);
+  expect((await wakeSound(page)).answer).toBe('pending');
+  await Promise.all(held.splice(0).map(async (release) => release()));
+  // The index has arrived (no game time passes: no new ask is made).
+  await expect.poll(async () => (await wakeSound(page)).now).toBe('locked');
+  expect((await wakeSound(page)).answer).toBe('pending');
+  await tapArt(page, canvas, view, Probe.navalAsleep);
+  expect(await wakeProgress(page)).toEqual({ stage: 'asleep', held: true });
+  const greeting = await untilStarted(page, lengths['n-wake']);
+  logStart('n-wake (after a late index)', greeting);
+  await tapArt(page, canvas, view, Probe.navalAsleep);
+  expect((await wakeState(page)).active).toBe('naval');
+  const pick = await untilStarted(page, lengths['n-pick-naval']);
+  expect(pick.at).toBeGreaterThanOrEqual(greeting.at + greeting.duration - 0.01);
+
+  expect(problems).toEqual([]);
+});
+
+test('picks a cat with the first tap when the index request fails between two asks', async ({
+  page,
+}) => {
+  const problems = watchErrors(page);
+  // The game's request for the index is held back, then made to fail just
+  // before the tap, while the story still remembers sound as locked.
+  let fail: (() => Promise<void>) | undefined;
+  await page.route('**/audio/index.json', async (route) => {
+    if (!fail) {
+      fail = async () => route.fulfill({ status: 404, body: '' });
+      return;
+    }
+    await route.fallback();
+  });
+  const viewport = viewports[2] ?? { width: 1280, height: 800 };
+  const { canvas, view } = await openAsleep(page, viewport);
+  test.skip(!fail, 'a build without the sound export asks for no index');
+  expect(await wakeSound(page)).toEqual({ answer: 'locked', now: 'locked' });
+  await fail?.();
+  // The request has failed (no game time passes: no new ask is made).
+  await expect.poll(async () => (await wakeSound(page)).now).toBe('never');
+  expect((await wakeSound(page)).answer).toBe('locked');
+  await tapArt(page, canvas, view, Probe.navalAsleep);
+  expect(await wakeProgress(page)).toEqual({ stage: 'waking', held: false });
+  expect((await wakeState(page)).active).toBe('naval');
+
+  // Only the index request the test made fail reports itself.
+  expect(problems.filter((problem) => !problem.includes('status of 404'))).toEqual([]);
+});
+
+test.describe('scene 0 on a touch screen', () => {
+  // As 'on a touch screen': touch events on a phone. Audio starts only as
+  // the first finger lifts, after the touch landed.
+  const phone = viewports[1] ?? { width: 812, height: 375 };
+  test.use({ hasTouch: true, isMobile: true, deviceScaleFactor: 3, viewport: phone });
+
+  test('holds the very first touch on a cat for the greeting; the next touch picks, then the pick line', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    await recordSoundStarts(page);
+    const { canvas, view } = await openAsleep(page, phone);
+    const lengths = await narratorLengths(page);
+    test.skip(lengths === null, 'a build without the exported narrator lines speaks none');
+    if (!lengths) {
+      return;
+    }
+    expect((await soundEvents(page)).map((event) => event.type)).not.toContain('unlock');
+    await touchArt(page, canvas, view, Probe.navalAsleep);
+    // Nobody is picked; the greeting's buffer really starts playing (audio
+    // starts in real time, so game time passes in steps while it does).
+    expect(await wakeProgress(page)).toEqual({ stage: 'asleep', held: true });
+    const greeting = await untilStarted(page, lengths['n-wake']);
+    logStart('n-wake (touch)', greeting);
+    expect((await soundEvents(page)).map((event) => event.type)).toContain('unlock');
+    expect(await wakeState(page)).toMatchObject({ naval: 'sleeping', misia: 'sleeping' });
+    await touchArt(page, canvas, view, Probe.navalAsleep);
+    expect((await wakeState(page)).active).toBe('naval');
+    const pick = await untilStarted(page, lengths['n-pick-naval']);
+    logStart('n-pick-naval (touch)', pick);
+    expect(pick.at).toBeGreaterThanOrEqual(greeting.at + greeting.duration - 0.01);
+
+    expect(problems).toEqual([]);
+  });
+});
+
+test('picks a cat with the very first tap in a game without sound', async ({ page }) => {
+  const problems = watchErrors(page);
+  // A build without the export, or a host that answers the missing index
+  // with its page: nothing to unlock, nothing to wait for.
+  await hideSoundExport(page);
+  const viewport = viewports[2] ?? { width: 1280, height: 800 };
+  const { canvas, view } = await openAsleep(page, viewport);
+  await tapArt(page, canvas, view, Probe.misiaAsleep);
+  expect(await wakeProgress(page)).toEqual({ stage: 'waking', held: false });
+  expect((await wakeState(page)).active).toBe('misia');
+  await runUntilWakeUpOver(page);
+  expect(await narratorPlayed(page)).toEqual([]);
+
+  expect(problems).toEqual([]);
 });
 
 test.describe('scene 2: the glasses', () => {
