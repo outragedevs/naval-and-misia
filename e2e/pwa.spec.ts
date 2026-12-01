@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
 import { exportedCueFiles } from './audio';
-import { captureGame, untilWakeUpOver } from './game';
+import { captureGame, pauseClock, runUntilWakeUpOver } from './game';
 import { E2E_OUT_DIR, SUB_PATH } from '../playwright.config';
 import { startHost, type TestHost } from './host';
 import { colorDistance, rgb, samplePixels } from './pixels';
@@ -239,6 +239,9 @@ test('plays the exported sound offline from the worker cache', async ({
       return start.apply(this, args);
     };
   });
+  // The page clock runs in real time but can be stopped for the wake-up
+  // (see below); installed before the page loads, it lasts across reloads.
+  await page.clock.install();
   await page.setViewportSize(VIEWPORT);
   await page.goto('./');
   await expectGameShown(page);
@@ -287,12 +290,16 @@ test('plays the exported sound offline from the worker cache', async ({
   if (!box) {
     throw new Error('no canvas');
   }
+  // The wake-up runs on the stopped clock until the game itself says it is
+  // over, however slow the machine (see runUntilWakeUpOver); then the clock
+  // runs in real time again.
+  await pauseClock(page);
   await page.mouse.click(
     box.x + NAVAL_ASLEEP.at.x * box.width,
     box.y + NAVAL_ASLEEP.at.y * box.height,
   );
-  // Until the game itself says the wake-up is over, however slow the machine.
-  await untilWakeUpOver(page, SETTLE.timeout);
+  await runUntilWakeUpOver(page);
+  await page.clock.resume();
   await page.mouse.click(box.x + NAVAL.at.x * box.width, box.y + NAVAL.at.y * box.height);
   const playedVoice = (): Promise<boolean> =>
     page.evaluate(

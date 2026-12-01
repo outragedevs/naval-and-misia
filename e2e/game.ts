@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test';
+import { WakeTiming } from '../src/game/wake';
 
 /** Pages whose game is captured already (captureGame runs once per page). */
 const captured = new WeakSet<Page>();
@@ -73,9 +74,64 @@ export async function wakeUpOver(page: Page): Promise<boolean> {
 }
 
 /**
- * Waits, on the game's own state rather than a fixed time, until the
- * wake-up is over ({@link wakeUpOver}); however slow the machine.
+ * Game time Phaser needs on the stopped clock to forget the frames before it:
+ * it smooths each frame's delta over its last 10 deltas (TimeStep
+ * `smoothStep`, `deltaHistory`), so the real-time frames before the pause,
+ * long on a busy machine, would otherwise stretch the game time of the
+ * first stepped frames by a load-dependent amount (measured up to 240 ms).
+ * 10 frames of 16 ms, with room to spare.
  */
-export async function untilWakeUpOver(page: Page, timeout = 30_000): Promise<void> {
-  await expect.poll(async () => wakeUpOver(page), { timeout }).toBe(true);
+export const SMOOTHING_FLUSH = 250;
+
+/**
+ * Stops the page clock (installed with `page.clock.install()`) a moment from
+ * now, then lets {@link SMOOTHING_FLUSH} pass, so from then on game time
+ * follows the test's clock exactly. `pauseAt` only moves forward, and on a
+ * busy machine the moment read from the page may have passed by the time it
+ * arrives; then it reads again.
+ */
+export async function pauseClock(page: Page): Promise<void> {
+  const now = await page.evaluate(() => Date.now());
+  try {
+    await page.clock.pauseAt(now + 100);
+  } catch (error) {
+    if (!String(error).includes('to the past')) {
+      throw error;
+    }
+    await pauseClock(page);
+    return;
+  }
+  await page.clock.runFor(SMOOTHING_FLUSH);
+}
+
+/**
+ * Most game time the wake-up may take after the tap that picks a cat: the
+ * other cat wakes {@link WakeTiming.otherWakes} later, and both stand at rest
+ * within 1.9 s of that (the self-start test in e2e/smoke.spec.ts); the rest
+ * is room to spare.
+ */
+export const WAKE_UP_MAX = WakeTiming.otherWakes + 5_000;
+
+/**
+ * Lets game time pass on the stopped page clock (see {@link pauseClock}),
+ * `step` ms at a time, until the wake-up is over ({@link wakeUpOver}); fails
+ * if it is not over within {@link WAKE_UP_MAX} of game time. Nothing here
+ * waits on the wall clock: in real time the wake-up runs far slower than
+ * real time on a slow machine (for its first 120 frames Phaser counts at most
+ * 16.7 ms of game time per frame, TimeStep's cool-down), and on a
+ * software-GL CI runner, at about 0.3 s per frame on a tablet-sized canvas, it
+ * did not end within 30 s.
+ */
+export async function runUntilWakeUpOver(page: Page, step = 100): Promise<void> {
+  for (let passed = 0; ; passed += step) {
+    // oxlint-disable-next-line no-await-in-loop -- read after each step of the stopped clock
+    if (await wakeUpOver(page)) {
+      return;
+    }
+    expect(passed, `the wake-up is not over after ${passed} ms of game time`).toBeLessThan(
+      WAKE_UP_MAX,
+    );
+    // oxlint-disable-next-line no-await-in-loop -- one step of the stopped clock at a time
+    await page.clock.runFor(step);
+  }
 }

@@ -11,7 +11,7 @@ import { INDEX_WAIT } from '../src/sound/availability';
 import { computeLayout, SAFE_HEIGHT, SAFE_WIDTH } from '../src/game/layout';
 import { TEST_HOOK_PARAM } from '../src/test-hook';
 import { colorDistance, rgb, samplePixels, type Rgb } from './pixels';
-import { captureGame, untilWakeUpOver } from './game';
+import { captureGame, pauseClock, runUntilWakeUpOver } from './game';
 import {
   decodedLengths,
   exportedCueFiles,
@@ -228,7 +228,8 @@ const CPU_THROTTLE = Number(process.env.E2E_CPU_THROTTLE ?? 1);
  * Opens the game and waits until the canvas fills the viewport. `stepped`
  * prepares a test that lets game time pass on the stopped clock: it installs
  * the page clock (running in real time until a test stops it) and the game's
- * test hook (src/test-hook.ts), see {@link advance}.
+ * test hook (src/test-hook.ts), see {@link advance}. Every test that wakes
+ * the cats needs it (see wakeCats).
  */
 async function openGame(
   page: Page,
@@ -268,37 +269,6 @@ async function openGame(
     }, FIRST_RENDER)
     .toBeGreaterThan(0);
   return canvas;
-}
-
-/**
- * Game time Phaser needs on the stopped clock to forget the frames before it:
- * it smooths each frame's delta over its last 10 deltas (TimeStep
- * `smoothStep`, `deltaHistory`), so the real-time frames before the pause,
- * long on a busy machine, would otherwise stretch the game time of the
- * first stepped frames by a load-dependent amount (measured up to 240 ms).
- * 10 frames of 16 ms, with room to spare.
- */
-const SMOOTHING_FLUSH = 250;
-
-/**
- * Stops the page clock (installed with `page.clock.install()`) a moment from
- * now, then lets {@link SMOOTHING_FLUSH} pass, so from then on game time
- * follows the test's clock exactly. `pauseAt` only moves forward, and on a
- * busy machine the moment read from the page may have passed by the time it
- * arrives; then it reads again.
- */
-async function pauseClock(page: Page): Promise<void> {
-  const now = await page.evaluate(() => Date.now());
-  try {
-    await page.clock.pauseAt(now + 100);
-  } catch (error) {
-    if (!String(error).includes('to the past')) {
-      throw error;
-    }
-    await pauseClock(page);
-    return;
-  }
-  await page.clock.runFor(SMOOTHING_FLUSH);
 }
 
 declare global {
@@ -443,23 +413,39 @@ async function catsAwake(page: Page, canvas: Locator, view: View): Promise<boole
 /**
  * Scene 0 opens with both cats asleep on the rug: wakes them the way a child
  * does, with a real tap on sleeping Naval (he becomes the child's cat, Misia
- * wakes a moment later), and waits until the game says both stand at rest
- * in free play (untilWakeUpOver), however slow the machine. Every test
- * that is not about the wake-up starts here, so it meets the room as before:
- * both cats standing at their start, Naval the active cat.
+ * wakes a moment later), and lets the wake-up run until the game says both
+ * stand at rest in free play (runUntilWakeUpOver), then until a drawn frame
+ * shows them up. All of it runs on the stopped clock, however slow the
+ * machine: in real time the wake-up did not end within 30 s on a software-GL
+ * CI runner. Every test that is not about the wake-up starts here, so it
+ * meets the room as before: both cats standing at their start, Naval the
+ * active cat. Needs the game opened with `stepped`; leaves the clock stopped
+ * (a test goes on with pauseClock or advance, as before).
  */
 async function wakeCats(page: Page, canvas: Locator, view: View): Promise<void> {
-  // The art loads asynchronously; wait until sleeping Naval is drawn.
+  // Stopped with drawing off: the frames of the flush cost the game logic only.
+  await drawing(page, false);
+  await pauseClock(page);
+  await drawing(page, true);
+  // The art loads asynchronously; wait until sleeping Naval is drawn. Each
+  // sample is taken of a frame drawn just before it (20 ms of game time).
   await expect
     .poll(async () => {
+      await page.clock.runFor(20);
       const [naval] = await colorsAt(page, canvas, view, [Probe.navalAsleep]);
       return naval ? colorDistance(naval, Color.navalFur) : 255;
     }, FIRST_RENDER)
     .toBeLessThan(NEAR);
+  // The wake-up runs with drawing off (see advance). A tap is judged against
+  // the last frame drawn (src/game/frame.ts), here the one just sampled, so
+  // it needs no drawing either.
+  await drawing(page, false);
   await tapArt(page, canvas, view, Probe.navalAsleep);
-  // Over by the game's own state (free play, both cats at rest), then drawn so.
-  await untilWakeUpOver(page, FIRST_RENDER.timeout);
-  await expect.poll(async () => catsAwake(page, canvas, view), FIRST_RENDER).toBe(true);
+  await runUntilWakeUpOver(page);
+  await drawing(page, true);
+  await page.clock.runFor(20);
+  // A blink may close Naval's eyes for a frame: sampled until it is over.
+  await pollOnStoppedClock(page, async () => catsAwake(page, canvas, view));
 }
 
 /**
@@ -555,6 +541,8 @@ interface CapturedGame {
       readonly playClock?: { now(): number };
       /** The story; its first beat is the wake-up, whose `lines` asks for its lines. */
       readonly story?: {
+        /** The beat the story is at (0: the wake-up). */
+        readonly index: number;
         readonly beats: readonly {
           readonly lines?: { current(): string | undefined };
           /** FreePlayBeat: when free play began, in play time. */
@@ -602,8 +590,31 @@ async function limitWebglTextures(page: Page, limit: number): Promise<void> {
   }, limit);
 }
 
-/** Restarts the room scene and waits until it runs again. */
+/** The room's play time, its story beat and its cats' activities. */
+async function roomEntry(page: Page) {
+  return page.evaluate(() => {
+    const room = window.capturedGame?.scene.getScene('Room');
+    return {
+      active: room?.scene.isActive() ?? false,
+      time: room?.playClock?.now() ?? Number.NaN,
+      beat: room?.story?.index ?? Number.NaN,
+      cats: room?.cats?.map((cat) => cat.activity) ?? [],
+    };
+  });
+}
+
+/**
+ * Restarts the room scene and waits until it has really entered again
+ * (needs `stepped`). Phaser only queues the restart for the next update, and
+ * wakeCats leaves the clock stopped, so the scene still running says nothing:
+ * the clock steps first, and the room counts as entered again only in a
+ * state the old one cannot reach: running, its play time below the old
+ * room's (a new play clock), back at the story's first beat (the wake-up)
+ * and both cats asleep.
+ */
 async function restartRoom(page: Page): Promise<void> {
+  const before = await roomEntry(page);
+  expect(before.beat, 'the room to restart has left the wake-up').toBeGreaterThanOrEqual(1);
   await page.evaluate(() => {
     const room = window.capturedGame?.scene.getScene('Room');
     if (!room) {
@@ -612,11 +623,17 @@ async function restartRoom(page: Page): Promise<void> {
     room.scene.restart();
   });
   await expect
-    .poll(
-      () =>
-        page.evaluate(() => window.capturedGame?.scene.getScene('Room')?.scene.isActive() ?? false),
-      FIRST_RENDER,
-    )
+    .poll(async () => {
+      await page.clock.runFor(50);
+      const { active, time, beat, cats } = await roomEntry(page);
+      return (
+        active &&
+        time < before.time &&
+        beat === 0 &&
+        cats.length === 2 &&
+        cats.every((activity) => activity === 'sleeping')
+      );
+    }, FIRST_RENDER)
     .toBe(true);
 }
 
@@ -629,7 +646,7 @@ for (const viewport of viewports) {
   test(`shows the room with both cats (${viewport.name})`, async ({ page }, testInfo) => {
     const renderer = expectedRenderer(testInfo.project.metadata);
     const problems = watchErrors(page);
-    const canvas = await openGame(page, viewport);
+    const canvas = await openGame(page, viewport, { stepped: true });
 
     const box = await canvas.boundingBox();
     // FIT mode fills the container because the canvas matches its aspect ratio.
@@ -656,7 +673,7 @@ test('draws the room again after the scene restarts', async ({ page }) => {
   const viewport = viewports[0] ?? { width: 375, height: 667 };
   const problems = watchErrors(page);
   await captureGame(page);
-  const canvas = await openGame(page, viewport);
+  const canvas = await openGame(page, viewport, { stepped: true });
   const view = artView(viewport);
   await expectRoomDrawn(page, canvas, view);
 
@@ -676,7 +693,7 @@ test('fits the room into a 2048 px texture limit', async ({ page }, testInfo) =>
   const problems = watchErrors(page);
   await captureGame(page);
   await limitWebglTextures(page, limit);
-  const canvas = await openGame(page, viewport);
+  const canvas = await openGame(page, viewport, { stepped: true });
   await expectRoomDrawn(page, canvas, artView(viewport));
 
   const sizes = await page.evaluate(() => {
