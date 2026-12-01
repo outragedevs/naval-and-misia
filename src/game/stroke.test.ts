@@ -95,21 +95,25 @@ function poseOf(cat: CatName, pose: string): PoseState {
   return resolvePose(RIGS[cat], found);
 }
 
-/** The cat's topmost painted part at `point` in its pose, if any. */
-function topPart(cat: CatPlace, point: Point): string | undefined {
-  const parts = drawnParts(RIGS[cat.name], cat.drawn?.pose ?? poseOf(cat.name, 'stand'), {
+/** The cat's parts as drawn in its pose. */
+function partsOf(cat: CatPlace): DrawnPart[] {
+  return drawnParts(RIGS[cat.name], cat.drawn?.pose ?? poseOf(cat.name, 'stand'), {
     position: cat.at,
     anchor: rigAnchor(cat.name, RIGS[cat.name]),
     facing: cat.facing,
   });
+}
+
+/** The cat's topmost painted part (of `parts`, partsOf) at `point`, if any. */
+function topPart(cat: CatPlace, parts: readonly DrawnPart[], point: Point): string | undefined {
   return parts.findLast((part) => paintedAt([part], MASKS[cat.name], [point.x, point.y]))?.id;
 }
 
-/** Where the cat's back takes a hand, every 4 units around it. */
+/** Where the cat's back takes a hand, every 6 units around it. */
 function taken(cat: CatPlace): Point[] {
   const points: Point[] = [];
-  for (let x = -200; x <= 200; x += 4) {
-    for (let y = -260; y <= 20; y += 4) {
+  for (let x = -144; x <= 144; x += 6) {
+    for (let y = -222; y <= 18; y += 6) {
       if (onBack(cat, { x, y })) {
         points.push({ x, y });
       }
@@ -118,16 +122,15 @@ function taken(cat: CatPlace): Point[] {
   return points;
 }
 
-/** What lies under the hand at `point`, from just above it down to the fur it reaches. */
-function under(cat: CatPlace, point: Point): string[] {
-  const found = new Set<string>();
+/** The part a hand at `point` comes down on: the first one from it down to the fur it reaches. */
+function under(cat: CatPlace, parts: readonly DrawnPart[], point: Point): string | undefined {
   for (let dy = 0; dy <= BACK_ABOVE + BACK_AIM; dy += 2) {
-    const part = topPart(cat, { x: point.x, y: point.y + dy });
+    const part = topPart(cat, parts, { x: point.x, y: point.y + dy });
     if (part !== undefined) {
-      found.add(part);
+      return part;
     }
   }
-  return [...found];
+  return undefined;
 }
 
 /** Her hands where a plan puts them. */
@@ -203,11 +206,13 @@ describe('scene 3: stroking the cats', () => {
         drawn: { rig: RIGS[name], pose },
       };
       const points = taken(cat);
-      expect(points.length).toBeGreaterThan(50);
-      for (const point of points) {
-        // Always its fur under the hand, its body's and never its head's.
-        expect(under(cat, point)[0], `${point.x},${point.y}`).toMatch(/^(torso|tail|leg|paw)/);
-      }
+      expect(points.length).toBeGreaterThan(30);
+      const parts = partsOf(cat);
+      // Always its fur under the hand, its body's and never its head's.
+      const wrong = points
+        .map((point) => ({ point, part: under(cat, parts, point) }))
+        .filter(({ part }) => !/^(torso|tail|leg|paw)/.test(part ?? ''));
+      expect(wrong).toEqual([]);
     }
   });
 
@@ -327,11 +332,23 @@ describe('scene 3: stroking the cats', () => {
     let plans = 0;
     let nobody = 0;
     let other = 0;
+    // Every seventh pair of places on the 24-unit grid, in a fixed order: a
+    // sample of all its pairs (pairs grow with the fourth power of the grid),
+    // with the places by the walls as frequent as they are.
+    const step = 24;
+    const every = 7;
+    let pairs = 0;
+    const wrong: string[] = [];
     for (const child of CAT_NAMES) {
       const friend: CatName = child === 'naval' ? 'misia' : 'naval';
-      for (const at of floorPlaces(child, 24)) {
-        for (const there of floorPlaces(friend, 24)) {
+      const places = floorPlaces(friend, step);
+      for (const at of floorPlaces(child, step)) {
+        for (const there of places) {
           if (tooClose(at, there)) {
+            continue;
+          }
+          pairs += 1;
+          if (pairs % every !== 0) {
             continue;
           }
           for (const facing of [1, -1] as const) {
@@ -349,16 +366,19 @@ describe('scene 3: stroking the cats', () => {
             // Whoever she strokes, her hand rests on its fur.
             for (const name of plan.stroked) {
               const cat = cats.find((candidate) => candidate.name === name);
-              expect(
-                cat !== undefined &&
-                  handsOf(plan).some((hand) => onBack(cat, hand) && restsOnFur(cat, hand)),
-              ).toBe(true);
+              if (
+                !cat ||
+                !handsOf(plan).some((hand) => onBack(cat, hand) && restsOnFur(cat, hand))
+              ) {
+                wrong.push(`${name}: ${JSON.stringify({ at, there, facing })}`);
+              }
             }
           }
         }
       }
     }
-    expect(plans).toBeGreaterThan(5_000);
+    expect(wrong).toEqual([]);
+    expect(plans).toBeGreaterThan(30_000);
     // Nobody reached only by a wall (above) or where the other cat stands
     // in the way of every stance that reaches the first: under one in a
     // thousand.

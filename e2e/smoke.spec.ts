@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { RendererMetadata } from '../playwright.config';
 import { longestWait } from '../src/game/glasses';
-import { longestComfortWait } from '../src/game/sun';
+import { ComfortTiming, longestComfortWait } from '../src/game/sun';
 import {
   longestWait as longestWakeWait,
   shortestWait as shortestWakeWait,
@@ -539,6 +539,7 @@ interface CapturedGame {
     getScene(key: string): {
       readonly scene: { restart(): void; isActive(): boolean };
       readonly children: { getByName(name: string): Shown | null };
+      readonly events: { on(event: string, listener: () => void): void };
       // RoomScene's own state, read by the story-turn tests (TS-private
       // fields are plain properties at run time).
       readonly cats?: readonly CapturedCat[];
@@ -3998,6 +3999,8 @@ type SunState = Awaited<ReturnType<typeof sunState>>;
  * Lets game time pass on the stopped clock, `step` at a time, until `check`
  * passes; fails once `budget` of game time has passed without it. Bounded
  * by game time, not by the wall clock, so a slow machine only takes longer.
+ * Nothing is drawn on the way (a frame costs about 0.3 s on a software-GL
+ * CI runner): one frame is at the end, for the taps and samples after it.
  */
 async function advanceUntil(
   page: Page,
@@ -4006,13 +4009,16 @@ async function advanceUntil(
   step = 500,
 ): Promise<SunState> {
   let state = await sunState(page);
+  await drawing(page, false);
   for (let passed = 0; passed < budget && !check(state); passed += step) {
     // oxlint-disable-next-line no-await-in-loop -- step by step on the stopped clock
-    await advance(page, step);
+    await page.clock.runFor(step);
     // oxlint-disable-next-line no-await-in-loop -- read after each step
     state = await sunState(page);
   }
   expect(check(state), JSON.stringify(state)).toBe(true);
+  await drawing(page, true);
+  await page.clock.runFor(20);
   return state;
 }
 
@@ -4025,32 +4031,100 @@ const COMFORT_MAX = 30_000;
 /** Naval as scene 3's state has him. */
 const navalIn = (state: SunState) => state.cats.find((cat) => cat.name === 'naval');
 
-/** Whether Misia is in the air. */
-const misiaJumps = (state: SunState): boolean =>
-  state.cats.find((cat) => cat.name === 'misia')?.activity === 'jumping';
+/** A frame of Misia's jump into the box (`into`) or out of it. */
+interface BoxJumpFrame {
+  readonly into: boolean;
+  /** How high her paws are. */
+  readonly y: number;
+  /** Whether she is drawn behind the box's front edge (layout.json `box-front`). */
+  readonly behind: boolean;
+  /** The stage of the story's beat (SunBeat, ComfortBeat). */
+  readonly stage: string;
+  /** How long Naval has been lying by then, in play time (`holding`; 0: he does not). */
+  readonly navalLies: number;
+}
 
 /**
- * Follows Misia's jump into the box or out of it on the stopped clock, a
- * frame at a time: at every frame, how high her paws are and whether she is
- * drawn behind the box's front edge (layout.json `box-front`).
+ * Records every frame of Misia's jumps from now on, in the page, as the game
+ * updates it (drawing need not be on): read them with {@link boxJumps}.
+ * Stepping the clock frame by frame from the test instead, with a round trip
+ * and a drawn frame per step, took longer than the test's time on CI.
  */
-async function boxJump(page: Page): Promise<{ y: number; behind: boolean }[]> {
-  const frames: { y: number; behind: boolean }[] = [];
-  let state = await advanceUntil(page, misiaJumps, SCENE_3_MAX, 20);
-  while (misiaJumps(state)) {
-    // oxlint-disable-next-line no-await-in-loop -- one frame after the other
-    const drawn = await page.evaluate((z) => {
-      const rig = window.capturedGame?.scene.getScene('Room')?.children.getByName('rig:misia');
-      const at = rig?.getWorldTransformMatrix().transformPoint(0, 0);
-      return { y: at?.y ?? Number.NaN, behind: (rig?.depth ?? Number.NaN) < z };
-    }, layoutBoxFront.z);
-    frames.push(drawn);
-    // oxlint-disable-next-line no-await-in-loop -- one step of the stopped clock
-    await advance(page, 20);
-    // oxlint-disable-next-line no-await-in-loop -- read after each step
-    state = await sunState(page);
-  }
-  return frames;
+async function recordBoxJumps(page: Page): Promise<void> {
+  await page.evaluate((frontZ) => {
+    const scene = window.capturedGame?.scene.getScene('Room');
+    const frames: object[] = [];
+    let lyingSince: number | undefined;
+    Reflect.set(window, 'e2eBoxJumps', frames);
+    scene?.events.on('postupdate', () => {
+      const misia = scene.cats?.find((cat) => cat.name === 'misia');
+      const rig = scene.children.getByName('rig:misia');
+      const naval = scene.cats?.find((cat) => cat.name === 'naval');
+      const now = scene.playClock?.now() ?? Number.NaN;
+      lyingSince = naval?.activity === 'holding' ? (lyingSince ?? now) : undefined;
+      if (misia?.activity === 'jumping' && rig) {
+        const { y } = rig.getWorldTransformMatrix().transformPoint(0, 0);
+        frames.push({
+          into: misia.perch === 'box',
+          y,
+          behind: rig.depth < frontZ,
+          stage: scene.story?.beats[scene.story.index]?.stage ?? '',
+          navalLies: lyingSince === undefined ? 0 : now - lyingSince,
+        });
+      }
+    });
+  }, layoutBoxFront.z);
+}
+
+/** The frames recorded of Misia's jump into the box (`into`) or out of it. */
+async function boxJump(page: Page, into: boolean): Promise<BoxJumpFrame[]> {
+  const frames = await page.evaluate((): unknown => Reflect.get(window, 'e2eBoxJumps'));
+  return (Array.isArray(frames) ? frames : [])
+    .map((frame: unknown) => ({
+      into: Reflect.get(Object(frame), 'into') === true,
+      y: Number(Reflect.get(Object(frame), 'y')),
+      behind: Reflect.get(Object(frame), 'behind') === true,
+      stage: String(Reflect.get(Object(frame), 'stage')),
+      navalLies: Number(Reflect.get(Object(frame), 'navalLies')),
+    }))
+    .filter((frame) => frame.into === into);
+}
+
+/**
+ * Checks a jump into the box (`into`) or out of it: Misia changes sides of
+ * the box's front edge once, while her paws are above its rim, and stays.
+ */
+function expectOverRim(frames: readonly BoxJumpFrame[], into: boolean): void {
+  const change = frames.findIndex(({ behind }) => behind === into);
+  // Frames on the old side come first, so the change was seen.
+  expect(change).toBeGreaterThan(0);
+  expect(frames.slice(change).every(({ behind }) => behind === into)).toBe(true);
+  expect(frames[change]?.y).toBeLessThanOrEqual(layoutBoxFront.y);
+}
+
+/**
+ * Records, in the page, every change of what Misia does (her activity) from
+ * now on, frame by frame as the game updates it, beginning with what she
+ * does at the next frame: read them with {@link misiaDid}.
+ */
+async function recordMisia(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const scene = window.capturedGame?.scene.getScene('Room');
+    const did: string[] = [];
+    Reflect.set(window, 'e2eMisiaDid', did);
+    scene?.events.on('postupdate', () => {
+      const activity = scene.cats?.find((cat) => cat.name === 'misia')?.activity;
+      if (activity !== undefined && activity !== did.at(-1)) {
+        did.push(activity);
+      }
+    });
+  });
+}
+
+/** What Misia did since {@link recordMisia}, in order. */
+async function misiaDid(page: Page): Promise<string[]> {
+  const did = await page.evaluate((): unknown => Reflect.get(window, 'e2eMisiaDid'));
+  return Array.isArray(did) ? did.map(String) : [];
 }
 
 /** Both cats stand on the floor at rest, nobody hides: free play. */
@@ -4093,21 +4167,17 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
     expect(problems).toEqual([]);
   });
 
-  test('scene 2 to 4: the sun comes in, the companion hides, one tap on the box comforts it', async ({
-    page,
-  }) => {
+  test('scene 3: the sun comes in, and the companion hides in the box', async ({ page }) => {
     const problems = watchErrors(page);
     const { canvas, view, look } = await openAtSun(page, viewport);
+    await recordBoxJumps(page);
     // Scene 3 plays by itself: the room turns sunny, Misia (the companion:
     // the child plays Naval) hides in the box: over its rim, drawn in front
     // of its front edge until then, behind it from then on.
-    await advanceUntil(page, (state) => state.stage === 'hiding', SCENE_3_MAX);
-    const jumpIn = await boxJump(page);
-    const into = jumpIn.findIndex(({ behind }) => behind);
-    expect(into).toBeGreaterThan(0);
-    expect(jumpIn.slice(into).every(({ behind }) => behind)).toBe(true);
-    expect(jumpIn[into]?.y).toBeLessThanOrEqual(layoutBoxFront.y);
     const hidden = await advanceUntil(page, (state) => state.beat === 'comforting', SCENE_3_MAX);
+    const jumpIn = await boxJump(page, true);
+    expect(jumpIn[0]?.stage).toBe('hiding');
+    expectOverRim(jumpIn, true);
     expect(hidden.light).toBe('sunny');
     expect(hidden.window).toEqual({ curtains: 'open', window: 'ajar', sun: true });
     expect(hidden.drawn).toMatchObject({ curtainsOpen: true, sashAjar: true, sunPatch: true });
@@ -4125,18 +4195,30 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
       expect(events).toContain(type);
     }
 
+    expect(problems).toEqual([]);
+  });
+
+  test('scene 4: one tap on the box comforts the companion; free play goes on', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    const { canvas, view, look } = await openAtSun(page, viewport);
+    await recordBoxJumps(page);
+    await advanceUntil(page, (state) => state.beat === 'comforting', SCENE_3_MAX);
+    await advance(page, 1_000);
+    const [inBox = 0] = await look([{ area: SunProbe.boxOpening, matches: isDark }]);
+    expect(inBox).toBeGreaterThan(40);
+
     // One tap on the box: Naval walks over, lies down and purrs; Misia comes
-    // out with a head bump; then free play goes on in the sunny room.
+    // out over the rim with a head bump; then free play goes on in the sunny
+    // room.
     await tapArt(page, canvas, view, SunProbe.boxWall);
     expect((await sunState(page)).stage).toBe('comforting');
-    // (Naval lies down beside the box first.)
-    await advanceUntil(page, (state) => navalIn(state)?.activity === 'holding', COMFORT_MAX, 100);
-    const jumpOut = await boxJump(page);
-    const outOf = jumpOut.findIndex(({ behind }) => !behind);
-    expect(outOf).toBeGreaterThan(0);
-    expect(jumpOut.slice(outOf).some(({ behind }) => behind)).toBe(false);
-    expect(jumpOut[outOf]?.y).toBeLessThanOrEqual(layoutBoxFront.y);
     const over = await advanceUntil(page, freePlayAgain, COMFORT_MAX);
+    const jumpOut = await boxJump(page, false);
+    expectOverRim(jumpOut, false);
+    // Naval had lain down beside the box, for as long as he does, before she jumped.
+    expect(jumpOut[0]?.navalLies).toBeGreaterThanOrEqual(ComfortTiming.lie);
     expect(over.light).toBe('sunny');
     const after = (await soundEvents(page)).map(({ type }) => type);
     expect(after).toContain('comfort-purr');
@@ -4171,7 +4253,7 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
     await advance(page, WALK_DONE);
     expect((await sunState(page)).cats.find((cat) => cat.name === 'misia')?.perch).toBe('sill');
     // Mrs Helenka is back by the dresser; the gust comes at the beat's `next`.
-    await advanceUntil(page, (state) => state.stage === 'gust-wait', SCENE_3_MAX, 100);
+    await advanceUntil(page, (state) => state.stage === 'gust-wait', SCENE_3_MAX);
     const untilGust = await page.evaluate(() => {
       const scene = window.capturedGame?.scene.getScene('Room');
       const beat = scene?.story?.beats[scene.story.index];
@@ -4182,6 +4264,7 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
     // the child picks Naval, so Misia, in the air, is the companion. Her
     // landing carries that floor tap.
     const naval = await groundOf(page, 'naval');
+    await recordMisia(page);
     await advance(page, untilGust - 240);
     await tapArt(page, canvas, view, Probe.floorRight);
     await tapArt(page, canvas, view, { x: naval.x, y: naval.y - 70 });
@@ -4197,10 +4280,23 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
       1_000,
       40,
     );
-    expect(landed.cats.find((cat) => cat.name === 'misia')).toMatchObject({
-      perch: 'floor',
-      activity: 'holding',
-    });
+    expect(landed.cats.find((cat) => cat.name === 'misia')?.perch).toBe('floor');
+    const startled = await advanceUntil(
+      page,
+      (state) => state.cats.find((cat) => cat.name === 'misia')?.activity === 'holding',
+      500,
+      40,
+    );
+    expect(startled.cats.find((cat) => cat.name === 'misia')?.perch).toBe('floor');
+    // From the air she went straight to her start, at most with a pause on
+    // the floor: the floor tap her jump was for was not replayed as she landed.
+    const did = await misiaDid(page);
+    const jump = did.indexOf('jumping');
+    expect(jump).toBeGreaterThanOrEqual(0);
+    const start = did.indexOf('holding', jump);
+    expect(start).toBeGreaterThan(jump);
+    const paused = did.slice(jump + 1, start);
+    expect(paused.filter((activity) => !['reacting', 'idle'].includes(activity))).toEqual([]);
     expect((await soundEvents(page)).map(({ type }) => type)).toContain('startled');
     // She hides, and the floor tap her jump was for never takes her out again.
     await advanceUntil(page, (state) => state.beat === 'comforting', SCENE_3_MAX);
@@ -4232,13 +4328,13 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
       page,
       (state) => navalIn(state)?.rest === 'sit' && navalIn(state)?.activity === 'idle',
       WALK_DONE,
-      50,
+      200,
     );
     // She arrives and bends down: he gets up, and her hand lies on his back.
-    const bending = await advanceUntil(page, (state) => state.stage === 'bending', 20_000, 50);
+    const bending = await advanceUntil(page, (state) => state.stage === 'bending', 20_000, 200);
     expect(navalIn(bending)?.rest).toBe('stand');
     expect((await soundEvents(page)).map(({ type }) => type)).not.toContain('stroke');
-    await advanceUntil(page, (state) => state.stage === 'stroking', 2_000, 50);
+    await advanceUntil(page, (state) => state.stage === 'stroking', 2_000, 200);
     expect((await soundEvents(page)).map(({ type }) => type)).toContain('stroke');
     // The child still plays: a floor tap walks him off, and the strokes fade.
     await tapArt(page, canvas, view, Probe.floorRight);
@@ -4267,11 +4363,8 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
           }))
           .filter(({ type }) => type.startsWith('comfort-purr'));
       });
-    // oxlint-disable-next-line no-await-in-loop -- read after each step on the stopped clock
-    for (let passed = 0; passed < COMFORT_MAX && (await purrs()).length === 0; passed += 200) {
-      // oxlint-disable-next-line no-await-in-loop -- step by step on the stopped clock
-      await advance(page, 200);
-    }
+    // Naval walks over and lies down beside the box: the purr starts then.
+    await advanceUntil(page, (state) => navalIn(state)?.activity === 'holding', COMFORT_MAX, 200);
     expect(await purrs()).toEqual([{ type: 'comfort-purr', deep: true }]);
     // Still held: it stays deep.
     await advance(page, 600);
