@@ -64,19 +64,73 @@ export async function hideSoundExport(target: Page | BrowserContext): Promise<vo
 
 /**
  * Records every buffer the page starts playing (its length in seconds), so
- * a test hears what the game really plays, not what the test fetched. Call
- * before the page loads.
+ * a test hears what the game really plays, not what the test fetched. Each
+ * start is also logged with when it plays on the audio clock and the room's
+ * play time as it was asked for (see {@link soundStartsOf}). Call before the
+ * page loads.
  */
 export async function recordSoundStarts(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const started: number[] = [];
-    Object.assign(window, { soundStarts: started });
+    const log: { duration: number; at: number; game: number | null }[] = [];
+    Object.assign(window, { soundStarts: started, soundStartLog: log });
     // oxlint-disable-next-line typescript/unbound-method -- re-applied with the node as `this`
     const start = AudioBufferSourceNode.prototype.start;
     AudioBufferSourceNode.prototype.start = function (...args) {
-      started.push(this.buffer?.duration ?? 0);
+      const duration = this.buffer?.duration ?? 0;
+      started.push(duration);
+      Object.assign(window, { soundContext: this.context });
+      // The room's play time, read untyped from the captured game (e2e/game.ts).
+      const scenes: unknown = Reflect.get(Object(Reflect.get(window, 'capturedGame')), 'scene');
+      const getScene: unknown = Reflect.get(Object(scenes), 'getScene');
+      const room: unknown =
+        typeof getScene === 'function' ? Reflect.apply(getScene, scenes, ['Room']) : undefined;
+      const clock: unknown = Reflect.get(Object(room), 'playClock');
+      const now: unknown = Reflect.get(Object(clock), 'now');
+      const game: unknown = typeof now === 'function' ? Reflect.apply(now, clock, []) : null;
+      const [when] = args;
+      log.push({
+        duration,
+        at: Math.max(typeof when === 'number' ? when : 0, this.context.currentTime),
+        game: typeof game === 'number' ? game : null,
+      });
       return start.apply(this, args);
     };
+  });
+}
+
+/** One buffer start logged by {@link recordSoundStarts}. */
+export interface SoundStart {
+  /** The buffer's length, in seconds. */
+  readonly duration: number;
+  /** When it plays, on the audio clock (seconds; runs in real time). */
+  readonly at: number;
+  /** The room's play time when it was started (ms), if the room ran. */
+  readonly game: number | null;
+}
+
+/** Every logged start of a buffer of one of `lengths`, in order (see {@link recordSoundStarts}). */
+export async function soundStartsOf(page: Page, lengths: readonly number[]): Promise<SoundStart[]> {
+  const log = await page.evaluate(() => {
+    const entries: unknown = Reflect.get(window, 'soundStartLog');
+    return Array.isArray(entries)
+      ? entries.map((entry: unknown) => ({
+          duration: Number(Reflect.get(Object(entry), 'duration')),
+          at: Number(Reflect.get(Object(entry), 'at')),
+          game: ((value: unknown) => (typeof value === 'number' ? value : null))(
+            Reflect.get(Object(entry), 'game'),
+          ),
+        }))
+      : [];
+  });
+  return log.filter((entry) => lengths.some((length) => Math.abs(entry.duration - length) < 0.002));
+}
+
+/** The audio clock now (seconds), once the page has started a buffer; else 0. */
+export async function audioClock(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const context: unknown = Reflect.get(window, 'soundContext');
+    return context instanceof BaseAudioContext ? context.currentTime : 0;
   });
 }
 

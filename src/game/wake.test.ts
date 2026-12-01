@@ -10,6 +10,10 @@ import {
   type StoryReport,
 } from './story';
 import {
+  dropsGreeting,
+  holdsTouch,
+  keepsGreeting,
+  soundAtTouch,
   longestWait,
   nearestCat,
   shortestWait,
@@ -19,7 +23,7 @@ import {
   WakeTiming,
 } from './wake';
 import { NARRATOR_FILE_WAIT } from '../sound/narrator-wait';
-import { NarratorRequests } from '../sound/availability';
+import { NarratorRequests, type LineAvailability } from '../sound/availability';
 
 const FRAME = 16;
 const PLACES: Readonly<Record<CatName, Point>> = {
@@ -30,23 +34,149 @@ const PLACES: Readonly<Record<CatName, Point>> = {
 type Answer = 'played' | 'later' | 'locked' | 'pending' | 'unavailable';
 
 /**
+ * Sound as the story meets it, after the sound module's own rules
+ * (NarratorRequests in src/sound/availability.ts): `never` (no sound in this
+ * game), `locked` (no touch yet), `loading` (unlocked, the index briefly on
+ * its way), `pending` (the index late) or `ready`. A line asked for starts
+ * `fileDelay` ms later and speaks for its length; a file that takes
+ * NARRATOR_FILE_WAIT or longer is dropped by the engine, unheard.
+ */
+class FakeSound {
+  /** As above; `broken`: the greeting's file failed to download (the sound module says never). */
+  state: 'never' | 'broken' | 'locked' | 'loading' | 'pending' | 'ready';
+  fileDelay = 200;
+  /** The press now being handled set audio starting (a mouse press; reset after each tap). */
+  startedByTouch = false;
+  /** A file delay of its own for some lines (Infinity: the file never comes). */
+  readonly fileDelays: Partial<Record<string, number>> = {};
+  readonly lengths: Readonly<Record<string, number>> = {
+    wake: 3_800,
+    'pick-naval': 3_200,
+    'pick-misia': 2_900,
+  };
+  /** Every line that really started, and when. */
+  readonly started: { readonly line: string; readonly at: number }[] = [];
+  /** Every line that ended (spoke to its end), and when. */
+  readonly ended: { readonly line: string; readonly at: number }[] = [];
+  readonly channel = { starts: 0, busy: false };
+  private readonly requests = new NarratorRequests();
+  private playing:
+    | { readonly line: string; readonly askedAt: number; startAt: number; begun: boolean }
+    | undefined;
+  private now = 0;
+
+  constructor(state: FakeSound['state']) {
+    this.state = state;
+  }
+
+  /** Play time passes. */
+  tick(now: number): void {
+    this.now = now;
+    const playing = this.playing;
+    if (!playing) {
+      return;
+    }
+    if (!playing.begun && playing.startAt >= playing.askedAt + NARRATOR_FILE_WAIT) {
+      if (now >= playing.askedAt + NARRATOR_FILE_WAIT) {
+        // The engine drops a file that takes too long: nothing was heard.
+        this.playing = undefined;
+        this.channel.busy = false;
+      }
+      return;
+    }
+    if (!playing.begun && now >= playing.startAt) {
+      playing.begun = true;
+      this.channel.starts += 1;
+      this.started.push({ line: playing.line, at: now });
+    }
+    if (playing.begun && now >= playing.startAt + (this.lengths[playing.line] ?? 0)) {
+      this.ended.push({ line: playing.line, at: now });
+      this.playing = undefined;
+      this.channel.busy = false;
+    }
+  }
+
+  /** Whether a line can be heard now (sound.ts narratorAvailability). */
+  availability(): LineAvailability {
+    if (this.state === 'never' || this.state === 'broken') {
+      return 'never';
+    }
+    if (this.state === 'locked' || this.state === 'pending') {
+      return this.state;
+    }
+    return this.state === 'loading' || this.channel.busy ? 'later' : 'now';
+  }
+
+  /** One ask of the story (sound.ts narratorHints). */
+  answer(line: string, attempt: number, final: boolean): Answer {
+    const result = this.requests.attempt(this.channel, this.availability(), attempt, final);
+    if (result.play) {
+      this.channel.busy = true;
+      const delay = this.fileDelays[line] ?? this.fileDelay;
+      this.playing = { line, askedAt: this.now, startAt: this.now + delay, begun: false };
+    }
+    return result.answer;
+  }
+
+  /** A `hint-cancel` (sound.ts narratorCancel): a line not started yet is dropped. */
+  cancel(): void {
+    if (this.requests.cancel(this.channel)) {
+      this.playing = undefined;
+      this.channel.busy = false;
+    }
+  }
+
+  /** When `line` started, if it did. */
+  startOf(line: string): number | undefined {
+    return this.started.find((each) => each.line === line)?.at;
+  }
+
+  /** When `line` ended, if it did. */
+  endOf(line: string): number | undefined {
+    return this.ended.find((each) => each.line === line)?.at;
+  }
+}
+
+/**
  * A scene for the beat: carries out its effects as plain records and
  * answers every narrator ask with `answer(line, final)` at once, as the room
  * scene does (it reports `line-answer` from inside carrying the effect out).
  */
 class Scene {
   readonly freePlay = new FreePlayBeat();
-  readonly beat = new WakeBeat(PLACES, this.freePlay);
-  readonly story = new Story([this.beat, this.freePlay]);
+  readonly beat: WakeBeat;
+  readonly story: Story;
   /** Everything carried out, with the time. */
   readonly log: { readonly at: number; readonly effect: StoryEffect }[] = [];
   now = 0;
 
   constructor(
-    private readonly answer: (line: string, final: boolean) => Answer = () => 'later',
+    private readonly answer: (line: string, final: boolean, attempt: number) => Answer = () =>
+      'later',
     /** Whether the scene can begin a cat's answer now (it reports `cat-answered`). */
     private readonly answers: (cat: CatName) => boolean = () => true,
-  ) {}
+    /**
+     * Sound after the sound module's rules, answering every ask instead of
+     * `answer`, and telling the beat how sound stands at a touch.
+     */
+    readonly sound?: FakeSound,
+  ) {
+    this.beat = new WakeBeat(PLACES, this.freePlay, undefined, () =>
+      sound
+        ? { availability: sound.availability(), startedByTouch: sound.startedByTouch }
+        : undefined,
+    );
+    this.story = new Story([this.beat, this.freePlay]);
+  }
+
+  /** A scene whose asks `sound` answers. */
+  static hearing(sound: FakeSound): Scene {
+    return new Scene(
+      (line, final, attempt) => sound.answer(line, attempt, final),
+      () => true,
+      sound,
+    );
+  }
 
   start(): void {
     this.apply(this.story.start(this.now));
@@ -56,12 +186,17 @@ class Scene {
   run(until: number): void {
     while (this.now + FRAME <= until) {
       this.now += FRAME;
+      this.sound?.tick(this.now);
       this.apply(this.story.update(this.now));
     }
   }
 
   tap(result: TapResult, at?: Point): void {
     this.apply(this.story.tap(result, this.now, at));
+    // The next tap is another press.
+    if (this.sound) {
+      this.sound.startedByTouch = false;
+    }
   }
 
   report(event: StoryReport): void {
@@ -72,8 +207,11 @@ class Scene {
     for (const effect of effects) {
       this.log.push({ at: this.now, effect });
       if (effect.kind === 'narrator-line') {
-        const answer = this.answer(effect.line, effect.final === true);
+        const answer = this.answer(effect.line, effect.final === true, effect.attempt);
         this.report({ kind: 'line-answer', attempt: effect.attempt, answer });
+      }
+      if (effect.kind === 'hint-cancel') {
+        this.sound?.cancel();
       }
       if (effect.kind === 'cat-answer' && this.answers(effect.cat)) {
         this.report({ kind: 'cat-answered', cat: effect.cat });
@@ -273,9 +411,10 @@ describe('the wake-up (WakeBeat)', () => {
     });
   }
 
-  it('keeps the pick line until audio starts when the first touch picks the cat', () => {
-    // On a touch screen the cat is picked as the finger lands; audio starts
-    // only as it lifts, so the first asks find it locked.
+  it('keeps the greeting, then the pick line, until audio starts when the held touch did not start it', () => {
+    // The first touch is held for the greeting, but audio stays locked (it
+    // starts only as a finger lifts): the next touch on a cat picks it, and
+    // both lines wait for audio.
     let unlocked = false;
     const heard: string[] = [];
     const scene = new Scene((line) => {
@@ -288,25 +427,37 @@ describe('the wake-up (WakeBeat)', () => {
     scene.start();
     scene.run(2_000);
     scene.tap({ kind: 'cat', cat: 'misia' });
+    expect(scene.of('cat-wake')).toEqual([]);
+    scene.tap({ kind: 'cat', cat: 'misia' });
+    expect(scene.of('cat-wake')).toEqual([{ kind: 'cat-wake', cat: 'misia', active: true }]);
     scene.run(2_000 + 120);
-    // The finger lifts: audio starts, and the pick line is heard.
+    // The finger lifts: audio starts; the greeting is heard, then the pick line.
     unlocked = true;
     scene.run(2_000 + 120 + WakeTiming.lineRetry * 2);
-    expect(heard).toEqual(['pick-misia']);
-    // Only the opening line, never heard, was dropped at the pick.
-    expect(scene.of('hint-cancel')).toHaveLength(1);
+    expect(heard).toEqual(['wake', 'pick-misia']);
+    expect(scene.of('hint-cancel')).toEqual([]);
   });
 
-  it('gives the pick line up after its wait when audio never starts', () => {
+  it('gives the greeting, then the pick line, up after their waits when audio never starts', () => {
     const scene = new Scene(() => 'locked');
     scene.start();
+    // Held for the greeting; the next touch picks (no dead end).
     scene.tap({ kind: 'cat', cat: 'naval' });
-    scene.run(WakeTiming.pickLineGiveUp - WakeTiming.lineRetry);
-    const asks = scene.of('narrator-line').filter((effect) => effect.line === 'pick-naval');
-    expect(asks.length).toBeGreaterThan(10);
-    scene.run(WakeTiming.pickLineGiveUp + WakeTiming.lineRetry * 2);
-    const picks = scene.of('narrator-line').filter((effect) => effect.line === 'pick-naval');
-    expect(picks.at(-1)?.final).toBe(true);
+    scene.tap({ kind: 'cat', cat: 'naval' });
+    expect(scene.of('cat-wake')).toHaveLength(1);
+    const picks = () => scene.of('narrator-line').filter((effect) => effect.line === 'pick-naval');
+    // The greeting waits its own time; the pick line is asked for after it.
+    scene.run(WakeTiming.greetingGiveUp - WakeTiming.lineRetry);
+    expect(picks()).toEqual([]);
+    scene.run(WakeTiming.greetingGiveUp + WakeTiming.lineRetry * 2);
+    const givenUp = scene.timesOf('hint-cancel')[0] ?? NaN;
+    expect(givenUp).toBeLessThanOrEqual(WakeTiming.greetingGiveUp + WakeTiming.lineRetry * 2);
+    expect(picks().length).toBeGreaterThan(0);
+    scene.run(givenUp + WakeTiming.pickLineGiveUp - WakeTiming.lineRetry);
+    expect(picks().length).toBeGreaterThan(10);
+    expect(picks().at(-1)?.final).not.toBe(true);
+    scene.run(givenUp + WakeTiming.pickLineGiveUp + WakeTiming.lineRetry * 2);
+    expect(picks().at(-1)?.final).toBe(true);
     expect(scene.story.current()).toBe(scene.freePlay);
   });
 
@@ -411,24 +562,53 @@ describe('the wake-up (WakeBeat)', () => {
     expect(nearestCat(nearMisia, PLACES)).toBe('misia');
   });
 
-  it('drops the opening line not started yet when a cat is picked; the pick line waits its turn', () => {
-    // The opening line is on its way (later) when the child picks Misia.
+  it('keeps the opening line on its way when a cat is picked; the pick line waits its turn', () => {
+    // Sound runs and the opening line is on its way (later) when the child
+    // picks Misia: it is not dropped but gets its own wait, and the pick
+    // line is asked for once it is over.
     const scene = new Scene(() => 'later');
     scene.start();
     scene.run(1_000);
     scene.tap({ kind: 'cat', cat: 'misia' });
-    const cancel = scene.log.findIndex(({ effect }) => effect.kind === 'hint-cancel');
-    const wake = scene.log.findIndex(({ effect }) => effect.kind === 'cat-wake');
-    expect(cancel).toBeGreaterThanOrEqual(0);
-    expect(cancel).toBeLessThan(wake);
+    expect(scene.of('cat-wake')).toEqual([{ kind: 'cat-wake', cat: 'misia', active: true }]);
+    expect(scene.of('hint-cancel')).toEqual([]);
+    const picks = () => scene.of('narrator-line').filter((effect) => effect.line === 'pick-misia');
+    scene.run(1_000 + WakeTiming.greetingGiveUp - WakeTiming.lineRetry);
+    expect(picks()).toEqual([]);
+    // Given up (never heard): dropped, and the pick line asked for at once.
+    scene.run(1_000 + WakeTiming.greetingGiveUp + WakeTiming.lineRetry * 2);
+    expect(scene.of('hint-cancel')).toHaveLength(1);
+    const givenUp = scene.timesOf('hint-cancel')[0] ?? NaN;
+    expect(scene.timesOf('narrator-line').find((at) => at >= givenUp)).toBe(givenUp);
     // The pick line is asked for again and again (a line still speaking is
     // never cut short), then given up with a last confirm-only ask.
-    scene.run(1_000 + WakeTiming.pickLineGiveUp + WakeTiming.lineRetry * 2);
-    const picks = scene.of('narrator-line').filter((effect) => effect.line === 'pick-misia');
-    expect(picks.length).toBeGreaterThan(10);
-    expect(picks.at(-1)?.final).toBe(true);
+    scene.run(givenUp + WakeTiming.pickLineGiveUp + WakeTiming.lineRetry * 2);
+    expect(picks().length).toBeGreaterThan(10);
+    expect(picks().at(-1)?.final).toBe(true);
     expect(scene.of('hint-cancel')).toHaveLength(2);
     expect(scene.story.current()).toBe(scene.freePlay);
+  });
+
+  it('drops the opening line at a pick while audio is still locked or the index is late', () => {
+    for (const answer of ['locked', 'pending'] as const) {
+      const scene = new Scene(() => answer);
+      scene.start();
+      scene.run(1_000);
+      // The self-start's pick, or a tap after a held touch's greeting was
+      // given up, finds the opening line asked for: dropped, pick line asked.
+      if (answer === 'locked') {
+        scene.tap({ kind: 'none' }, { x: 900, y: 400 });
+        scene.run(1_000 + WakeTiming.greetingGiveUp + WakeTiming.lineRetry * 2);
+      }
+      const cancels = scene.of('hint-cancel').length;
+      // The held touch's greeting was given up (dropped) in its wait.
+      expect(cancels).toBe(answer === 'locked' ? 1 : 0);
+      scene.tap({ kind: 'cat', cat: 'naval' });
+      expect(scene.of('cat-wake')).toHaveLength(1);
+      expect(scene.of('narrator-line').at(-1)?.line).toBe('pick-naval');
+      // Only an opening line still asked for is dropped at the pick.
+      expect(scene.of('hint-cancel').length).toBe(answer === 'pending' ? cancels + 1 : cancels);
+    }
   });
 
   it("starts free play's clocks when free play begins, not when the room opens", () => {
@@ -574,6 +754,22 @@ describe('the pick line when the child switches cats', () => {
     expect(scene.story.current()).toBe(scene.freePlay);
   });
 
+  it('drops a pick line still waiting behind the greeting that would name the other cat', () => {
+    const sound = new FakeSound('ready');
+    sound.fileDelays.wake = 3_000;
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.tap({ kind: 'cat', cat: 'naval' });
+    scene.run(WakeTiming.otherWakes + FRAME);
+    expect(scene.story.current()).toBe(scene.freePlay);
+    scene.report({ kind: 'active-cat', cat: 'misia' });
+    // The greeting on its way is left alone; the pick line is never asked.
+    expect(scene.of('hint-cancel')).toEqual([]);
+    scene.run(12_000);
+    expect(sound.started.map((each) => each.line)).toEqual(['wake']);
+    expect(linesAsked(scene)).toEqual(['wake']);
+  });
+
   it('keeps the pick line when the child taps the cat it names', () => {
     const scene = new Scene((line) => (line === 'wake' ? 'played' : 'later'));
     scene.start();
@@ -624,5 +820,589 @@ describe('the second hint step (the other cat answers)', () => {
     const t = WakeTiming;
     scene.run(t.firstHint + t.nextHint + t.answerGiveUp + t.lineRetry + t.nextHint + FRAME * 4);
     expect(linesAsked(scene)).toEqual(['wake', 'wake']);
+  });
+});
+
+/** Where a touch on the floor lands: nearer Misia's place than Naval's. */
+const FLOOR_NEAR_MISIA = { x: PLACES.misia.x + 40, y: PLACES.misia.y + 60 };
+
+/** The first touch of a table row: on sleeping Naval, or on the floor near Misia. */
+function firstTouch(scene: Scene, on: 'cat' | 'elsewhere'): void {
+  if (on === 'cat') {
+    scene.tap({ kind: 'cat', cat: 'naval' }, PLACES.naval);
+  } else {
+    scene.tap({ kind: 'floor', point: FLOOR_NEAR_MISIA }, FLOOR_NEAR_MISIA);
+  }
+}
+
+/** Taps sleeping Naval unless a cat was picked already. */
+function tapNavalUnlessPicked(scene: Scene): void {
+  if (scene.of('cat-wake').length === 0) {
+    scene.tap({ kind: 'cat', cat: 'naval' }, PLACES.naval);
+  }
+}
+
+describe('the first touch and the greeting (holdsTouch, keepsGreeting)', () => {
+  it('holds the first touch only while sound exists but is still locked, once per room', () => {
+    expect(holdsTouch('open', 'locked')).toBe(true);
+    // Decided already: held once, or dropped for good.
+    expect(holdsTouch('held', 'locked')).toBe(false);
+    expect(holdsTouch('dropped', 'locked')).toBe(false);
+    for (const current of ['never', 'pending', 'later', 'now', undefined] as const) {
+      expect(holdsTouch('open', current)).toBe(false);
+    }
+    // The press that has just set audio starting (sound runs or comes).
+    expect(holdsTouch('open', 'now', true)).toBe(true);
+    expect(holdsTouch('open', 'later', true)).toBe(true);
+    expect(holdsTouch('held', 'now', true)).toBe(false);
+    expect(holdsTouch('dropped', 'now', true)).toBe(false);
+    for (const current of ['never', 'pending'] as const) {
+      expect(holdsTouch('open', current, true)).toBe(false);
+    }
+  });
+
+  it('keeps a greeting asked for at a pick only after a held touch, or while it is on its way', () => {
+    // By sound as it stands at the pick, never by an older answer.
+    for (const decision of ['open', 'held', 'dropped'] as const) {
+      expect(keepsGreeting(true, decision, 'now')).toBe(true);
+      expect(keepsGreeting(true, decision, 'later')).toBe(true);
+      expect(keepsGreeting(true, decision, 'never')).toBe(false);
+    }
+    // Still locked, or the index late: kept only after a held touch, as
+    // the held greeting waits for both within its own wait.
+    for (const current of ['locked', 'pending'] as const) {
+      expect(keepsGreeting(true, 'held', current)).toBe(true);
+      expect(keepsGreeting(true, 'open', current)).toBe(false);
+      expect(keepsGreeting(true, 'dropped', current)).toBe(false);
+    }
+    expect(keepsGreeting(false, 'held', 'later')).toBe(false);
+  });
+
+  // The table of docs/scenario-preview-1.md section 0: sound when the first
+  // touch comes × where it lands. Each row checks what that touch does and
+  // which lines really start, and when.
+  for (const on of ['cat', 'elsewhere'] as const) {
+    it(`no sound at all, first touch ${on}: a cat tap picks at once, every line skipped`, () => {
+      const sound = new FakeSound('never');
+      const scene = Scene.hearing(sound);
+      scene.start();
+      scene.run(1_000);
+      firstTouch(scene, on);
+      expect(scene.of('cat-stir')).toEqual(
+        on === 'cat' ? [] : [{ kind: 'cat-stir', cat: 'misia' }],
+      );
+      expect(scene.of('cat-wake')).toHaveLength(on === 'cat' ? 1 : 0);
+      tapNavalUnlessPicked(scene);
+      expect(scene.of('cat-wake')).toEqual([{ kind: 'cat-wake', cat: 'naval', active: true }]);
+      expect(scene.beat.progress().held).toBe(false);
+      scene.run(1_000 + WakeTiming.otherWakes + FRAME * 2);
+      expect(scene.story.current()).toBe(scene.freePlay);
+      expect(sound.started).toEqual([]);
+      expect(linesAsked(scene)).toEqual(['wake', 'pick-naval']);
+    });
+
+    it(`sound locked, first touch ${on}: held, the greeting starts, a cat tap then picks`, () => {
+      const sound = new FakeSound('locked');
+      const scene = Scene.hearing(sound);
+      scene.start();
+      scene.run(1_000);
+      firstTouch(scene, on);
+      // Nobody is picked; the cat under (or nearest) the finger stirs.
+      expect(scene.of('cat-wake')).toEqual([]);
+      expect(scene.of('cat-stir')).toEqual([
+        { kind: 'cat-stir', cat: on === 'cat' ? 'naval' : 'misia' },
+      ]);
+      expect(scene.beat.progress().held).toBe(true);
+      // The finger lifts: audio starts, and the greeting with it.
+      scene.run(1_100);
+      sound.state = 'ready';
+      scene.run(2_000);
+      const greeting = sound.startOf('wake') ?? NaN;
+      expect(greeting).toBeLessThanOrEqual(1_100 + WakeTiming.lineRetry + sound.fileDelay + FRAME);
+      // A tap on Misia while the greeting speaks picks her at once; her pick
+      // line follows the greeting.
+      scene.tap({ kind: 'cat', cat: 'misia' });
+      expect(scene.of('cat-wake')).toEqual([{ kind: 'cat-wake', cat: 'misia', active: true }]);
+      scene.run(8_000);
+      const ended = sound.endOf('wake') ?? NaN;
+      expect(ended - greeting).toBeGreaterThanOrEqual((sound.lengths.wake ?? 0) - FRAME);
+      const pick = sound.startOf('pick-misia') ?? NaN;
+      expect(pick).toBeGreaterThanOrEqual(ended);
+      expect(pick).toBeLessThanOrEqual(ended + WakeTiming.lineRetry + sound.fileDelay + FRAME);
+      expect(sound.started.map((each) => each.line)).toEqual(['wake', 'pick-misia']);
+    });
+
+    it(`index late, first touch ${on}: not held, a cat tap picks at once`, () => {
+      const sound = new FakeSound('pending');
+      const scene = Scene.hearing(sound);
+      scene.start();
+      scene.run(6_000);
+      firstTouch(scene, on);
+      expect(scene.of('cat-stir')).toEqual(
+        on === 'cat' ? [] : [{ kind: 'cat-stir', cat: 'misia' }],
+      );
+      expect(scene.of('cat-wake')).toHaveLength(on === 'cat' ? 1 : 0);
+      tapNavalUnlessPicked(scene);
+      expect(scene.of('cat-wake')).toEqual([{ kind: 'cat-wake', cat: 'naval', active: true }]);
+      expect(scene.beat.progress().held).toBe(false);
+      // The greeting, which could not start soon, is dropped; the pick line
+      // waits for the index and is heard when it arrives.
+      expect(scene.of('hint-cancel')).toHaveLength(1);
+      scene.run(8_000);
+      sound.state = 'ready';
+      scene.run(12_000);
+      expect(sound.started.map((each) => each.line)).toEqual(['pick-naval']);
+    });
+
+    it(`sound already running (the room restarts), first touch ${on}: the greeting plays at the start`, () => {
+      const sound = new FakeSound('ready');
+      const scene = Scene.hearing(sound);
+      scene.start();
+      scene.run(1_000);
+      expect(sound.startOf('wake')).toBeLessThanOrEqual(sound.fileDelay + FRAME);
+      firstTouch(scene, on);
+      expect(scene.beat.progress().held).toBe(false);
+      expect(scene.of('cat-stir')).toEqual(
+        on === 'cat' ? [] : [{ kind: 'cat-stir', cat: 'misia' }],
+      );
+      tapNavalUnlessPicked(scene);
+      expect(scene.of('cat-wake')).toEqual([{ kind: 'cat-wake', cat: 'naval', active: true }]);
+      scene.run(10_000);
+      expect(sound.started.map((each) => each.line)).toEqual(['wake', 'pick-naval']);
+      expect(sound.startOf('pick-naval')).toBeGreaterThanOrEqual(sound.endOf('wake') ?? Infinity);
+    });
+  }
+
+  // The greeting when the next tap, on a cat, comes after a held touch.
+  it('greeting not started yet: the cat is picked at once, the greeting is heard, then the pick line', () => {
+    const sound = new FakeSound('locked');
+    sound.fileDelay = 2_000;
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(1_000);
+    firstTouch(scene, 'cat');
+    scene.run(1_100);
+    sound.state = 'ready';
+    scene.run(1_400);
+    expect(sound.started).toEqual([]);
+    scene.tap({ kind: 'cat', cat: 'naval' });
+    expect(scene.of('cat-wake')).toEqual([{ kind: 'cat-wake', cat: 'naval', active: true }]);
+    scene.run(12_000);
+    expect(sound.started.map((each) => each.line)).toEqual(['wake', 'pick-naval']);
+    expect(sound.startOf('pick-naval')).toBeGreaterThanOrEqual(sound.endOf('wake') ?? Infinity);
+    expect(scene.of('hint-cancel')).toEqual([]);
+  });
+
+  it('a double tap on a cat as the first touch: the second picks, the greeting still comes first', () => {
+    // The second touch comes before any new ask: the story still knows
+    // sound only as locked, yet the touch was held already.
+    const sound = new FakeSound('locked');
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(1_000);
+    firstTouch(scene, 'cat');
+    firstTouch(scene, 'cat');
+    expect(scene.of('cat-wake')).toEqual([{ kind: 'cat-wake', cat: 'naval', active: true }]);
+    scene.run(1_100);
+    sound.state = 'ready';
+    scene.run(10_000);
+    expect(sound.started.map((each) => each.line)).toEqual(['wake', 'pick-naval']);
+  });
+
+  it('greeting ended: the cat is picked and its pick line starts at once', () => {
+    const sound = new FakeSound('locked');
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(1_000);
+    firstTouch(scene, 'elsewhere');
+    sound.state = 'ready';
+    scene.run(6_000);
+    const ended = sound.endOf('wake') ?? NaN;
+    expect(ended).toBeLessThan(6_000);
+    scene.tap({ kind: 'cat', cat: 'misia' });
+    scene.run(7_000);
+    expect(sound.startOf('pick-misia')).toBeLessThanOrEqual(6_000 + sound.fileDelay + FRAME);
+  });
+
+  it('greeting failed (its file never comes): given up in its wait, the pick line follows', () => {
+    const sound = new FakeSound('locked');
+    sound.fileDelays.wake = Infinity;
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(1_000);
+    firstTouch(scene, 'cat');
+    sound.state = 'ready';
+    scene.run(2_000);
+    scene.tap({ kind: 'cat', cat: 'misia' });
+    expect(scene.of('cat-wake')).toHaveLength(1);
+    scene.run(1_000 + WakeTiming.greetingGiveUp + WakeTiming.lineRetry * 2);
+    expect(scene.of('hint-cancel')).toHaveLength(1);
+    // The pick line is heard; the greeting never.
+    scene.run(1_000 + WakeTiming.greetingGiveUp + 3_000);
+    expect(sound.started.map((each) => each.line)).toEqual(['pick-misia']);
+  });
+
+  it('a very early touch, before the index has arrived: held, the greeting starts once it does', () => {
+    // Locked with the index on its way (not late yet): the touch is held and
+    // unlocks audio; the index arrives 3 s later.
+    const sound = new FakeSound('locked');
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(200);
+    firstTouch(scene, 'cat');
+    expect(scene.of('cat-wake')).toEqual([]);
+    scene.run(300);
+    sound.state = 'loading';
+    scene.run(3_200);
+    expect(sound.started).toEqual([]);
+    sound.state = 'ready';
+    scene.run(4_200);
+    expect(sound.startOf('wake')).toBeLessThanOrEqual(
+      3_200 + WakeTiming.lineRetry + sound.fileDelay + FRAME,
+    );
+    scene.tap({ kind: 'cat', cat: 'naval' });
+    scene.run(12_000);
+    expect(sound.started.map((each) => each.line)).toEqual(['wake', 'pick-naval']);
+  });
+
+  it('holds a touch again only when the room starts afresh', () => {
+    const sound = new FakeSound('locked');
+    const scene = Scene.hearing(sound);
+    scene.start();
+    firstTouch(scene, 'elsewhere');
+    expect(scene.beat.progress().held).toBe(true);
+    firstTouch(scene, 'elsewhere');
+    expect(scene.of('cat-stir')).toHaveLength(2);
+    // The room starts again (audio still locked, say): a new first touch.
+    scene.start();
+    expect(scene.beat.progress().held).toBe(false);
+    firstTouch(scene, 'cat');
+    expect(scene.of('cat-wake')).toEqual([]);
+    expect(scene.beat.progress().held).toBe(true);
+  });
+
+  it('keeps the self-start and its hints as they were after a held touch', () => {
+    // The held touch's greeting is heard; no further tap: the hints go on
+    // (that greeting stands for the first round's line) and Naval wakes by
+    // himself after the rounds.
+    const sound = new FakeSound('locked');
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(1_000);
+    firstTouch(scene, 'elsewhere');
+    sound.state = 'ready';
+    scene.run(longestWait() + FRAME * 4);
+    expect(scene.of('cat-wake')[0]).toEqual({ kind: 'cat-wake', cat: 'naval', active: true });
+    expect(scene.of('cat-stir').length).toBeGreaterThanOrEqual(3);
+    // Heard once from the touch, then once in each round's line, as before.
+    expect(sound.started.filter((each) => each.line === 'wake')).toHaveLength(
+      1 + WakeTiming.hintRounds,
+    );
+  });
+
+  it('leaves room in the pick line wait for the greeting to start late and speak', () => {
+    // A pick line waiting behind the greeting counts its own wait from when
+    // the greeting is over; still, when the greeting starts as late as it
+    // may, a line of up to 5 s fits in the pick line's wait.
+    expect(WakeTiming.greetingGiveUp).toBe(NARRATOR_FILE_WAIT);
+    expect(WakeTiming.pickLineGiveUp - WakeTiming.lineRetry * 2).toBeGreaterThanOrEqual(5_000);
+  });
+});
+
+describe('sound that changes between two asks: the touch goes by sound as it stands then', () => {
+  // The story asks every 500 ms; the last answer was `locked`. Between two
+  // asks sound changes, and a touch comes before the next ask.
+  for (const [name, state, heardLater] of [
+    ['the index request failed', 'never', []],
+    ["the greeting's file failed to download", 'broken', []],
+    ['the index is late now', 'pending', ['pick-naval']],
+  ] as const) {
+    it(`${name}: the first tap on a cat picks it at once`, () => {
+      const sound = new FakeSound('locked');
+      const scene = Scene.hearing(sound);
+      scene.start();
+      scene.run(1_000);
+      sound.state = state;
+      scene.tap({ kind: 'cat', cat: 'naval' }, PLACES.naval);
+      expect(scene.of('cat-wake')).toEqual([{ kind: 'cat-wake', cat: 'naval', active: true }]);
+      expect(scene.of('cat-stir')).toEqual([]);
+      expect(scene.beat.progress().held).toBe(false);
+      // The greeting, which can no longer come soon, is dropped at the pick.
+      expect(scene.of('hint-cancel')).toHaveLength(1);
+      // A late index that then arrives brings the pick line, never the greeting.
+      scene.run(3_000);
+      sound.state = state === 'pending' ? 'ready' : state;
+      scene.run(10_000);
+      expect(sound.started.map((each) => each.line)).toEqual(heardLater);
+      expect(scene.story.current()).toBe(scene.freePlay);
+    });
+
+    it(`${name}: a first touch elsewhere is not held; the next tap on a cat picks`, () => {
+      const sound = new FakeSound('locked');
+      const scene = Scene.hearing(sound);
+      scene.start();
+      scene.run(1_000);
+      sound.state = state;
+      firstTouch(scene, 'elsewhere');
+      expect(scene.of('cat-stir')).toEqual([{ kind: 'cat-stir', cat: 'misia' }]);
+      expect(scene.beat.progress().held).toBe(false);
+      // The opening greeting is dropped with it.
+      expect(scene.of('hint-cancel')).toHaveLength(1);
+      scene.tap({ kind: 'cat', cat: 'naval' }, PLACES.naval);
+      expect(scene.of('cat-wake')).toEqual([{ kind: 'cat-wake', cat: 'naval', active: true }]);
+    });
+  }
+
+  it('holds the touch whose own gesture has just unlocked audio (a mouse press)', () => {
+    // A press starts audio before the game hears the tap: sound already
+    // runs at the touch, but was locked at the last ask.
+    const sound = new FakeSound('locked');
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(1_000);
+    sound.state = 'ready';
+    sound.startedByTouch = true;
+    firstTouch(scene, 'cat');
+    expect(scene.of('cat-wake')).toEqual([]);
+    expect(scene.beat.progress().held).toBe(true);
+    scene.run(2_000);
+    expect(sound.started.map((each) => each.line)).toEqual(['wake']);
+  });
+
+  it('holds the press that unlocks audio although the last ask found the index late', () => {
+    // The index arrives after an ask answered pending; the next mouse press
+    // unlocks audio before the game hears its tap (review case).
+    const sound = new FakeSound('pending');
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(6_000);
+    sound.state = 'ready';
+    sound.startedByTouch = true;
+    firstTouch(scene, 'cat');
+    expect(scene.of('cat-wake')).toEqual([]);
+    expect(scene.of('cat-stir')).toEqual([{ kind: 'cat-stir', cat: 'naval' }]);
+    expect(scene.beat.progress().held).toBe(true);
+    scene.run(7_000);
+    expect(sound.started.map((each) => each.line)).toEqual(['wake']);
+    scene.tap({ kind: 'cat', cat: 'naval' }, PLACES.naval);
+    scene.run(14_000);
+    expect(sound.started.map((each) => each.line)).toEqual(['wake', 'pick-naval']);
+  });
+
+  it('picks with a touch when an earlier touch started audio, even if the last ask predates it', () => {
+    // A first floor touch with the index late started audio (as its finger
+    // lifted); the index arrives; the next tap, on a cat, started nothing.
+    const sound = new FakeSound('pending');
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(6_000);
+    firstTouch(scene, 'elsewhere');
+    sound.state = 'ready';
+    scene.tap({ kind: 'cat', cat: 'naval' }, PLACES.naval);
+    expect(scene.of('cat-wake')).toEqual([{ kind: 'cat-wake', cat: 'naval', active: true }]);
+    expect(scene.beat.progress().held).toBe(false);
+    scene.run(12_000);
+    // The greeting, dropped at the floor touch, stays silent.
+    expect(sound.started.map((each) => each.line)).toEqual(['pick-naval']);
+  });
+
+  it('keeps a held greeting through another touch off the cats while the index turns late (review case)', () => {
+    // The first touch is held (the index on its way, not late yet); the
+    // child taps off the cats again once the index is late; the index
+    // arrives a moment later, inside the greeting's 8 s.
+    const sound = new FakeSound('locked');
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(1_000);
+    firstTouch(scene, 'elsewhere');
+    expect(scene.beat.progress().held).toBe(true);
+    sound.state = 'loading';
+    scene.run(5_200);
+    sound.state = 'pending';
+    scene.run(5_600);
+    firstTouch(scene, 'elsewhere');
+    expect(scene.of('hint-cancel')).toEqual([]);
+    scene.run(6_500);
+    sound.state = 'ready';
+    scene.run(8_000);
+    expect(sound.started.map((each) => each.line)).toEqual(['wake']);
+    expect(sound.startOf('wake')).toBeLessThan(1_000 + WakeTiming.greetingGiveUp);
+  });
+
+  it('keeps a held greeting at a pick while the index is late; it is heard first when it arrives', () => {
+    const sound = new FakeSound('locked');
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(1_000);
+    firstTouch(scene, 'elsewhere');
+    sound.state = 'pending';
+    scene.run(5_600);
+    scene.tap({ kind: 'cat', cat: 'naval' }, PLACES.naval);
+    expect(scene.of('cat-wake')).toEqual([{ kind: 'cat-wake', cat: 'naval', active: true }]);
+    expect(scene.of('hint-cancel')).toEqual([]);
+    scene.run(6_500);
+    sound.state = 'ready';
+    scene.run(16_000);
+    expect(sound.started.map((each) => each.line)).toEqual(['wake', 'pick-naval']);
+  });
+
+  it("drops a hint round's repeat of the line not started yet at a pick (review case)", () => {
+    // The opening greeting was dropped (a floor touch with the index late);
+    // the index arrives and the first round's narrator step asks for the
+    // line again; its file is still on its way when Naval is picked: the
+    // repeat is dropped, and only the pick line is heard.
+    const sound = new FakeSound('pending');
+    sound.fileDelays.wake = 3_000;
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(6_000);
+    firstTouch(scene, 'elsewhere');
+    sound.state = 'ready';
+    const t = WakeTiming;
+    scene.run(t.firstHint + 2 * t.nextHint + 1_000);
+    expect(linesAsked(scene)).toEqual(['wake', 'wake']);
+    expect(sound.started).toEqual([]);
+    const cancels = scene.of('hint-cancel').length;
+    scene.tap({ kind: 'cat', cat: 'naval' }, PLACES.naval);
+    expect(scene.of('cat-wake')).toEqual([{ kind: 'cat-wake', cat: 'naval', active: true }]);
+    expect(scene.of('hint-cancel')).toHaveLength(cancels + 1);
+    scene.run(t.firstHint + 2 * t.nextHint + 10_000);
+    expect(sound.started.map((each) => each.line)).toEqual(['pick-naval']);
+  });
+
+  it('picks the cat of a held touch when audio then fails to start, with no line (review case)', () => {
+    // A finger lands on Naval while sound is locked: held. As it lifts, the
+    // browser cannot make an audio context: there is no sound after all.
+    const sound = new FakeSound('locked');
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(1_000);
+    firstTouch(scene, 'cat');
+    expect(scene.of('cat-wake')).toEqual([]);
+    sound.state = 'never';
+    scene.run(1_000 + FRAME);
+    expect(scene.of('cat-wake')).toEqual([{ kind: 'cat-wake', cat: 'naval', active: true }]);
+    expect(scene.of('cat-stir')).toEqual([{ kind: 'cat-stir', cat: 'naval' }]);
+    scene.run(1_000 + WakeTiming.otherWakes + FRAME * 3);
+    expect(scene.story.current()).toBe(scene.freePlay);
+    expect(linesAsked(scene)).toEqual(['wake']);
+    expect(sound.started).toEqual([]);
+  });
+
+  it('only releases a held touch off the cats when audio fails to start; the next cat tap picks', () => {
+    const sound = new FakeSound('locked');
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(1_000);
+    firstTouch(scene, 'elsewhere');
+    expect(scene.beat.progress().held).toBe(true);
+    sound.state = 'never';
+    scene.run(1_000 + FRAME * 2);
+    expect(scene.of('cat-wake')).toEqual([]);
+    expect(scene.beat.progress().held).toBe(false);
+    scene.tap({ kind: 'cat', cat: 'misia' }, PLACES.misia);
+    expect(scene.of('cat-wake')).toEqual([{ kind: 'cat-wake', cat: 'misia', active: true }]);
+  });
+
+  it('picks nobody by itself once the held greeting was heard, whatever sound does later', () => {
+    const sound = new FakeSound('locked');
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(1_000);
+    firstTouch(scene, 'cat');
+    sound.state = 'ready';
+    scene.run(6_000);
+    expect(sound.started.map((each) => each.line)).toEqual(['wake']);
+    sound.state = 'never';
+    scene.run(7_000);
+    expect(scene.of('cat-wake')).toEqual([]);
+  });
+
+  it('never orders a dropped greeting again: a second finger on a cat picks it (review case)', () => {
+    // The first finger lands on the floor with the index late: the greeting
+    // is dropped. The index arrives while that finger is still down (audio
+    // still locked), and a second finger lands on Naval.
+    const sound = new FakeSound('pending');
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(6_000);
+    firstTouch(scene, 'elsewhere');
+    expect(scene.of('hint-cancel')).toHaveLength(1);
+    sound.state = 'locked';
+    scene.tap({ kind: 'cat', cat: 'naval' }, PLACES.naval);
+    expect(scene.of('cat-wake')).toEqual([{ kind: 'cat-wake', cat: 'naval', active: true }]);
+    expect(scene.beat.progress().held).toBe(false);
+    expect(linesAsked(scene)).toEqual(['wake', 'pick-naval']);
+    // The fingers lift: audio starts; only the pick line is heard.
+    sound.state = 'ready';
+    scene.run(12_000);
+    expect(sound.started.map((each) => each.line)).toEqual(['pick-naval']);
+  });
+
+  it('keeps the greeting when sound runs at the pick though the last ask found the index late', () => {
+    // Audio already runs (unlocked while the index loaded, as after a room
+    // restart); the late index arrives just before a tap on a cat, after an
+    // ask answered pending (review case): the cat wakes at once, the
+    // greeting comes first, then the pick line.
+    const sound = new FakeSound('pending');
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(6_000);
+    sound.state = 'ready';
+    scene.tap({ kind: 'cat', cat: 'misia' }, PLACES.misia);
+    expect(scene.of('cat-wake')).toEqual([{ kind: 'cat-wake', cat: 'misia', active: true }]);
+    expect(scene.of('hint-cancel')).toEqual([]);
+    scene.run(14_000);
+    expect(sound.started.map((each) => each.line)).toEqual(['wake', 'pick-misia']);
+    expect(sound.startOf('pick-misia')).toBeGreaterThanOrEqual(sound.endOf('wake') ?? Infinity);
+  });
+
+  it('holds the touch when the late index has arrived since the last ask (sound locked now)', () => {
+    const sound = new FakeSound('pending');
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(6_000);
+    sound.state = 'locked';
+    firstTouch(scene, 'cat');
+    expect(scene.of('cat-wake')).toEqual([]);
+    expect(scene.beat.progress().held).toBe(true);
+  });
+
+  it('never plays the greeting late after a floor touch with a late index; the hint round repeats it', () => {
+    const sound = new FakeSound('pending');
+    const scene = Scene.hearing(sound);
+    scene.start();
+    scene.run(6_000);
+    firstTouch(scene, 'elsewhere');
+    expect(scene.of('hint-cancel')).toHaveLength(1);
+    // The touch unlocked audio and the index arrives before any cat tap:
+    // the dropped greeting stays silent.
+    scene.run(6_500);
+    sound.state = 'ready';
+    const t = WakeTiming;
+    scene.run(t.firstHint + 2 * t.nextHint - FRAME);
+    expect(sound.started).toEqual([]);
+    // The first round's narrator step repeats it, as always.
+    scene.run(t.firstHint + 2 * t.nextHint + 1_000);
+    expect(sound.started.map((each) => each.line)).toEqual(['wake']);
+    expect(sound.startOf('wake')).toBeGreaterThanOrEqual(t.firstHint + 2 * t.nextHint);
+  });
+
+  it('decides by the last answer when no sound seam is given', () => {
+    expect(soundAtTouch('locked', undefined)).toBe('locked');
+    expect(soundAtTouch('unavailable', undefined)).toBe('never');
+    expect(soundAtTouch('played', undefined)).toBe('later');
+    expect(soundAtTouch('locked', 'never')).toBe('never');
+    expect(dropsGreeting('open', 'pending')).toBe(true);
+    expect(dropsGreeting('open', 'never')).toBe(true);
+    for (const current of ['locked', 'later', 'now', undefined] as const) {
+      expect(dropsGreeting('open', current)).toBe(false);
+    }
+    // Decided already: a held greeting keeps its wait, a dropped one is gone.
+    for (const decision of ['held', 'dropped'] as const) {
+      for (const current of ['pending', 'never', 'locked'] as const) {
+        expect(dropsGreeting(decision, current)).toBe(false);
+      }
+    }
   });
 });

@@ -135,3 +135,45 @@ export async function runUntilWakeUpOver(page: Page, step = 100): Promise<void> 
     await page.clock.runFor(step);
   }
 }
+
+/** The wake-up's progress (scene 0, the story's first beat): its stage, and whether a touch was held. */
+export async function wakeProgress(page: Page): Promise<{ stage: string; held: boolean }> {
+  return page.evaluate(() => {
+    const game: unknown = Reflect.get(window, 'capturedGame');
+    if (game === undefined) {
+      throw new Error('no captured game: call captureGame before the page loads');
+    }
+    const scenes: unknown = Reflect.get(Object(game), 'scene');
+    const getScene: unknown = Reflect.get(Object(scenes), 'getScene');
+    const scene: unknown =
+      typeof getScene === 'function' ? Reflect.apply(getScene, scenes, ['Room']) : undefined;
+    const beats: unknown = Reflect.get(Object(Reflect.get(Object(scene), 'story')), 'beats');
+    const wake: unknown = Array.isArray(beats) ? beats[0] : undefined;
+    const progress: unknown = Reflect.get(Object(wake), 'progress');
+    const state: unknown = typeof progress === 'function' ? Reflect.apply(progress, wake, []) : {};
+    return {
+      stage: String(Reflect.get(Object(state), 'stage')),
+      held: Reflect.get(Object(state), 'held') === true,
+    };
+  });
+}
+
+/**
+ * Picks a sleeping cat the way a child does, `tap` being the tap on it.
+ * While sound exists but is still locked (a build with the sound export,
+ * before any touch), the first touch is held for the narrator's greeting:
+ * it picks nobody, the cat stirs and the greeting starts (`holdsTouch` in
+ * src/game/wake.ts). Then the tap is made once more, which picks the cat.
+ * In a build without sound the first tap picks it. Fails if no cat is
+ * picked. Needs captureGame; the cat must still sleep.
+ */
+export async function pickSleepingCat(page: Page, tap: () => Promise<void>): Promise<void> {
+  const before = await wakeProgress(page);
+  expect(before.stage, 'the cats still sleep').toBe('asleep');
+  await tap();
+  const after = await wakeProgress(page);
+  if (after.stage === 'asleep' && after.held && !before.held) {
+    await tap();
+  }
+  expect((await wakeProgress(page)).stage, 'a cat is picked').not.toBe('asleep');
+}

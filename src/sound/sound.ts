@@ -12,7 +12,12 @@
 import type { CatName } from '../game/art';
 import { cueUrls, parseSoundIndex } from './catalog';
 import { SoundEngine } from './engine';
-import { lineAvailability, NarratorRequests, type NarratorAnswer } from './availability';
+import {
+  lineAvailability,
+  NarratorRequests,
+  type LineAvailability,
+  type NarratorAnswer,
+} from './availability';
 import {
   actionsFor,
   Channel,
@@ -69,6 +74,25 @@ async function loadIndex(): Promise<void> {
     // No index or an unreadable one: the game stays silent.
     index = 'failed';
   }
+}
+
+/** Whether a narrator's line can be heard now (availability.ts), and the channel. */
+function narratorStatus(line: keyof typeof NARRATOR): {
+  readonly availability: LineAvailability;
+  readonly status: ReturnType<SoundEngine['lineStatus']>;
+} {
+  const status = engine.lineStatus(Channel.narrator, [NARRATOR[line]]);
+  const availability = lineAvailability({
+    exported: import.meta.env.SOUND_EXPORTED,
+    audio: status.audio,
+    index: import.meta.env.SOUND_EXPORTED ? index : 'failed',
+    waited: index === 'loading' ? performance.now() - indexAskedAt : 0,
+    unlocked: status.unlocked,
+    known: status.known,
+    running: started && status.running,
+    busy: status.busy,
+  });
+  return { availability, status };
 }
 
 export const gameSound = {
@@ -182,22 +206,29 @@ export const gameSound = {
    * before it is given up, which asks for nothing new. See availability.ts.
    */
   narratorHints(line: keyof typeof NARRATOR, attempt: number, confirmOnly = false): NarratorAnswer {
-    const status = engine.lineStatus(Channel.narrator, [NARRATOR[line]]);
-    const availability = lineAvailability({
-      exported: import.meta.env.SOUND_EXPORTED,
-      audio: status.audio,
-      index: import.meta.env.SOUND_EXPORTED ? index : 'failed',
-      waited: index === 'loading' ? performance.now() - indexAskedAt : 0,
-      unlocked: status.unlocked,
-      known: status.known,
-      running: started && status.running,
-      busy: status.busy,
-    });
+    const { availability, status } = narratorStatus(line);
     const result = narrator.attempt(status, availability, attempt, confirmOnly);
     if (result.play) {
       dispatch({ type: 'narrator', line });
     }
     return result.answer;
+  },
+
+  /**
+   * Sound as it stands at a touch, asking for nothing: whether a narrator's
+   * line could be heard at this very moment (availability.ts), and whether
+   * the press now being handled is the one that set audio starting (a mouse
+   * press unlocks audio before the game hears its tap). The wake-up reads it
+   * at a touch, between its asks (src/game/wake.ts holdsTouch).
+   */
+  soundAtTouch(line: keyof typeof NARRATOR): {
+    readonly availability: LineAvailability;
+    readonly startedByTouch: boolean;
+  } {
+    return {
+      availability: narratorStatus(line).availability,
+      startedByTouch: engine.startedByLastGesture(),
+    };
   },
 
   /**

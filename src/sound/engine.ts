@@ -26,6 +26,16 @@ import {
 import type { PlayAction, SoundAction, StopAction } from './events';
 import { GESTURE_EVENTS, startsAudio } from './gesture';
 import {
+  audioStarted,
+  gestureSeen,
+  hasAudio,
+  NO_UNLOCK,
+  resumeSettled,
+  startedByLastGesture,
+  tapTried,
+  type UnlockTrack,
+} from './unlock';
+import {
   chainedStart,
   arrivedFileStarts,
   dropsLateFile,
@@ -135,6 +145,8 @@ export class SoundEngine {
   private context: AudioContext | null = null;
   private master: GainNode | null = null;
   private unlocked = false;
+  /** Which input started audio, and whether it could start (unlock.ts). */
+  private unlock: UnlockTrack = NO_UNLOCK;
   private hasCatalog = false;
   /** Audio runs and the catalog is known: actions play instead of waiting. */
   private ready = false;
@@ -176,7 +188,14 @@ export class SoundEngine {
     this.catalog = catalog;
     for (const url of urls) {
       if (!this.bytes.has(url)) {
-        this.bytes.set(url, fetchBytes(url));
+        const request = fetchBytes(url);
+        this.bytes.set(url, request);
+        // A file that failed to download is never asked for again: broken.
+        void request.then((data) => {
+          if (!data) {
+            this.broken.add(url);
+          }
+        });
       }
     }
     if (this.context) {
@@ -191,8 +210,19 @@ export class SoundEngine {
   /**
    * Whether a cue on `channel` could start right now: audio exists in this
    * browser, a first gesture has unlocked it, it runs (page shown) with the
-   * catalog known, the cue is in it, and nothing plays on the channel.
+   * catalog known, the cue is in it with a file not known to be broken
+   * (failed to download or decode), and nothing plays on the channel.
    */
+  /**
+   * Whether the input event handled last set audio starting: a mouse press
+   * unlocks audio (in a listener that runs first) before the game hears its
+   * tap, so the tap can tell it was the touch that started sound. A touch
+   * starts audio only as the finger lifts, after its tap.
+   */
+  startedByLastGesture(): boolean {
+    return startedByLastGesture(this.unlock);
+  }
+
   lineStatus(
     channel: string,
     pool: readonly string[],
@@ -205,10 +235,12 @@ export class SoundEngine {
     starts: number;
   } {
     return {
-      audio: audioContextConstructor() !== null,
-      unlocked: this.unlocked,
+      // No audio either when its context could not be made.
+      audio: hasAudio(audioContextConstructor() !== null, this.unlock),
+      // Set starting by a tap, also while its resume is still under way.
+      unlocked: audioStarted(this.unlocked, this.unlock),
       running: this.ready && this.context?.state === 'running',
-      known: poolEntries(this.catalog, pool).length > 0,
+      known: poolEntries(this.catalog, pool).some((entry) => !this.broken.has(entry.variant.url)),
       busy: this.channels.get(channel)?.busy ?? false,
       starts: this.channels.get(channel)?.starts ?? 0,
     };
@@ -229,6 +261,9 @@ export class SoundEngine {
   }
 
   private readonly onGesture = (event: Event): void => {
+    // Counted before any check: a later event (the next touch's press) is
+    // never taken for the one that started audio.
+    this.unlock = gestureSeen(this.unlock);
     if (document.visibilityState === 'hidden') {
       return;
     }
@@ -351,12 +386,19 @@ export class SoundEngine {
   /** Starts or resumes audio inside a user gesture. */
   private resume(): void {
     const context = this.context ?? this.createContext();
-    if (!context || context.state === 'running') {
-      if (context && !this.unlocked) {
+    if (!context) {
+      // The browser has Web Audio but could not make a context: no audio.
+      this.unlock = tapTried(this.unlock, this.unlocked, 'failed');
+      return;
+    }
+    if (context.state === 'running') {
+      this.unlock = tapTried(this.unlock, this.unlocked, 'running');
+      if (!this.unlocked) {
         this.markUnlocked();
       }
       return;
     }
+    this.unlock = tapTried(this.unlock, this.unlocked, 'resuming');
     // Older iOS versions only start output once a sound plays inside the gesture.
     const silence = context.createBufferSource();
     silence.buffer = context.createBuffer(1, 1, context.sampleRate);
@@ -365,11 +407,14 @@ export class SoundEngine {
     void context
       .resume()
       .then(() => {
+        this.unlock = resumeSettled(this.unlock);
         if (context.state === 'running' && !this.unlocked) {
           this.markUnlocked();
         }
       })
-      .catch(() => undefined);
+      .catch(() => {
+        this.unlock = resumeSettled(this.unlock);
+      });
   }
 
   private markUnlocked(): void {
@@ -410,11 +455,15 @@ export class SoundEngine {
     const bytes = this.bytes.get(url) ?? fetchBytes(url);
     const decoded = bytes.then(async (data) => {
       if (!data) {
+        this.broken.add(url);
         return null;
       }
       try {
         return await context.decodeAudioData(data);
       } catch {
+        // Undecodable (also while preloading): never asked for again, and
+        // a line with no other file cannot be heard (lineStatus).
+        this.broken.add(url);
         return null;
       }
     });
