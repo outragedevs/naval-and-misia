@@ -631,12 +631,23 @@ export interface DresserStaging {
    */
   readonly basket: Point;
   readonly glasses: 'peek' | 'out' | 'gone';
+  /**
+   * Where the drawing of the glasses on show is now (top-left corner): the
+   * temple arm (`peek`) or the whole glasses (`out`), moved aside while they
+   * wiggle (a hint). Ignored once they are `gone`.
+   */
+  readonly glassesAt: Point;
 }
 
 /** The furniture by the dresser before scene 2 has changed anything (`layout`: the room's). */
 export function dresserAtStart(layout: RoomLayout): DresserStaging {
   const basket = propRect(layout, 'basket');
-  return { basket: { x: basket.x, y: basket.y }, glasses: 'peek' };
+  const peek = propRect(layout, 'glasses-peek');
+  return {
+    basket: { x: basket.x, y: basket.y },
+    glasses: 'peek',
+    glassesAt: { x: peek.x, y: peek.y },
+  };
 }
 
 /**
@@ -652,9 +663,11 @@ export function frontFurniture(
 ): ArtSpot[] {
   const glasses = { peek: ['glasses-peek'], out: ['glasses'], gone: [] }[staging.glasses];
   return ['dresser-front', 'basket', ...glasses].map((name) => {
-    // The basket where it is drawn now, also while it slides.
-    const rect =
-      name === 'basket' ? { ...propRect(layout, name), ...staging.basket } : propRect(layout, name);
+    // The basket and the glasses where they are drawn now, also while the
+    // basket slides and while the glasses wiggle.
+    const moved =
+      name === 'basket' ? staging.basket : name === 'dresser-front' ? undefined : staging.glassesAt;
+    const rect = { ...propRect(layout, name), ...moved };
     const depth = depths[name] ?? layout.props[name]?.z ?? 0;
     return {
       result: { kind: 'none' },

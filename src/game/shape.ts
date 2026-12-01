@@ -78,6 +78,49 @@ export function drawnParts(rig: Rig, pose: PoseState, placement: Placement): Dra
 }
 
 /**
+ * How far above the ground line a posed cat's drawing reaches, in rig
+ * units: the highest corner of any visible part's texture as drawn (facing
+ * and squash do not change it). Cheap enough for every displayed frame.
+ */
+export function drawnReach(rig: Rig, pose: PoseState): number {
+  const parts = drawnParts(rig, pose, {
+    position: { x: 0, y: 0 },
+    anchor: [0, rig.ground],
+    facing: 1,
+  });
+  let top = Infinity;
+  for (const { id, toArt } of parts) {
+    const part = rig.parts.find((candidate) => candidate.id === id);
+    if (!part) {
+      continue;
+    }
+    const width = part.size[0] * rig.pixelRatio;
+    const height = part.size[1] * rig.pixelRatio;
+    for (const corner of [
+      [0, 0],
+      [width, 0],
+      [0, height],
+      [width, height],
+    ] as const) {
+      top = Math.min(top, transformPoint(toArt, corner)[1]);
+    }
+  }
+  return top === Infinity ? 0 : -top;
+}
+
+/**
+ * Share of its standing reach ({@link drawnReach} of `stand`) a cat's
+ * drawing must reach to count as upright: below it, it is drawn lying or
+ * still getting up, and its touch target follows its drawing.
+ */
+export const UPRIGHT_SHARE = 0.9;
+
+/** Whether `pose` is drawn upright: at least {@link UPRIGHT_SHARE} of `stand`'s reach. */
+export function drawnUpright(rig: Rig, pose: PoseState, stand: PoseState): boolean {
+  return drawnReach(rig, pose) >= UPRIGHT_SHARE * drawnReach(rig, stand);
+}
+
+/**
  * The box around every painted pixel of the drawn parts, in art
  * coordinates, or undefined when nothing is painted. Exact (pixel centres
  * through each part's matrix), so it is slow: for tests and one-off layout

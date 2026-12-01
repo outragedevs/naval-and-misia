@@ -183,8 +183,23 @@ function lerp(from: number, to: number, t: number): number {
 }
 
 /**
- * Interpolates two resolved poses. Transforms blend linearly; discrete
- * properties (eyes, visibility, stacking) switch to `to` at the midpoint.
+ * Blends a scale from `from` to `to`. A part never passes through zero
+ * width: when the two have opposite signs (a part drawn mirrored in one pose
+ * and not in the other, such as a sleeping cat's curled-back head), its size
+ * blends and it flips at once at `t` 0.5, a discrete change like the eyes.
+ */
+export function blendScale(from: number, to: number, t: number): number {
+  if (Math.sign(from) * Math.sign(to) >= 0) {
+    return lerp(from, to, t);
+  }
+  const size = lerp(Math.abs(from), Math.abs(to), t);
+  return (t >= 0.5 ? Math.sign(to) : Math.sign(from)) * size;
+}
+
+/**
+ * Interpolates two resolved poses. Transforms blend linearly (a scale never
+ * through zero, see {@link blendScale}); discrete properties (eyes,
+ * visibility, stacking) switch to `to` at the midpoint.
  */
 export function blendPoses(from: PoseState, to: PoseState, t: number): PoseState {
   const late = t >= 0.5;
@@ -195,8 +210,8 @@ export function blendPoses(from: PoseState, to: PoseState, t: number): PoseState
       x: lerp(a.x, b.x, t),
       y: lerp(a.y, b.y, t),
       angle: lerp(a.angle, b.angle, t),
-      scaleX: lerp(a.scaleX, b.scaleX, t),
-      scaleY: lerp(a.scaleY, b.scaleY, t),
+      scaleX: blendScale(a.scaleX, b.scaleX, t),
+      scaleY: blendScale(a.scaleY, b.scaleY, t),
       visible: late ? b.visible : a.visible,
     };
   }
@@ -232,8 +247,8 @@ export function addPoseDelta(
       x: current.x + (to.x - from.x) * t,
       y: current.y + (to.y - from.y) * t,
       angle: current.angle + (to.angle - from.angle) * t,
-      scaleX: current.scaleX * lerp(1, to.scaleX / from.scaleX, t),
-      scaleY: current.scaleY * lerp(1, to.scaleY / from.scaleY, t),
+      scaleX: current.scaleX * blendScale(1, to.scaleX / from.scaleX, t),
+      scaleY: current.scaleY * blendScale(1, to.scaleY / from.scaleY, t),
     };
   }
   return { ...base, parts };
@@ -310,4 +325,19 @@ export function worldMatrices(rig: Rig, state: PoseState): Record<string, Matrix
     resolve(part.id);
   }
   return result;
+}
+
+/**
+ * Which way a character's head looks as drawn (its eyes and nose side): 1
+ * right, -1 left. The part textures are drawn looking right, so it is the
+ * way the character faces, turned round once for every mirroring on the
+ * way to the head (a sleeping cat's head is curled back, drawn mirrored).
+ */
+export function headLooks(rig: Rig, pose: PoseState, facing: 1 | -1, head = 'head'): 1 | -1 {
+  const m = worldMatrices(rig, pose)[head];
+  if (!m) {
+    throw new Error(`no part ${head}`);
+  }
+  const mirrored = m[0] * m[3] - m[1] * m[2] < 0;
+  return mirrored ? (facing === 1 ? -1 : 1) : facing;
 }

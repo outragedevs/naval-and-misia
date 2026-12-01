@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
+import { exportedCueFiles } from './audio';
+import { captureGame, untilWakeUpOver } from './game';
 import { E2E_OUT_DIR, SUB_PATH } from '../playwright.config';
 import { startHost, type TestHost } from './host';
 import { colorDistance, rgb, samplePixels } from './pixels';
@@ -19,12 +21,14 @@ const skipUnlessWebgl = (metadata: Record<string, unknown>): void => {
 /**
  * On a 16:10 tablet the visible world is exactly the 1280×800 safe area, whose
  * top-left corner is at (360, 100) in room art coordinates (see smoke.spec.ts).
- * The probes are the wall and Naval's torso from smoke.spec.ts.
+ * The probes are the wall, Naval asleep and Naval's torso from smoke.spec.ts:
+ * the room opens with both cats asleep on the rug (scene 0).
  */
 const VIEWPORT = { width: 1280, height: 800 };
 const toView = (x: number, y: number) => ({ x: (x - 360) / 1280, y: (y - 100) / 800 });
 const WALL = { at: toView(420, 430), color: rgb(0xf1dfbd) };
 const NAVAL = { at: toView(710, 700), color: rgb(0x998678) };
+const NAVAL_ASLEEP = { at: toView(680, 720), color: NAVAL.color };
 const NEAR = 28;
 
 interface ManifestIcon {
@@ -68,9 +72,9 @@ async function expectGameShown(page: Page): Promise<void> {
   await expect(canvas).toHaveCount(1, SETTLE);
   await expect
     .poll(async () => {
-      const [wall, naval] = await samplePixels(page, canvas, [WALL.at, NAVAL.at]);
+      const [wall, naval] = await samplePixels(page, canvas, [WALL.at, NAVAL_ASLEEP.at]);
       return wall && naval
-        ? Math.max(colorDistance(wall, WALL.color), colorDistance(naval, NAVAL.color))
+        ? Math.max(colorDistance(wall, WALL.color), colorDistance(naval, NAVAL_ASLEEP.color))
         : 255;
     }, SETTLE)
     .toBeLessThan(NEAR);
@@ -211,44 +215,9 @@ test('starts offline after the first visit', async ({ page, context, baseURL }, 
 /** The cues a tap on Naval plays (CAT_VOICE.naval in src/sound/cues.ts). */
 const NAVAL_VOICE = ['cat-naval-trill', 'cat-naval-meow'];
 
-/**
- * The exported files of the cues a tap on Naval plays, read from the build's
- * `audio/index.json`; null when the build has no sound export. A host that
- * answers a missing index with its HTML fallback (status 200) has no export:
- * only a JSON index with cues counts.
- */
+/** The exported files of the cues a tap on Naval plays; null without a sound export. */
 async function navalVoiceFiles(page: Page): Promise<string[] | null> {
-  return page.evaluate(async (pool) => {
-    const response = await fetch('./audio/index.json');
-    if (!response.ok || !(response.headers.get('content-type') ?? '').includes('json')) {
-      return null;
-    }
-    let index: unknown;
-    try {
-      index = await response.json();
-    } catch {
-      return null;
-    }
-    const cues = typeof index === 'object' && index !== null && 'cues' in index ? index.cues : null;
-    if (typeof cues !== 'object' || cues === null) {
-      return null;
-    }
-    const byId = new Map<string, unknown>(Object.entries(cues));
-    const files: string[] = [];
-    for (const id of pool) {
-      const cue = byId.get(id);
-      const variants =
-        typeof cue === 'object' && cue !== null && 'variants' in cue && Array.isArray(cue.variants)
-          ? (cue.variants as unknown[])
-          : [];
-      for (const variant of variants) {
-        if (typeof variant === 'object' && variant !== null && 'file' in variant) {
-          files.push(String(variant.file));
-        }
-      }
-    }
-    return files;
-  }, NAVAL_VOICE);
+  return exportedCueFiles(page, NAVAL_VOICE);
 }
 
 test('plays the exported sound offline from the worker cache', async ({
@@ -256,6 +225,8 @@ test('plays the exported sound offline from the worker cache', async ({
   context,
 }, testInfo) => {
   skipUnlessWebgl(testInfo.project.metadata);
+  // Reads the game's state to know when the wake-up is over.
+  await captureGame(page);
   // Records every buffer the page starts playing (its length in seconds), so
   // the test sees what the game itself plays, not what the test fetched.
   await page.addInitScript(() => {
@@ -309,12 +280,19 @@ test('plays the exported sound offline from the worker cache', async ({
     files ?? [],
   );
 
-  // The first tap starts audio, and a tap on Naval plays his voice.
+  // The first tap starts audio and wakes Naval; once he stands, a tap on
+  // him plays his voice.
   const canvas = page.locator('#game canvas');
   const box = await canvas.boundingBox();
   if (!box) {
     throw new Error('no canvas');
   }
+  await page.mouse.click(
+    box.x + NAVAL_ASLEEP.at.x * box.width,
+    box.y + NAVAL_ASLEEP.at.y * box.height,
+  );
+  // Until the game itself says the wake-up is over, however slow the machine.
+  await untilWakeUpOver(page, SETTLE.timeout);
   await page.mouse.click(box.x + NAVAL.at.x * box.width, box.y + NAVAL.at.y * box.height);
   const playedVoice = (): Promise<boolean> =>
     page.evaluate(

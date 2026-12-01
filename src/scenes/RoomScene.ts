@@ -106,6 +106,7 @@ import { HelenkaActor } from './HelenkaActor';
 import { freezeWhileHidden } from './freeze';
 import { DresserView } from './DresserView';
 import { BumpWalks } from '../game/bump-walks';
+import { WakeBeat } from '../game/wake';
 import { buildAtlas } from './atlas';
 import { readPartMasks, readTextureMasks } from './masks';
 import { atlasKey, viewOf, partTextureKey } from './RigView';
@@ -537,8 +538,22 @@ export class RoomScene extends Phaser.Scene {
     }
     // The story starts afresh with every entry of the room, too.
     this.playClock = new PlayClock();
+    // Scene 0, the wake-up, comes first; free play begins once both cats
+    // are awake (WakeBeat hands it what the child does from then on).
+    const freePlay = new FreePlayBeat();
     this.story = new Story([
-      new FreePlayBeat(),
+      new WakeBeat(
+        {
+          naval: startPosition('naval', RIGS.naval),
+          misia: startPosition('misia', RIGS.misia),
+        },
+        freePlay,
+        {
+          naval: this.actor('naval').sleepingHeadLooks(),
+          misia: this.actor('misia').sleepingHeadLooks(),
+        },
+      ),
+      freePlay,
       new HelenkaEntersBeat(
         () => helenkaStart(ROOM_LAYOUT, this.viewRect),
         helenkaSpot(ROOM_LAYOUT, { rig: HELENKA_RIG, poses: HELENKA_POSES }),
@@ -787,6 +802,43 @@ export class RoomScene extends Phaser.Scene {
           gameSound.catTapped(busy ?? this.active);
           break;
         }
+        case 'cats-sleep':
+          for (const cat of this.cats) {
+            cat.sleep();
+          }
+          break;
+        case 'cat-wake':
+          this.actor(effect.cat).wake();
+          if (effect.active) {
+            this.active = effect.cat;
+          }
+          break;
+        case 'cat-stir':
+          this.actor(effect.cat).stir();
+          break;
+        case 'cat-answer':
+          // Counted only once it really began (see WakeBeat).
+          if (this.actor(effect.cat).answer()) {
+            this.apply(
+              this.story.report({ kind: 'cat-answered', cat: effect.cat }, this.playClock.now()),
+            );
+          }
+          break;
+        case 'narrator-line': {
+          // The last ask only confirms a line that has started (confirmOnly).
+          const answer = gameSound.narratorHints(
+            effect.line,
+            effect.attempt,
+            effect.final === true,
+          );
+          this.apply(
+            this.story.report(
+              { kind: 'line-answer', attempt: effect.attempt, answer },
+              this.playClock.now(),
+            ),
+          );
+          break;
+        }
         case 'helenka-appear':
           helenka?.appear(effect.at, effect.facing);
           break;
@@ -849,6 +901,7 @@ export class RoomScene extends Phaser.Scene {
         depth: cat.depth(),
         // As drawn in the frame on screen, squash of a hop included.
         parts: drawn[cat.name],
+        lying: cat.isLying(),
         masks: this.masks[cat.name],
       })),
       this.props?.spots() ?? [],
@@ -872,10 +925,14 @@ export class RoomScene extends Phaser.Scene {
     // Near the dresser the story may take the tap (scene 2).
     const told = storyTap(result, point, DRESSER_ZONE);
     if (this.story.handlesTap(told)) {
-      this.apply(this.story.tap(told, tap.at));
+      this.apply(this.story.tap(told, tap.at, point));
       return;
     }
-    this.active = active;
+    if (active !== this.active) {
+      this.active = active;
+      // The story hears of it (a pick line naming the other cat is dropped).
+      this.apply(this.story.report({ kind: 'active-cat', cat: active }, tap.at));
+    }
     const busy = actionCat(action);
     const moves = movesCat(action);
     if (busy && ((this.storyTurn && moves) || this.scripted.has(busy) || this.claimed.has(busy))) {

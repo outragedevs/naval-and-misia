@@ -10,6 +10,7 @@ import {
 } from '../game/play';
 import {
   addPoseDelta,
+  headLooks,
   resolvePose,
   withEyes,
   type PoseState,
@@ -17,14 +18,18 @@ import {
   type Rig,
 } from '../game/rig';
 import { PendingCompletions } from '../game/completions';
+import { drawnUpright } from '../game/shape';
 import { companionLook, companionLooks } from '../game/glasses';
 import type { Motion } from '../game/step-walk';
 import { RigView } from './RigView';
 import { tweenGait, tweenPose } from './poseTweens';
 import { gameSound } from '../sound/sound';
 
-/** `fidgeting`: a small idle motion, which any action may interrupt. */
-type Activity = 'idle' | 'fidgeting' | 'walking' | 'jumping' | 'reacting' | 'holding';
+/**
+ * `fidgeting`: a small idle motion, which any action may interrupt.
+ * `sleeping`: lying asleep on the rug (scene 0) until it wakes.
+ */
+type Activity = 'idle' | 'fidgeting' | 'walking' | 'jumping' | 'reacting' | 'holding' | 'sleeping';
 
 /** Pose a cat rests in between actions. */
 type RestPose = 'stand' | 'sit';
@@ -49,7 +54,21 @@ const Timing = {
   jumpDown: 480,
   /** Crouch before the jump and squash at the landing, each way. */
   jumpSquash: 110,
+  /** One breath of a sleeping cat: in, then out again. */
+  breath: 1_700,
+  /** Waking up: easing up from `sleep` into `sit`, the yawn held there, then up into `stand`. */
+  wakeUp: 520,
+  wakeYawn: 450,
+  /** A stir in its sleep: the ear twitch eases in, holds and eases back. */
+  stir: 240,
+  stirHold: 260,
+  /** Answering the other cat's stir: the head lifts, holds and sinks back. */
+  answer: 420,
+  answerHold: 900,
 } as const;
+
+/** How much a sleeping cat's body swells with each breath, as a share of its size. */
+const BREATH = { x: 0.012, y: 0.028 } as const;
 
 /** How far a jump rises above the straight line between its ends, in art units. */
 const JUMP_LIFT = { up: 70, down: 36 } as const;
@@ -80,6 +99,19 @@ export class CatActor {
   private moveTween: Phaser.Tweens.Tween | undefined;
   private gaitTween: Phaser.Tweens.Tween | undefined;
   private squashTween: Phaser.Tweens.Tween | undefined;
+  /** The slow breathing of a sleeping cat (none under reduced motion). */
+  private breathTween: Phaser.Tweens.Tween | undefined;
+  /** Twitching an ear, or answering the other cat, in its sleep. */
+  private stirring = false;
+  /**
+   * Drawn low since it lay down to sleep (scene 0): asleep, or getting up
+   * but not yet drawn upright ({@link drawnUpright}). Follows what is on
+   * screen, so whatever cuts the rise short, it lasts until the displayed
+   * pose actually reaches standing height.
+   */
+  private drawnLow = false;
+  /** Which motion in its sleep runs now, if any (the stronger hint may replace a twitch). */
+  private sleepMotionKind: 'stir' | 'answer' | undefined;
   private actionTimer: Phaser.Time.TimerEvent | undefined;
   private idleTimer: Phaser.Time.TimerEvent | undefined;
   private blinking = false;
@@ -196,6 +228,9 @@ export class CatActor {
 
   private display(pose: PoseState): void {
     this.current = pose;
+    if (this.drawnLow && this.activity !== 'sleeping') {
+      this.drawnLow = !drawnUpright(this.rig, pose, this.pose('stand'));
+    }
     this.view.show(this.shownPose());
   }
 
@@ -474,6 +509,7 @@ export class CatActor {
     switch (this.activity) {
       case 'idle':
       case 'fidgeting':
+      case 'sleeping':
         return 'resting';
       case 'holding':
       case 'reacting':
@@ -563,6 +599,195 @@ export class CatActor {
   }
 
   /**
+   * Scene 0: the cat lies asleep on the rug in `sleep`, breathing slowly
+   * (a gentle swell of its body; still under reduced motion, where no
+   * decorative loop runs). Shown at once: the room opens with the cats asleep.
+   */
+  sleep(): void {
+    this.interrupt(false);
+    this.activity = 'sleeping';
+    this.drawnLow = true;
+    this.display(this.pose('sleep'));
+    if (this.reducedMotion) {
+      return;
+    }
+    const breath = { t: 0 };
+    this.breathTween = this.scene.tweens.add({
+      targets: breath,
+      t: 1,
+      duration: Timing.breath,
+      ease: 'Sine.easeInOut',
+      yoyo: true,
+      repeat: -1,
+      onUpdate: () => {
+        this.view.setSquash(1 + BREATH.x * breath.t, 1 + BREATH.y * breath.t);
+      },
+    });
+  }
+
+  /**
+   * Which way its head looks as drawn while it sleeps (1 right, -1 left):
+   * curled back, the other way from its body (see headLooks).
+   */
+  sleepingHeadLooks(): 1 | -1 {
+    return headLooks(this.rig, this.pose('sleep'), this.facing());
+  }
+
+  /**
+   * Whether it lies asleep or is still getting up (scene 0): drawn lower
+   * than upright, however its rise went, so its touch target follows its
+   * drawing, not its standing box.
+   */
+  isLying(): boolean {
+    return this.activity === 'sleeping' || this.drawnLow;
+  }
+
+  /** Whether it lies asleep (scene 0). */
+  isAsleep(): boolean {
+    return this.activity === 'sleeping';
+  }
+
+  /** The breathing stops and the body is as drawn. */
+  private stopBreathing(): void {
+    this.breathTween?.stop();
+    this.breathTween = undefined;
+    this.view.setSquash(1, 1);
+  }
+
+  /**
+   * Scene 0: a sleeping cat wakes up: it yawns, eases up from `sleep` into
+   * `sit`, holds the yawn there, then gets up into `stand` and rests.
+   */
+  wake(): void {
+    if (this.activity !== 'sleeping') {
+      return;
+    }
+    this.stopBreathing();
+    // A stir still under way ends here.
+    this.interrupt(false);
+    this.stirring = false;
+    this.sleepMotionKind = undefined;
+    this.activity = 'reacting';
+    this.rest = 'stand';
+    gameSound.catWakes(this.name);
+    this.animateTo(this.pose('sit'), Timing.wakeUp, () => {
+      this.actionTimer = this.scene.time.delayedCall(Timing.wakeYawn, () => {
+        this.animateTo(this.pose('stand'), Timing.poseChange, () => {
+          this.activity = 'idle';
+          this.pending.rest('rest');
+        });
+      });
+    });
+  }
+
+  /**
+   * Scene 0: the cat stirs in its sleep, a small ear twitch and back (a
+   * hint, and the answer to a tap that wakes nobody). Under reduced motion
+   * the twitch switches at once instead of easing. Returns whether it did
+   * (only a sleeping cat, not one already stirring).
+   */
+  stir(): boolean {
+    if (this.activity !== 'sleeping' || this.stirring) {
+      return false;
+    }
+    const base = this.pose('sleep');
+    const twitch = addPoseDelta(base, this.pose('stand'), this.pose('scared'), 0.4, [
+      'ear-l',
+      'ear-r',
+    ]);
+    this.sleepMotion('stir', base, twitch, Timing.stir, Timing.stirHold);
+    return true;
+  }
+
+  /**
+   * Scene 0: the cat answers the other's stir in its sleep (the second hint,
+   * more than a twitch): it lifts its head a third of the way from `sleep`
+   * towards `stand`, its ears pricked and its eyes half open (`eyes-half`),
+   * holds it and sinks back to sleep. Under reduced motion the change
+   * switches at once instead of easing. It is the stronger hint, so it
+   * replaces an ear twitch still under way (a tap beside the cat a moment
+   * earlier). Returns whether it did (only a sleeping cat, not one already
+   * answering).
+   */
+  answer(): boolean {
+    if (this.activity !== 'sleeping' || this.sleepMotionKind === 'answer') {
+      return false;
+    }
+    if (this.stirring) {
+      // The twitch ends where it is; the head lift takes over from there.
+      this.poseTween?.stop();
+      this.poseTween = undefined;
+      this.actionTimer?.remove();
+      this.actionTimer = undefined;
+    }
+    const base = this.pose('sleep');
+    const head = base.parts.head;
+    const lifted = addPoseDelta(
+      addPoseDelta(base, base, this.pose('stand'), 0.35, ['head']),
+      this.pose('stand'),
+      this.pose('scared'),
+      0.5,
+      ['ear-l', 'ear-r'],
+    );
+    // The head rises and turns up, but keeps its size and its sleeping side.
+    const liftedHead = lifted.parts.head;
+    const up =
+      head && liftedHead
+        ? withEyes(
+            {
+              ...lifted,
+              parts: {
+                ...lifted.parts,
+                head: { ...liftedHead, scaleX: head.scaleX, scaleY: head.scaleY },
+              },
+            },
+            'eyes-half',
+          )
+        : lifted;
+    this.sleepMotion('answer', base, up, Timing.answer, Timing.answerHold);
+    return true;
+  }
+
+  /**
+   * A motion in its sleep: from `base` into `peak`, held for `hold`, and
+   * back (switched at once under reduced motion); a wake-up ends it.
+   */
+  private sleepMotion(
+    kind: 'stir' | 'answer',
+    base: PoseState,
+    peak: PoseState,
+    ease: number,
+    hold: number,
+  ): void {
+    this.stirring = true;
+    this.sleepMotionKind = kind;
+    const done = (): void => {
+      this.stirring = false;
+      this.sleepMotionKind = undefined;
+    };
+    const back = (): void => {
+      if (this.activity !== 'sleeping') {
+        return;
+      }
+      if (this.reducedMotion) {
+        this.display(base);
+        done();
+      } else {
+        this.animateTo(base, ease, done);
+      }
+    };
+    const held = (): void => {
+      this.actionTimer = this.scene.time.delayedCall(hold, back);
+    };
+    if (this.reducedMotion) {
+      this.display(peak);
+      held();
+    } else {
+      this.animateTo(peak, ease, held);
+    }
+  }
+
+  /**
    * Scene 2: the cat takes something in its mouth (on) or gives it away
    * (off). While it carries, it rests in `carry` and walks in
    * `carry-walk-a`/`carry-walk-b`, also under reduced motion.
@@ -641,5 +866,6 @@ export class CatActor {
     this.interrupt();
     this.cheerTimer?.remove();
     this.idleTimer?.remove();
+    this.stopBreathing();
   }
 }

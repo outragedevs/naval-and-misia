@@ -192,9 +192,15 @@ test.describe('prop drawings are hit on their painted pixels only', () => {
     expect(ids()).toContain('glasses-peek');
     expect(ids()).not.toContain('glasses');
     const aside = asideRect(ROOM_LAYOUT, 'basket');
-    expect(ids({ basket: aside, glasses: 'out' })).toContain('glasses');
-    expect(ids({ basket: aside, glasses: 'out' })).not.toContain('glasses-peek');
-    expect(ids({ basket: aside, glasses: 'gone' })).not.toContain('glasses');
+    const whole = propRect(ROOM_LAYOUT, 'glasses');
+    const out: DresserStaging = {
+      basket: aside,
+      glasses: 'out',
+      glassesAt: { x: whole.x, y: whole.y },
+    };
+    expect(ids(out)).toContain('glasses');
+    expect(ids(out)).not.toContain('glasses-peek');
+    expect(ids({ ...out, glasses: 'gone' })).not.toContain('glasses');
     expect(HIT_DRAWINGS).toContain('glasses');
     const rect = propRect(ROOM_LAYOUT, 'glasses-peek');
     expect(rect).toEqual({ x: 1284, y: 640, width: 110, height: 50 });

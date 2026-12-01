@@ -24,26 +24,50 @@ export interface LineConditions {
   readonly busy: boolean;
 }
 
-/** How long a line waits for the audio index before it is skipped, in ms. */
+/**
+ * How long the audio index may be on its way before a line is told it is
+ * `pending` instead of `later`, in ms: a hint is skipped then, while a line
+ * that may wait for audio (the pick line) goes on asking within its own
+ * give-up time.
+ */
 export const INDEX_WAIT = 5_000;
+
+/**
+ * How an ask for a narrator's line went: `played` once its voice has
+ * started, `later` while it waits, `locked` while audio waits for the first
+ * tap, `pending` while the audio index is still on its way after
+ * {@link INDEX_WAIT}, `unavailable` when it cannot be heard in this game at
+ * all.
+ */
+export type NarratorAnswer = 'played' | 'later' | 'locked' | 'pending' | 'unavailable';
+
+/** Whether a line can be heard: see {@link lineAvailability}. */
+export type LineAvailability = 'now' | 'later' | 'locked' | 'pending' | 'never';
 
 /**
  * `now`: speak it. `later`: only a short-lived state is in the way (another
  * line playing, the page hidden, the index still on its way, at most
- * {@link INDEX_WAIT}); ask again. `never`: it cannot be heard now, so the
- * hint is skipped and the hints go on (they must never stall): this game has
- * no audio, index or such cue, or audio is still locked because nobody has
- * tapped yet, which may last.
+ * {@link INDEX_WAIT}); ask again. `locked`: audio has not started because
+ * nobody has tapped yet; it will once someone does, which may take long.
+ * `pending`: the index is still on its way after {@link INDEX_WAIT}; it may
+ * yet arrive. For both, a hint is skipped, so the hints go on, while a line
+ * that may wait for audio (the wake-up's pick line) asks again within its
+ * own give-up time. `never`: it cannot be heard in this game at all, for
+ * good: no audio export, no Web Audio, an index request that finished
+ * without an index, or no such cue in the index that arrived.
  */
-export function lineAvailability(conditions: LineConditions): 'now' | 'later' | 'never' {
+export function lineAvailability(conditions: LineConditions): LineAvailability {
   if (!conditions.exported || !conditions.audio || conditions.index === 'failed') {
     return 'never';
   }
-  if (!conditions.unlocked) {
+  if (conditions.index === 'loaded' && !conditions.known) {
     return 'never';
   }
+  if (!conditions.unlocked) {
+    return 'locked';
+  }
   if (conditions.index === 'loading') {
-    return conditions.waited < INDEX_WAIT ? 'later' : 'never';
+    return conditions.waited < INDEX_WAIT ? 'later' : 'pending';
   }
   if (!conditions.known) {
     return 'never';
@@ -74,11 +98,11 @@ export interface PendingLine {
 export function narratorAttempt(
   asked: PendingLine | undefined,
   channel: { readonly starts: number; readonly busy: boolean },
-  availability: 'now' | 'later' | 'never',
+  availability: LineAvailability,
   attempt: number,
   confirmOnly = false,
 ): {
-  readonly answer: 'played' | 'later' | 'unavailable';
+  readonly answer: NarratorAnswer;
   readonly play: boolean;
   readonly pending: PendingLine | undefined;
 } {
@@ -101,6 +125,9 @@ export function narratorAttempt(
   // late, its file missing): ask afresh if it can be heard now.
   if (availability === 'never') {
     return { answer: 'unavailable', play: false, pending: undefined };
+  }
+  if (availability === 'locked' || availability === 'pending') {
+    return { answer: availability, play: false, pending: undefined };
   }
   if (availability === 'later') {
     return { answer: 'later', play: false, pending: undefined };
@@ -131,7 +158,7 @@ export class NarratorRequests {
   /** One attempt of the hint line; see narratorAttempt. */
   attempt(
     channel: { readonly starts: number; readonly busy: boolean },
-    availability: 'now' | 'later' | 'never',
+    availability: LineAvailability,
     attempt: number,
     confirmOnly = false,
   ): ReturnType<typeof narratorAttempt> {

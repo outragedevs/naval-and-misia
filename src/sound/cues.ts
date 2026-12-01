@@ -34,8 +34,11 @@ export const HELENKA_HUM = {
   delighted: 'hum-helenka-delighted',
 } as const;
 
-/** The narrator's lines, by the hint they give. */
+/** The narrator's lines: the wake-up's (scene 0) and the hint for the glasses. */
 export const NARRATOR = {
+  wake: 'n-wake',
+  'pick-naval': 'n-pick-naval',
+  'pick-misia': 'n-pick-misia',
   glasses: 'n-hint-glasses',
 } as const;
 
@@ -70,5 +73,8 @@ export const USED_CUES: readonly string[] = [
   Cue.glassesPick,
   Cue.glassesOn,
   Cue.crawl,
+  NARRATOR.wake,
+  NARRATOR['pick-naval'],
+  NARRATOR['pick-misia'],
   NARRATOR.glasses,
 ];

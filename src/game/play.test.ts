@@ -25,6 +25,7 @@ import {
   onDrawnShape,
   planTap,
   resolveTap,
+  sleepingTouchTarget,
   SAME_ROW,
   startPosition,
   tooClose,
@@ -38,6 +39,7 @@ import {
 } from './play';
 import { partAlpha, partMasks } from './part-alpha.testing';
 import {
+  blendPoses,
   drawOrder,
   invert,
   resolvePose,
@@ -1594,5 +1596,93 @@ describe('scene 1: props and the windowsill', () => {
         expect(handsOnTurn(action, true)).toBe(false);
       }
     });
+  });
+});
+
+/** A cat lying asleep at its start (scene 0). */
+const asleep = (name: CatName) => {
+  const at = startPosition(name, RIGS[name]);
+  return { ...spot(name, at.x, at.y, { pose: 'sleep' }), lying: true };
+};
+
+/** A cat standing at its start. */
+const awake = (name: CatName) => {
+  const at = startPosition(name, RIGS[name]);
+  return spot(name, at.x, at.y);
+};
+
+describe('the touch targets of sleeping cats (scene 0)', () => {
+  it('leaves the bare wall above a sleeping cat to the wall', () => {
+    // On the tablet layout, the wall above where Misia lies (review case):
+    // inside the target she would have standing, far above her asleep.
+    const wall = { x: 1050, y: 580 };
+    expect(resolveTap(wall, [awake('naval'), awake('misia')])).toEqual({
+      kind: 'cat',
+      cat: 'misia',
+    });
+    expect(resolveTap(wall, [asleep('naval'), asleep('misia')])).toEqual({ kind: 'none' });
+  });
+
+  it('keeps a generous target round each sleeping cat', () => {
+    for (const name of CAT_NAMES) {
+      const cat = asleep(name);
+      const target = sleepingTouchTarget(cat.parts, cat.masks);
+      expect(target).toBeDefined();
+      if (!target) {
+        continue;
+      }
+      // A near miss just above and beside the lying cat still picks it.
+      const above = { x: target.x + target.width / 2, y: target.y + 4 };
+      const beside = { x: target.x + 4, y: target.y + target.height / 2 };
+      for (const point of [above, beside]) {
+        expect(resolveTap(point, [cat])).toEqual({ kind: 'cat', cat: name });
+      }
+      // Fitted to how it lies: far lower than its standing target.
+      const standing = catTouchTarget(cat.position, name, cat.rig);
+      expect(target.y).toBeGreaterThan(standing.y + cat.rig.standingHeight / 3);
+      // And at least as wide as the large touch target of an awake cat's body.
+      expect(target.width).toBeGreaterThanOrEqual(2 * TOUCH_PADDING + 100);
+    }
+  });
+});
+
+/** A cat getting up from sleep at its start, `t` of the way from `sleep` to `sit`. */
+const rising = (name: CatName, t: number) => {
+  const at = startPosition(name, RIGS[name]);
+  const shown = blendPoses(pose(name, 'sleep'), pose(name, 'sit'), t);
+  const placement = { position: at, anchor: rigAnchor(name, RIGS[name]), facing: 1 as const };
+  return {
+    name,
+    position: at,
+    rig: RIGS[name],
+    depth: catDepth(ROOM_LAYOUT, at.y, []),
+    parts: drawnParts(RIGS[name], shown, placement),
+    masks: MASKS[name],
+  };
+};
+
+describe('the touch target of a cat getting up (scene 0)', () => {
+  it('follows the drawn silhouette while it rises, not the box it fills standing', () => {
+    // The bare wall above Misia right after she began to get up (review case).
+    const wall = { x: 1050, y: 580 };
+    for (const t of [0, 0.1, 0.25]) {
+      const misia = rising('misia', t);
+      // Treated as standing, the wall above her would pick her...
+      expect(resolveTap(wall, [misia])).toEqual({ kind: 'cat', cat: 'misia' });
+      // ...but she is drawn still low: the wall stays wall.
+      expect(resolveTap(wall, [{ ...misia, lying: true }])).toEqual({ kind: 'none' });
+    }
+  });
+
+  it('keeps a generous target round the rising cat as drawn', () => {
+    const misia = { ...rising('misia', 0.5), lying: true };
+    const target = sleepingTouchTarget(misia.parts, misia.masks) ?? {
+      x: NaN,
+      y: NaN,
+      width: NaN,
+      height: NaN,
+    };
+    const above = { x: target.x + target.width / 2, y: target.y + 4 };
+    expect(resolveTap(above, [misia])).toEqual({ kind: 'cat', cat: 'misia' });
   });
 });

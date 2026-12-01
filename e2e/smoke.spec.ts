@@ -2,9 +2,23 @@ import { readFileSync } from 'node:fs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { RendererMetadata } from '../playwright.config';
 import { longestWait } from '../src/game/glasses';
+import {
+  longestWait as longestWakeWait,
+  shortestWait as shortestWakeWait,
+  WakeTiming,
+} from '../src/game/wake';
+import { INDEX_WAIT } from '../src/sound/availability';
 import { computeLayout, SAFE_HEIGHT, SAFE_WIDTH } from '../src/game/layout';
 import { TEST_HOOK_PARAM } from '../src/test-hook';
 import { colorDistance, rgb, samplePixels, type Rgb } from './pixels';
+import { captureGame, untilWakeUpOver } from './game';
+import {
+  decodedLengths,
+  exportedCueFiles,
+  hideSoundExport,
+  recordSoundStarts,
+  startedOneOf,
+} from './audio';
 
 const viewports = [
   { name: 'phone portrait', width: 375, height: 667 },
@@ -28,6 +42,14 @@ const ART_SAFE = {
 
 /** Art coordinates of things to probe, read off the sunny composition. */
 const Probe = {
+  /** Naval's and Misia's bodies where they lie asleep on the rug at the start (scene 0). */
+  navalAsleep: { x: 680, y: 720 },
+  misiaAsleep: { x: 1040, y: 700 },
+  /**
+   * Above Misia asleep: wall and floor while she sleeps, her head and neck
+   * once she stands (scene 0).
+   */
+  misiaHeadAwake: { x: 1010, y: 570, width: 90, height: 60 },
   wall: { x: 420, y: 430 },
   windowSky: { x: 960, y: 190 },
   floor: { x: 1360, y: 880 },
@@ -211,8 +233,20 @@ const CPU_THROTTLE = Number(process.env.E2E_CPU_THROTTLE ?? 1);
 async function openGame(
   page: Page,
   viewport: { width: number; height: number },
-  { stepped = false }: { stepped?: boolean } = {},
+  {
+    stepped = false,
+    pausedEarly = false,
+  }: {
+    stepped?: boolean;
+    /**
+     * Stops the clock right after the page has loaded (with `stepped`), before
+     * the room has run: play time then passes only as the test lets it.
+     */
+    pausedEarly?: boolean;
+  } = {},
 ): Promise<Locator> {
+  // The tests read the game's state (wakeCats among them).
+  await captureGame(page);
   if (CPU_THROTTLE > 1) {
     const session = await page.context().newCDPSession(page);
     await session.send('Emulation.setCPUThrottlingRate', { rate: CPU_THROTTLE });
@@ -222,6 +256,9 @@ async function openGame(
   }
   await page.setViewportSize(viewport);
   await page.goto(stepped ? `./?${TEST_HOOK_PARAM}` : './');
+  if (stepped && pausedEarly) {
+    await pauseClock(page);
+  }
   const canvas = page.locator('#game canvas');
   await expect(canvas).toHaveCount(1, FIRST_RENDER);
   await expect
@@ -234,9 +271,21 @@ async function openGame(
 }
 
 /**
+ * Game time Phaser needs on the stopped clock to forget the frames before it:
+ * it smooths each frame's delta over its last 10 deltas (TimeStep
+ * `smoothStep`, `deltaHistory`), so the real-time frames before the pause,
+ * long on a busy machine, would otherwise stretch the game time of the
+ * first stepped frames by a load-dependent amount (measured up to 240 ms).
+ * 10 frames of 16 ms, with room to spare.
+ */
+const SMOOTHING_FLUSH = 250;
+
+/**
  * Stops the page clock (installed with `page.clock.install()`) a moment from
- * now. `pauseAt` only moves forward, and on a busy machine the moment read
- * from the page may have passed by the time it arrives; then it reads again.
+ * now, then lets {@link SMOOTHING_FLUSH} pass, so from then on game time
+ * follows the test's clock exactly. `pauseAt` only moves forward, and on a
+ * busy machine the moment read from the page may have passed by the time it
+ * arrives; then it reads again.
  */
 async function pauseClock(page: Page): Promise<void> {
   const now = await page.evaluate(() => Date.now());
@@ -247,7 +296,9 @@ async function pauseClock(page: Page): Promise<void> {
       throw error;
     }
     await pauseClock(page);
+    return;
   }
+  await page.clock.runFor(SMOOTHING_FLUSH);
 }
 
 declare global {
@@ -380,8 +431,50 @@ async function touchArt(page: Page, canvas: Locator, view: View, point: { x: num
 /** A colour as text for assertion messages. */
 const describe = (color: Rgb): string => JSON.stringify(color);
 
-/** Waits for the cats, then checks the wall, sky, floor, both cats and the edge fill. */
-async function expectRoomDrawn(page: Page, canvas: Locator, view: View): Promise<void> {
+/** Whether both cats are up: Naval's open green eyes, Misia's head above the rug. */
+async function catsAwake(page: Page, canvas: Locator, view: View): Promise<boolean> {
+  const [eyes = 0, head = 0] = await countInAreas(page, canvas, view, [
+    { area: Probe.navalEyes, matches: isNavalEyeGreen },
+    { area: Probe.misiaHeadAwake, matches: isDark },
+  ]);
+  return eyes > 2 && head > 200;
+}
+
+/**
+ * Scene 0 opens with both cats asleep on the rug: wakes them the way a child
+ * does, with a real tap on sleeping Naval (he becomes the child's cat, Misia
+ * wakes a moment later), and waits until the game says both stand at rest
+ * in free play (untilWakeUpOver), however slow the machine. Every test
+ * that is not about the wake-up starts here, so it meets the room as before:
+ * both cats standing at their start, Naval the active cat.
+ */
+async function wakeCats(page: Page, canvas: Locator, view: View): Promise<void> {
+  // The art loads asynchronously; wait until sleeping Naval is drawn.
+  await expect
+    .poll(async () => {
+      const [naval] = await colorsAt(page, canvas, view, [Probe.navalAsleep]);
+      return naval ? colorDistance(naval, Color.navalFur) : 255;
+    }, FIRST_RENDER)
+    .toBeLessThan(NEAR);
+  await tapArt(page, canvas, view, Probe.navalAsleep);
+  // Over by the game's own state (free play, both cats at rest), then drawn so.
+  await untilWakeUpOver(page, FIRST_RENDER.timeout);
+  await expect.poll(async () => catsAwake(page, canvas, view), FIRST_RENDER).toBe(true);
+}
+
+/**
+ * Waits for the cats, then checks the wall, sky, floor, both cats and the
+ * edge fill. `wake` (default): wakes the sleeping cats first (wakeCats).
+ */
+async function expectRoomDrawn(
+  page: Page,
+  canvas: Locator,
+  view: View,
+  { wake = true }: { wake?: boolean } = {},
+): Promise<void> {
+  if (wake) {
+    await wakeCats(page, canvas, view);
+  }
   // The art loads asynchronously; wait until the cats are drawn.
   await expect
     .poll(async () => {
@@ -425,6 +518,7 @@ interface Shown {
   readonly y: number;
   readonly angle: number;
   readonly scaleX: number;
+  readonly scaleY: number;
   readonly depth: number;
   readonly list?: readonly Shown[];
   getWorldTransformMatrix(): { transformPoint(x: number, y: number): { x: number; y: number } };
@@ -437,6 +531,10 @@ interface CapturedCat {
   readonly activity: string;
   readonly perch: string;
   readonly target?: { readonly x: number; readonly y: number };
+  /** Twitching an ear in its sleep (scene 0). */
+  readonly stirring?: boolean;
+  /** Which motion it makes in its sleep, if any (scene 0). */
+  readonly sleepMotionKind?: string;
 }
 
 interface CapturedGame {
@@ -453,6 +551,16 @@ interface CapturedGame {
       readonly active?: string;
       readonly helenka?: { readonly wearing: boolean };
       readonly dresser?: { readonly jiggling: boolean };
+      /** Play time of the room (its PlayClock), which the story runs on. */
+      readonly playClock?: { now(): number };
+      /** The story; its first beat is the wake-up, whose `lines` asks for its lines. */
+      readonly story?: {
+        readonly beats: readonly {
+          readonly lines?: { current(): string | undefined };
+          /** FreePlayBeat: when free play began, in play time. */
+          readonly start?: number;
+        }[];
+      };
       hint?(hint: string, attempt: number, final: boolean): boolean;
     } | null;
   };
@@ -466,38 +574,6 @@ declare global {
   interface Window {
     capturedGame?: CapturedGame;
   }
-}
-
-/**
- * Before any page script runs, installs a temporary setter on
- * `Object.prototype` that records the object on which Phaser's Game
- * constructor first assigns `pendingDestroy` (only Game and the unused Arcade
- * physics world have that property), turns the property into a plain own
- * property and removes the setter again. Test-side only: the production
- * bundle does not expose the game.
- */
-async function captureGame(page: Page): Promise<void> {
-  await page.addInitScript(() => {
-    // The only way to reach the game without a hook in production code.
-    // oxlint-disable-next-line no-extend-native
-    Object.defineProperty(Object.prototype, 'pendingDestroy', {
-      configurable: true,
-      set(this: object, value: unknown) {
-        Object.defineProperty(this, 'pendingDestroy', {
-          configurable: true,
-          enumerable: true,
-          writable: true,
-          value,
-        });
-        // Inlined: the init script runs in the page and cannot see outer helpers.
-        if ('isBooted' in this && 'scene' in this && 'textures' in this) {
-          // Stored untyped; `Window.capturedGame` declares the Game members used.
-          Reflect.set(window, 'capturedGame', this);
-          Reflect.deleteProperty(Object.prototype, 'pendingDestroy');
-        }
-      },
-    });
-  });
 }
 
 /** Makes WebGL report `limit` as its MAX_TEXTURE_SIZE, as a weak GPU would. */
@@ -662,6 +738,7 @@ for (const viewport of [viewports[0], viewports[2]]) {
     const canvas = await openGame(page, viewport, { stepped: true });
     const view = artView(viewport);
     const look = framed(page, canvas, view);
+    await wakeCats(page, canvas, view);
 
     /** Green-eye and tail-tip counts, from one screenshot so both describe one frame. */
     const naval = () =>
@@ -1135,8 +1212,9 @@ test.describe('Mrs Helenka', () => {
     await advance(page, 1_500);
     // He jumps down and walks to the far right (about 2.5 s). Meanwhile
     // Misia is chosen and sent to the sill (its right end, clear of Naval in
-    // the air; logged: tap at 1.9 s, climb at 5.3 s): she waits for her turn, and her
-    // tap keeps the sill run going. She climbs only when Naval has arrived,
+    // the air; her tap comes 1.76 s of game time after the first, exactly, as
+    // game time follows the test's clock, see pauseClock): she waits for her
+    // turn, and her tap keeps the sill run going. She climbs only when Naval has arrived,
     // more than 2 s after her tap, and her landing still belongs to that
     // run, made at her tap: no new play.
     await tapArt(page, canvas, view, Probe.floorRight);
@@ -1158,6 +1236,7 @@ test.describe('Mrs Helenka', () => {
   });
 
   test('enters after a minute of play without any tap', async ({ page }) => {
+    await captureGame(page);
     const viewport = viewports[2] ?? { width: 1280, height: 800 };
     const problems = watchErrors(page);
     const canvas = await openGame(page, viewport, { stepped: true });
@@ -1165,15 +1244,18 @@ test.describe('Mrs Helenka', () => {
     const look = framed(page, canvas, view);
     await expectRoomDrawn(page, canvas, view);
     await pauseClock(page);
-    await advance(page, 50_000);
+    // Timed from the start of free play: the wake-up ran before the clock
+    // stopped, free play's first moments too.
+    await advanceToFreePlay(page, 50_000);
     expect(await helenkaThere(look)).toBe(0);
-    await advance(page, 10_000 + HELENKA_IN);
+    await advanceToFreePlay(page, 60_000 + HELENKA_IN);
     expect(await helenkaThere(look)).toBeGreaterThan(30);
 
     expect(problems).toEqual([]);
   });
 
   test('counts only time the page is shown: a hidden tab brings nobody', async ({ page }) => {
+    await captureGame(page);
     const viewport = viewports[2] ?? { width: 1280, height: 800 };
     const problems = watchErrors(page);
     const canvas = await openGame(page, viewport, { stepped: true });
@@ -1181,7 +1263,7 @@ test.describe('Mrs Helenka', () => {
     const look = framed(page, canvas, view);
     await expectRoomDrawn(page, canvas, view);
     await pauseClock(page);
-    await advance(page, 5_000);
+    await advanceToFreePlay(page, 5_000);
 
     // The tab goes to the background for 65 s, longer than her latest
     // entrance, and comes back; frames keep coming meanwhile (undrawn, see
@@ -1853,6 +1935,456 @@ async function openAtGlasses(page: Page, viewport: { width: number; height: numb
   await advance(page, HELENKA_IN);
   return { canvas, view, look: framed(page, canvas, view) };
 }
+
+/** Each cat's activity, whether it stirs, and the active cat (scene 0). */
+async function wakeState(page: Page) {
+  return page.evaluate(() => {
+    const scene = window.capturedGame?.scene.getScene('Room');
+    const of = (name: string) => scene?.cats?.find((cat) => cat.name === name);
+    return {
+      naval: of('naval')?.activity ?? '',
+      misia: of('misia')?.activity ?? '',
+      navalStirs: of('naval')?.stirring === true,
+      misiaStirs: of('misia')?.stirring === true,
+      active: scene?.active ?? '',
+    };
+  });
+}
+
+/**
+ * The room's play time now: the wake-up's hints are timed from the story's
+ * start at play time 0, and some of it passes before the clock is stopped.
+ */
+async function playTime(page: Page): Promise<number> {
+  return page.evaluate(
+    () => window.capturedGame?.scene.getScene('Room')?.playClock?.now() ?? Number.NaN,
+  );
+}
+
+/** The narrator's line the wake-up asks for now (its pick line, say), if any. */
+async function askedLine(page: Page): Promise<string | null> {
+  return page.evaluate(
+    () => window.capturedGame?.scene.getScene('Room')?.story?.beats[0]?.lines?.current() ?? null,
+  );
+}
+
+/** The narrator's lines the game has asked the engine to play, in order. */
+async function narratorPlayed(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const events: unknown = Reflect.get(window, 'e2eSoundEvents');
+    return Array.isArray(events)
+      ? events
+          .filter((event: unknown) => Reflect.get(Object(event), 'type') === 'narrator')
+          .map((event: unknown) => String(Reflect.get(Object(event), 'line')))
+      : [];
+  });
+}
+
+/** Resting, an idle twitch included. */
+const restingActivity = (activity: string): boolean =>
+  activity === 'idle' || activity === 'fidgeting';
+
+/** Whether each cat is up and resting, and the active cat. */
+function awakeAt(state: Awaited<ReturnType<typeof wakeState>>) {
+  return {
+    naval: restingActivity(state.naval),
+    misia: restingActivity(state.misia),
+    active: state.active,
+  };
+}
+
+/** A cat's vertical scale as drawn now (its container `rig:<name>`): its breathing. */
+async function scaleYOf(page: Page, name: 'naval' | 'misia'): Promise<number> {
+  return page.evaluate(
+    (cat) =>
+      window.capturedGame?.scene.getScene('Room')?.children.getByName(`rig:${cat}`)?.scaleY ?? NaN,
+    name,
+  );
+}
+
+/** Which motion a sleeping cat makes now: an ear twitch, its answer, or none. */
+async function sleepMotionOf(page: Page, name: 'naval' | 'misia'): Promise<string> {
+  return page.evaluate(
+    (cat) =>
+      window.capturedGame?.scene.getScene('Room')?.cats?.find((each) => each.name === cat)
+        ?.sleepMotionKind ?? 'none',
+    name,
+  );
+}
+
+/** Opens the room on the stepped clock with the cats still asleep (scene 0). */
+/**
+ * Longest play time the room may have run when {@link openAsleep} returns:
+ * far below the first hint, so every wake-up phase is still ahead.
+ */
+const OPEN_PLAY_TIME_MAX = 1_000;
+
+/**
+ * Opens the room with both cats asleep (scene 0) on a clock stopped before
+ * the room ran: the art loads in real time, but play time passes only in
+ * the steps taken until the first picture, however slow the machine.
+ */
+async function openAsleep(page: Page, viewport: { width: number; height: number }) {
+  await captureGame(page);
+  const canvas = await openGame(page, viewport, { stepped: true, pausedEarly: true });
+  const view = artView(viewport);
+  await expect
+    .poll(async () => {
+      const [naval] = await colorsAt(page, canvas, view, [Probe.navalAsleep]);
+      const distance = naval ? colorDistance(naval, Color.navalFur) : 255;
+      if (distance >= NEAR) {
+        await page.clock.runFor(50);
+      }
+      return distance;
+    }, FIRST_RENDER)
+    .toBeLessThan(NEAR);
+  expect(await playTime(page)).toBeLessThan(OPEN_PLAY_TIME_MAX);
+  return { canvas, view, look: framed(page, canvas, view) };
+}
+
+/**
+ * Lets game time pass until the story has run `storyTime` ms since the room
+ * opened (play time; the wake-up's hints are timed from it), however much
+ * passed before the clock stopped. Fails, rather than skips, if that moment
+ * is already past.
+ */
+async function advanceTo(page: Page, storyTime: number): Promise<void> {
+  const now = await playTime(page);
+  expect(now, `story time ${now} ms is already past ${storyTime} ms`).toBeLessThanOrEqual(
+    storyTime,
+  );
+  await advance(page, storyTime - now);
+}
+
+/** Play time since free play began (Mrs Helenka's latest entrance is timed from it). */
+async function freePlayTime(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const scene = window.capturedGame?.scene.getScene('Room');
+    const start = scene?.story?.beats[1]?.start;
+    return (scene?.playClock?.now() ?? Number.NaN) - (start ?? Number.NaN);
+  });
+}
+
+/** Lets game time pass until free play has run `time` ms ({@link advanceTo} for free play). */
+async function advanceToFreePlay(page: Page, time: number): Promise<void> {
+  const now = await freePlayTime(page);
+  expect(now, `free play time ${now} ms is already past ${time} ms`).toBeLessThanOrEqual(time);
+  await advance(page, time - now);
+}
+
+test.describe('scene 0: the wake-up', () => {
+  const viewport = viewports[2] ?? { width: 1280, height: 800 };
+
+  test('opens with both cats asleep on the rug, breathing', async ({ page }) => {
+    const problems = watchErrors(page);
+    const { canvas, view, look } = await openAsleep(page, viewport);
+    expect(await wakeState(page)).toMatchObject({ naval: 'sleeping', misia: 'sleeping' });
+    expect(await catsAwake(page, canvas, view)).toBe(false);
+    const [misia = 0] = await look([{ area: Probe.misiaStart, matches: isDark }]);
+    expect(misia).toBeGreaterThan(10);
+    // They breathe: their bodies swell and ease again.
+    const scales: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- one sample per step of the stopped clock
+      await advance(page, 300);
+      // oxlint-disable-next-line no-await-in-loop -- read after each step
+      scales.push(Math.abs(await scaleYOf(page, 'naval')));
+    }
+    expect(Math.max(...scales) - Math.min(...scales)).toBeGreaterThan(0.005);
+    // Nothing wakes them by itself before the first hint.
+    await advanceTo(page, WakeTiming.firstHint - 200);
+    expect(await wakeState(page)).toMatchObject({ naval: 'sleeping', misia: 'sleeping' });
+
+    expect(problems).toEqual([]);
+  });
+
+  test('breathes not at all under reduced motion', async ({ page }) => {
+    const problems = watchErrors(page);
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await openAsleep(page, viewport);
+    const scales: number[] = [];
+    for (let i = 0; i < 4; i++) {
+      // oxlint-disable-next-line no-await-in-loop -- one sample per step of the stopped clock
+      await advance(page, 400);
+      // oxlint-disable-next-line no-await-in-loop -- read after each step
+      scales.push(Math.abs(await scaleYOf(page, 'naval')));
+    }
+    expect(scales.every((scale) => scale === 1)).toBe(true);
+
+    expect(problems).toEqual([]);
+  });
+
+  for (const cat of ['naval', 'misia'] as const) {
+    test(`a tap on ${cat} wakes it as the child's cat; the other follows, then free play`, async ({
+      page,
+    }) => {
+      const problems = watchErrors(page);
+      const { canvas, view } = await openAsleep(page, viewport);
+      const other = cat === 'naval' ? 'misia' : 'naval';
+      await tapArt(page, canvas, view, cat === 'naval' ? Probe.navalAsleep : Probe.misiaAsleep);
+      await advance(page, 300);
+      const waking = await wakeState(page);
+      expect(waking[cat]).not.toBe('sleeping');
+      expect(waking[other]).toBe('sleeping');
+      expect(waking.active).toBe(cat);
+      const events = await soundEvents(page);
+      expect(events).toContainEqual({ type: 'wake', cat });
+      expect(events).not.toContainEqual({ type: 'wake', cat: other });
+      // The other wakes a moment later, without a line of its own.
+      await advance(page, WakeTiming.otherWakes + 2_000);
+      expect(await soundEvents(page)).toContainEqual({ type: 'wake', cat: other });
+      expect(awakeAt(await wakeState(page))).toEqual({ naval: true, misia: true, active: cat });
+      // A blink may close Naval's eyes for a frame: sampled until it is over.
+      await pollOnStoppedClock(page, async () => catsAwake(page, canvas, view));
+      // Free play: a floor tap walks the child's cat.
+      const spot = cat === 'naval' ? Probe.floorRight : Probe.floorLeft;
+      await tapArt(page, canvas, view, spot);
+      await advance(page, 16);
+      expect((await turnState(page, cat)).activity).toBe('walking');
+      expect((await turnState(page, other)).activity).not.toBe('walking');
+
+      expect(problems).toEqual([]);
+    });
+  }
+
+  test('a tap elsewhere moves nothing: the nearest cat stirs, nothing walks or rolls', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    const { canvas, view, look } = await openAsleep(page, viewport);
+    const countYarn = async () =>
+      (await look([{ area: Probe.yarnAtStart, matches: isYarn }]))[0] ?? -1;
+    const yarnBefore = await countYarn();
+    const navalBefore = await groundOf(page, 'naval');
+    // The yarn ball, the floor on Misia's side, the box: no toy answers.
+    await tapArt(page, canvas, view, Probe.yarnTop);
+    await advance(page, 100);
+    expect((await wakeState(page)).navalStirs).toBe(true);
+    await advance(page, 1_500);
+    await tapArt(page, canvas, view, Probe.floorBelowMisia);
+    await advance(page, 100);
+    expect((await wakeState(page)).misiaStirs).toBe(true);
+    await advance(page, 1_500);
+    await tapArt(page, canvas, view, { x: 500, y: 560 });
+    await advance(page, 2_000);
+    expect(await wakeState(page)).toMatchObject({ naval: 'sleeping', misia: 'sleeping' });
+    const played = (await soundEvents(page)).map((event) => event.type);
+    for (const type of ['yarn-roll', 'box-tap', 'cup-fall', 'walk-start', 'cat-tap', 'wake']) {
+      expect(played).not.toContain(type);
+    }
+    expect(await countYarn()).toBe(yarnBefore);
+    expect(yarnBefore).toBeGreaterThan(10);
+    expect(await groundOf(page, 'naval')).toEqual(navalBefore);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('lets the answer replace an ear twitch from a tap just before it', async ({ page }) => {
+    const problems = watchErrors(page);
+    const { canvas, view } = await openAsleep(page, viewport);
+    // Just before the second hint, the child taps beside Misia, who answers.
+    await advanceTo(page, WakeTiming.firstHint + WakeTiming.nextHint - 300);
+    await tapArt(page, canvas, view, Probe.floorBelowMisia);
+    await advance(page, 60);
+    expect(await sleepMotionOf(page, 'misia')).toBe('stir');
+    // The answer comes all the same: the stronger hint takes over.
+    await advance(page, 400);
+    expect(await sleepMotionOf(page, 'misia')).toBe('answer');
+
+    expect(problems).toEqual([]);
+  });
+
+  test('keeps the wall above a cat getting up to the wall, before a new frame is drawn', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    const { canvas, view } = await openAsleep(page, viewport);
+    await tapArt(page, canvas, view, Probe.navalAsleep);
+    await advance(page, 200);
+    // In one frame: a tap on sleeping Misia (she begins to get up) and one on
+    // the bare wall above her, where she would stand (review case).
+    await tapArt(page, canvas, view, Probe.misiaAsleep);
+    await tapArt(page, canvas, view, { x: 1050, y: 580 });
+    await advance(page, 16);
+    expect((await wakeState(page)).active).toBe('naval');
+    await advance(page, 3_000);
+    expect((await wakeState(page)).active).toBe('naval');
+
+    expect(problems).toEqual([]);
+  });
+
+  test('keeps the wall above a cat whose rise a tap cut short, until it is drawn upright', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    const { canvas, view } = await openAsleep(page, viewport);
+    await tapArt(page, canvas, view, Probe.navalAsleep);
+    // Free play: Misia gets up by herself a moment after Naval.
+    await advance(page, WakeTiming.otherWakes + 200);
+    expect(await soundEvents(page)).toContainEqual({ type: 'wake', cat: 'misia' });
+    // In one frame (review case): a tap on Misia still getting up cuts her
+    // rise short, a tap on Naval picks him again, and a tap on the bare wall
+    // where her head will be once she stands picks nobody: she is still
+    // drawn low.
+    await tapArt(page, canvas, view, Probe.misiaAsleep);
+    await tapArt(page, canvas, view, Probe.navalTorso);
+    await tapArt(page, canvas, view, { x: 1050, y: 580 });
+    await advance(page, 16);
+    expect((await wakeState(page)).active).toBe('naval');
+    await advance(page, 3_000);
+    expect((await wakeState(page)).active).toBe('naval');
+
+    expect(problems).toEqual([]);
+  });
+
+  test("names the picked cat when the sound index arrives late, inside the pick line's wait", async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    // The game's request for the index, made as it boots, is held back until
+    // the test lets it through (review case: it arrives 8 s in, Naval is
+    // picked at about 6 s); later requests (the test's own look at the
+    // index) pass.
+    const held: (() => Promise<void>)[] = [];
+    let holding = true;
+    await page.route('**/audio/index.json', async (route) => {
+      if (holding) {
+        held.push(async () => route.fallback());
+        return;
+      }
+      await route.fallback();
+    });
+    await recordSoundStarts(page);
+    const { canvas, view } = await openAsleep(page, viewport);
+    holding = false;
+    // Only an export whose index holds the pick line can name Naval.
+    const files = await exportedCueFiles(page, ['n-pick-naval']);
+    test.skip(!files?.length, 'a build without the exported pick line speaks none');
+    const lengths = await decodedLengths(page, files ?? []);
+    await advanceTo(page, 6_000);
+    await tapArt(page, canvas, view, Probe.navalAsleep);
+    await advance(page, 100);
+    expect(await askedLine(page)).toBe('pick-naval');
+    // Free play begins on time: the story never waits for the line.
+    await advance(page, WakeTiming.otherWakes + 200);
+    expect(await soundEvents(page)).toContainEqual({ type: 'wake', cat: 'misia' });
+    expect(await askedLine(page)).toBe('pick-naval');
+    expect(await narratorPlayed(page)).toEqual([]);
+    // 8 s in: the index arrives, and the narrator names Naval.
+    await advanceTo(page, 8_000);
+    await Promise.all(held.splice(0).map(async (release) => release()));
+    expect(await startedOneOf(page, lengths)).toBe(false);
+    await pollOnStoppedClock(page, async () => (await narratorPlayed(page)).includes('pick-naval'));
+    expect(await narratorPlayed(page)).toEqual(['pick-naval']);
+    // Its buffer really starts playing (audio runs in real time, so game
+    // time passes in steps while it does).
+    await pollOnStoppedClock(page, async () => startedOneOf(page, lengths));
+
+    expect(problems).toEqual([]);
+  });
+
+  test('skips the pick line at once when the index request finished without an index', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    // A host that answers the missing index with its page (or, in a build
+    // without the export, no request at all): the line can never be heard.
+    await hideSoundExport(page);
+    const { canvas, view } = await openAsleep(page, viewport);
+    await tapArt(page, canvas, view, Probe.navalAsleep);
+    // Skipped well inside the short index wait: nothing waits on it in CI.
+    const skippedWithin = async (left: number): Promise<boolean> => {
+      if ((await askedLine(page)) === null) {
+        return true;
+      }
+      if (left <= 0) {
+        return false;
+      }
+      await advance(page, 100);
+      return skippedWithin(left - 100);
+    };
+    expect(await skippedWithin(INDEX_WAIT - 1_000)).toBe(true);
+    expect(await narratorPlayed(page)).toEqual([]);
+
+    expect(problems).toEqual([]);
+  });
+
+  test('leaves the wall above a sleeping cat to the wall: nobody wakes', async ({ page }) => {
+    const problems = watchErrors(page);
+    const { canvas, view } = await openAsleep(page, viewport);
+    // Where Misia's head is once she stands (review case): bare wall while
+    // she lies asleep, so no cat is picked.
+    await tapArt(page, canvas, view, { x: 1050, y: 580 });
+    await advance(page, 2_000);
+    expect(await wakeState(page)).toMatchObject({ naval: 'sleeping', misia: 'sleeping' });
+    expect((await soundEvents(page)).map((event) => event.type)).not.toContain('wake');
+
+    expect(problems).toEqual([]);
+  });
+
+  test("starts by itself with no tap: Naval wakes as the child's cat, then Misia", async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    const { canvas, view } = await openAsleep(page, viewport);
+    // A cat stirs first (the first hint): Naval, as asleep only Misia's
+    // head (curled back, looking left) looks towards the other cat.
+    await advanceTo(page, WakeTiming.firstHint + 100);
+    expect((await wakeState(page)).navalStirs).toBe(true);
+    // Then the other cat answers (the second hint): Misia lifts her head
+    // towards him.
+    await advanceTo(page, WakeTiming.firstHint + WakeTiming.nextHint + 100);
+    expect(await wakeState(page)).toMatchObject({ navalStirs: false, misiaStirs: true });
+    // Up to the shortest self-start, both sleep on.
+    await advanceTo(page, shortestWakeWait() - 600);
+    expect(await wakeState(page)).toMatchObject({ naval: 'sleeping', misia: 'sleeping' });
+    // By the longest, Naval has woken as the child's cat, then Misia.
+    await advanceTo(page, longestWakeWait() + WakeTiming.otherWakes + 1_900);
+    const wakes = (await soundEvents(page)).filter((event) => event.type === 'wake');
+    expect(wakes).toEqual([
+      { type: 'wake', cat: 'naval' },
+      { type: 'wake', cat: 'misia' },
+    ]);
+    expect(awakeAt(await wakeState(page))).toEqual({ naval: true, misia: true, active: 'naval' });
+    // A blink may close Naval's eyes for a frame: sampled until it is over.
+    await pollOnStoppedClock(page, async () => catsAwake(page, canvas, view));
+
+    expect(problems).toEqual([]);
+  });
+});
+
+test('takes a host that answers the missing audio index with its page for a build without sound', async ({
+  page,
+}) => {
+  await hideSoundExport(page);
+  await openGame(page, viewports[2] ?? { width: 1280, height: 800 });
+  expect(await exportedCueFiles(page, ['n-pick-naval'])).toBeNull();
+});
+
+test.describe('scene 0 on a touch screen', () => {
+  // As 'on a touch screen': touch events on a phone. Audio starts only as
+  // the first finger lifts, after the tap that picked the cat.
+  const phone = viewports[1] ?? { width: 812, height: 375 };
+  test.use({ hasTouch: true, isMobile: true, deviceScaleFactor: 3, viewport: phone });
+
+  test('names the cat the very first touch picks, once audio has started', async ({ page }) => {
+    const problems = watchErrors(page);
+    await recordSoundStarts(page);
+    const { canvas, view } = await openAsleep(page, phone);
+    const files = await exportedCueFiles(page, ['n-pick-naval']);
+    test.skip(!files?.length, 'a build without the exported pick line speaks none');
+    // How long each exported take of the pick line is, decoded from the build.
+    const lengths = await decodedLengths(page, files ?? []);
+    expect((await soundEvents(page)).map((event) => event.type)).not.toContain('unlock');
+    await touchArt(page, canvas, view, Probe.navalAsleep);
+    // The pick line's buffer really starts playing (audio starts in real
+    // time, so game time passes in steps while it does).
+    await pollOnStoppedClock(page, async () => startedOneOf(page, lengths));
+    expect((await soundEvents(page)).map((event) => event.type)).toContain('unlock');
+
+    expect(problems).toEqual([]);
+  });
+});
 
 test.describe('scene 2: the glasses', () => {
   const viewport = viewports[2] ?? { width: 1280, height: 800 };

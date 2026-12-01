@@ -103,6 +103,7 @@ describe('actionsFor', () => {
         { type: 'arrive', cat, rest: 'sit' },
         { type: 'jump', cat },
         { type: 'crawl', cat },
+        { type: 'wake', cat },
       ]),
       { type: 'headbump', cats: [...CAT_NAMES] },
       { type: 'yarn-roll' },
@@ -119,6 +120,9 @@ describe('actionsFor', () => {
       { type: 'glasses-pick' },
       { type: 'glasses-on' },
       { type: 'narrator', line: 'glasses' },
+      { type: 'narrator', line: 'wake' },
+      { type: 'narrator', line: 'pick-naval' },
+      { type: 'narrator', line: 'pick-misia' },
     ];
     const named = new Set(
       events.flatMap((event) => plays(actionsFor(event, always)).flatMap((p) => p.pool)),
@@ -217,8 +221,17 @@ describe('actionsFor', () => {
     expect(plays(actionsFor({ type: 'narrator', line: 'glasses' }, always))).toMatchObject([
       { channel: 'narrator', pool: ['n-hint-glasses'], restart: false, repeat: false },
     ]);
-    // The only line the game speaks so far.
-    expect(USED_CUES.filter((id) => id.startsWith('n-'))).toEqual(['n-hint-glasses']);
+    // The lines the game speaks so far: the wake-up's and the glasses hint.
+    expect(USED_CUES.filter((id) => id.startsWith('n-'))).toEqual([
+      'n-wake',
+      'n-pick-naval',
+      'n-pick-misia',
+      'n-hint-glasses',
+    ]);
+    // A cat waking up yawns on its own yawn channel.
+    expect(plays(actionsFor({ type: 'wake', cat: 'misia' }, never))).toMatchObject([
+      { channel: 'yawn:misia', pool: ['cat-yawn'] },
+    ]);
   });
 
   it('ends the purr when either cat walks off after a head bump', () => {
