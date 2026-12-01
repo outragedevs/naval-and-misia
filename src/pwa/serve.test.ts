@@ -10,6 +10,9 @@ import {
   fromCache,
   installBuild,
   installWithRecord,
+  firstOf,
+  pageBuilds,
+  readTwice,
   refill,
   serveFile,
   servePage,
@@ -153,6 +156,23 @@ describe('fromCache', () => {
   });
 });
 
+/** The page `servePage` answers from the host's `pages`, and how often it was recorded. */
+async function recordedFor(pages: Record<string, string>): Promise<[string, number]> {
+  const { context, store } = await setup(pages);
+  store.failPut = true;
+  let recorded = 0;
+  const response = await servePage(
+    context,
+    new Request('https://example.test/naval/'),
+    PAGE_URL,
+    () => {
+      recorded += 1;
+      return Promise.resolve();
+    },
+  );
+  return [await response.text(), recorded];
+}
+
 describe('servePage', () => {
   it('serves the cached page without the network', async () => {
     const { context, store, fetched } = await setup({});
@@ -160,6 +180,45 @@ describe('servePage', () => {
     const response = await servePage(context, new Request('https://example.test/naval/'), PAGE_URL);
     expect(await response.text()).toBe(PAGE);
     expect(fetched).toEqual([]);
+  });
+
+  it('records the new page as one of this build before it answers', async () => {
+    const { context, store } = await setup({});
+    store.stored.set(PAGE_URL, new Response(PAGE));
+    const order: string[] = [];
+    const response = await servePage(
+      context,
+      new Request('https://example.test/naval/'),
+      PAGE_URL,
+      async () => {
+        await Promise.resolve();
+        order.push('recorded');
+      },
+    );
+    order.push('answered');
+    expect(order).toEqual(['recorded', 'answered']);
+    expect(await response.text()).toBe(PAGE);
+  });
+
+  it('answers the cached page also when its record cannot be written', async () => {
+    const { context, store } = await setup({});
+    store.stored.set(PAGE_URL, new Response(PAGE));
+    const response = await servePage(
+      context,
+      new Request('https://example.test/naval/'),
+      PAGE_URL,
+      quota,
+    );
+    expect(await response.text()).toBe(PAGE);
+  });
+
+  it("records a page from the network only if it is verified as this build's", async () => {
+    expect(await recordedFor({ 'https://example.test/naval/': PAGE })).toEqual([PAGE, 1]);
+    // The host already serves the next build's page: answered, not recorded.
+    expect(await recordedFor({ 'https://example.test/naval/': 'next build' })).toEqual([
+      'next build',
+      0,
+    ]);
   });
 
   it('serves the network page when the cache is missing it and the write fails', async () => {
@@ -505,5 +564,84 @@ describe('installWithRecord', () => {
     ).rejects.toThrow('offline');
     expect(deleted).toBe(1);
     expect(registry.records.has(B)).toBe(false);
+  });
+
+  it('installs although its record can be neither read nor written', async () => {
+    const broken = {
+      read: () => Promise.reject(new Error('gone')),
+      write: () => Promise.reject(new Error('QuotaExceededError')),
+      remove: () => Promise.reject(new Error('gone')),
+    };
+    const run = (install: () => Promise<void>): Promise<void> =>
+      installWithRecord({
+        created: true,
+        slot: broken,
+        fresh: { started: 1, tie: 0 },
+        install,
+        deleteCache: noDelete,
+      });
+    await expect(run(ok)).resolves.toBeUndefined();
+    // A failed install still reports its own error.
+    await expect(run(() => Promise.reject(new Error('offline')))).rejects.toThrow('offline');
+  });
+});
+
+/** A storage write over quota. */
+const quota = (): Promise<void> => Promise.reject(new Error('QuotaExceededError'));
+
+describe('readTwice', () => {
+  it('reads again after a failed read, and never keeps a failure', async () => {
+    let calls = 0;
+    const flaky = (): Promise<string> => {
+      calls += 1;
+      return calls === 1 ? Promise.reject(new Error('busy')) : Promise.resolve('a');
+    };
+    expect(await readTwice(flaky)).toEqual({ ok: true, value: 'a' });
+    expect(calls).toBe(2);
+  });
+
+  it('reports a failure after two failed reads, and reads anew next time', async () => {
+    let calls = 0;
+    const broken = (): Promise<string> => {
+      calls += 1;
+      return Promise.reject(new Error('gone'));
+    };
+    expect(await readTwice(broken)).toEqual({ ok: false });
+    expect(await readTwice(broken)).toEqual({ ok: false });
+    expect(calls).toBe(4);
+  });
+});
+
+describe('pageBuilds', () => {
+  it('reads again after a failed lookup instead of keeping it as a miss', async () => {
+    let failing = true;
+    const builds = pageBuilds(() =>
+      failing ? Promise.reject(new Error('busy')) : Promise.resolve('build-a'),
+    );
+    expect(await builds.lookup('page')).toBeNull();
+    failing = false;
+    expect(await builds.lookup('page')).toBe('build-a');
+    // A found record is kept, even when storage fails later.
+    failing = true;
+    expect(await builds.lookup('page')).toBe('build-a');
+  });
+
+  it('knows a page it has just served, and nothing about a request without a page', async () => {
+    const builds = pageBuilds(() => Promise.reject(new Error('gone')));
+    builds.remember('page', 'build-b');
+    expect(await builds.lookup('page')).toBe('build-b');
+    expect(await builds.lookup('')).toBeNull();
+  });
+});
+
+describe('firstOf', () => {
+  it('answers from the first cache that has the file, past one that cannot be read', async () => {
+    const broken = { match: () => Promise.reject(new Error('gone')) };
+    const old = { match: async (url: string) => (url === 'a' ? new Response('old') : undefined) };
+    const own = { match: async (url: string) => (url === 'n' ? undefined : new Response('own')) };
+    const store = firstOf(() => Promise.resolve([broken, old, own]), quota);
+    expect(await (await store.match('a'))?.text()).toBe('old');
+    expect(await (await store.match('b'))?.text()).toBe('own');
+    expect(await store.match('n')).toBeUndefined();
   });
 });

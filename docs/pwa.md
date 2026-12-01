@@ -7,16 +7,16 @@ host (design principle 10).
 
 ## Pieces
 
-| Piece                                                 | Where                                     |
-| ----------------------------------------------------- | ----------------------------------------- |
-| Web app manifest (name, colours, icons)               | `src/pwa/manifest.ts`                     |
-| Service worker                                        | `src/pwa/sw.ts`                           |
-| Precache list, cache names, hash check, Range answers | `src/pwa/precache.ts`, `src/pwa/range.ts` |
-| Request routing (which strategy per request)          | `src/pwa/route.ts`                        |
-| Answering requests (cache, network, refill)           | `src/pwa/serve.ts`                        |
-| Registration (production builds only)                 | `src/pwa/register.ts`                     |
-| Build glue                                            | `pwaPlugin` in `vite.config.ts`           |
-| Icons, favicon, iOS meta tags                         | `index.html`, `art/icon/export/`          |
+| Piece                                                 | Where                                        |
+| ----------------------------------------------------- | -------------------------------------------- |
+| Web app manifest (name, colours, icons)               | `src/pwa/manifest.ts`                        |
+| Service worker                                        | `src/pwa/sw.ts`                              |
+| Precache list, cache names, hash check, Range answers | `src/pwa/precache.ts`, `src/pwa/range.ts`    |
+| Request routing (which strategy per request)          | `src/pwa/route.ts`                           |
+| Answering requests (cache, network, refill)           | `src/pwa/serve.ts`                           |
+| Registration and hand-over (production builds only)   | `src/pwa/register.ts`, `src/pwa/handover.ts` |
+| Build glue                                            | `pwaPlugin` in `vite.config.ts`              |
+| Icons, favicon, iOS meta tags                         | `index.html`, `art/icon/export/`             |
 
 The icons come from the `artist` role (`art/icon/`). The build copies them
 unchanged into `assets/` with hashed names; nothing is resized or redrawn.
@@ -56,7 +56,8 @@ loads with Vite's native config loader (`vite build --configLoader native`).
 
 `sw.js` must be a classic script with no imports: the build fails if it is
 not. Code shared by the page and the worker would be split into a common
-chunk, so `register.ts` does not import from `src/pwa/`.
+chunk, so `register.ts` imports only `handover.ts`, which the worker never
+imports.
 
 ## How the worker answers
 
@@ -86,25 +87,73 @@ chunk, so `register.ts` does not import from `src/pwa/`.
   only if it created them, so failed versions do not pile up and no other
   worker's cache is ever touched; a failed install over an existing cache
   puts that cache's previous record back. A change in `sw.js` alone also gives a new
-  version, so its install downloads every file again into a new cache.
-- **Activate**: deletes the caches of the same scope whose install started
-  before its own, and takes control of the open page. At its start, each
-  install writes when it started (time plus a random tie-breaker) into one
-  registry cache, `naval-i-misia:installs`, also over an existing record:
-  the record is the last install start of that script, so a rollback that
-  installs an earlier script again counts as newer than a version installed
-  in between. A cache of
-  a worker that started installing later (still downloading, or installed
-  and waiting) is therefore kept, so a newer version waiting behind the one
-  that activates still has its files. A cache without a record (made before
-  the registry existed, or whose record was cleared with part of the
-  storage) is never deleted automatically, because its age is unknown. When
-  a refill stores a file and the cache has no record (Cache Storage was
-  cleared and the active worker rebuilds its cache), the worker writes one:
-  its own install start if it still knows it, else the oldest possible
-  record (time 0): only the active worker refills, and it is older than any
-  version installing behind it, so every later version deletes the rebuilt
-  cache. If that write fails, the request is answered anyway.
+  version, so its install downloads every file again into a new cache. A
+  successful install always ends in `skipWaiting()`: the new worker takes
+  over at once. Bookkeeping (the records below) never fails an install: if a
+  record cannot be read or written, the install goes on without it.
+- **Install order**: at its start, each install writes when it started
+  (time plus a random tie-breaker) into one registry cache,
+  `naval-i-misia:installs`, also over an existing record: the record is the
+  last install start of that script, so a rollback that installs an earlier
+  script again counts as newer than a version installed in between. A cache
+  of a worker that started installing later (still downloading) is never
+  deleted by an earlier one, so a newer version installing behind the one in
+  charge keeps its files. A cache without a record (made before the registry
+  existed, or whose record was cleared with part of the storage) is never
+  deleted automatically, because its age is unknown. When a refill stores a
+  file and the cache has no record (Cache Storage was cleared and the active
+  worker rebuilds its cache), the worker writes one: its own install start
+  if it still knows it, else the oldest possible record (time 0). If that
+  write fails, the request is answered anyway.
+- **Page records**: when the worker answers a navigation to the game (from
+  its cache, or from the network if the page is gone from the cache), it
+  first records, in a second registry cache (`naval-i-misia:clients`, keyed
+  by scope and the id of the page being created), that this page belongs to
+  its build, and only then answers. A page from the network is recorded only
+  if its contents match this build's hash: the host may already serve the
+  next build's page, which then gets no record. So every later request of a
+  recorded page finds the record, whenever a newer worker takes over. If the
+  record cannot be written, the page is answered anyway. A record of another
+  scope counts as none (the root deploy's worker passes `/other/` pages to
+  the network).
+- **Pages without a record** (loaded without a worker, as on a first visit;
+  opened in Safari 15, which has no `FetchEvent.resultingClientId`; or whose
+  record could not be written) say themselves which build they run: at start
+  and whenever its worker changes, the page sends its worker the URL of the
+  game script it runs (`import.meta.url`) with the build question (see
+  Updates). That script's name carries a hash of its content, which names
+  every file the game loads. If the page is the game and has no record, the
+  worker records it as a page of the version cache of its scope that has that
+  script: its own if it has it (builds that differ only elsewhere share the
+  script and so every file the page needs), else the only one; of several
+  older ones, or none, it records nothing. An existing record is never
+  changed. Then it cleans up, as the page may have held that up.
+- **Which build answers a request**: a request of a page whose record names
+  this build is answered from this version's cache (refilled from the
+  network as below). For every other page the worker looks in several caches
+  in turn (with `caches.match`, which never recreates a deleted cache): the
+  cache its record names, then every other cache of the scope in the order
+  they were created, this version's last, then the network. Every file a page
+  asks for by itself has a name that stands for one content (a content hash:
+  the game's bundles, images, sounds and the sound index), so it does not
+  matter which cache has it. Only `index.html` and the manifest have names
+  without a hash; a running game asks for neither, and the manifest names
+  hashed icons only. A cache or record that cannot be read is tried once
+  more. A record that was found is kept in memory; a missing record or a
+  failed read is not, the next request reads again.
+- **Activate**: takes control of uncontrolled pages (`clients.claim()`; they
+  then say which build they run, see above), then deletes old caches (below).
+  No failure here fails the activation.
+- **Cleanup**: at activation, at each navigation to the game and after each
+  build question, the worker
+  deletes the caches (with their install records) of versions that started
+  installing before its own, except the latest of them (one older generation
+  is always kept), every cache an open page's record names, the caches of
+  later installs and unrecorded caches. It deletes nothing while an open game
+  page of the scope has no readable record, or when any of this bookkeeping
+  cannot be read. The records of closed pages are removed once they are older
+  than a day (a page is recorded a moment before it counts as open, and some
+  browsers hide a page in their back/forward cache).
 - **Page** (app shell): a navigation to one of the deploy's entry URLs, the
   scope root or its `index.html` (any query string), is answered with the
   precached `index.html`, without asking the network. The cached page always
@@ -164,48 +213,131 @@ Deploy the game on an origin of its own (`https://game.example/`) or under a
 path of its own (`https://example.org/naval/`) that nothing else uses. Every
 page under the worker's scope is a client of the worker, even a page the
 worker does not answer. On a shared origin root, another open page of that
-origin (say `/privacy.html`) therefore keeps a new version waiting until that
-page is closed too, exactly like an open game tab would.
+origin (say `/privacy.html`) is controlled by the worker too: it never holds
+up the cleanup (only game pages need a record), and its requests inside the
+scope go through the worker (its own files are not in the precache, so they
+come from the network).
 
 ## Updates
 
-1. On every start the page registers the worker and asks the browser to check
-   for a new `sw.js` (`registration.update()`; the browser also checks on
-   navigations). `sw.js` is fetched past the HTTP cache
+Every deployed version takes over by itself, without closing a tab or the app:
+once a new build is completely downloaded and checked, its worker takes over
+at once, whatever is open and whatever records exist. A running game is kept
+safe by keeping and finding its files, never by making the new build wait.
+
+1. On every start, and whenever the page becomes visible again (a
+   home-screen app often resumes instead of starting), the page asks the
+   browser to check for a new `sw.js` (`registration.update()`; the browser
+   also checks on navigations). `sw.js` is fetched past the HTTP cache
    (`updateViaCache: 'none'`), and the build changes its bytes whenever any
    file changes, because the precache list with its hashes is inside it.
 2. A new `sw.js` installs in the background: it fetches and hash-checks the
    complete new build into a new cache. If any file is missing or different
-   (a rollout still in progress), the install fails, nothing changes, and
-   the next start tries again.
-3. The new worker then waits. It does not skip waiting, so a running game
-   never loses the files it was built with and nothing is shown on screen.
-4. Once no page under the scope is open (no game page and, on a shared
-   origin root, no other page of that origin), the waiting worker activates,
-   deletes the caches of versions that started installing before it, and
-   serves the new page. Chromium activates it
-   when the last tab closes, and also when a navigation finds a waiting
-   worker and no open page, which covers an installed app started cold
-   after the browser was closed.
+   (a rollout still in progress), the install fails, nothing changes, the
+   page is not reloaded, and the next start tries again.
+3. Once the new build is completely stored, the new worker activates at
+   once (`skipWaiting()`), always. From then on every navigation opens the
+   new build. Open pages keep getting the files of their own build (see
+   "Which build answers a request"), so nothing running breaks.
+4. A page in which play has not begun (no `pointerdown`, `touchstart` or
+   `mousedown` since it loaded, and the cats still sleep: the story can also
+   start by itself, after its hints) reloads once on its own when
+   its controller changes from this deploy's own worker to a newer one, and
+   opens in the new build. A first install taking control is not a change of
+   build, also when the page was controlled before by another deploy's worker
+   whose scope covers it (the root deploy's, for a page under `/other/`).
+   An update can also finish between the fetch of the page's HTML and the
+   start of its script (another tab or the browser ran it); then no
+   `controllerchange` reaches the page. So at its start, and when its
+   worker changes, the page asks its worker a question
+   (`naval-i-misia:build?`, answered on a `MessageChannel`); the answer says whether the page's record
+   names an older build, and if so it reloads the same way (once, only if
+   untouched). Without an answer within 2 seconds nothing happens. The game opens with
+   sleeping cats waiting for a first tap, so this happens in that opening
+   moment. Taps that arrive while the page is reloading are kept from the
+   game. A page in play is never reloaded: it takes the new build at its next
+   reload or start, which then needs no extra reload, because the new worker
+   is already in charge.
+5. No loop: the page marks its automatic reload in `sessionStorage` (one key,
+   `naval-i-misia:auto-reload`, removed by the next load), and a page loaded
+   by an automatic reload never reloads on its own again. So there is at
+   most one automatic reload per load the user started, even on a host that
+   serves a different `sw.js` on every request. Where `sessionStorage`
+   cannot be used, the page never reloads on its own; it takes the new build
+   at its next start.
 
-So a new build becomes active **on the first start after the start that
-downloaded it**: when the build is deployed while the game is closed, start 1
-afterwards still runs the old build and installs the new one, and start 2 runs
-the new build. If the old version is still open in another tab or window,
-or, on a shared origin root, any other page of that origin, the switch waits
-until all of them are closed. Chromium activates the waiting
-worker a moment after the last tab is gone; a tab reopened within that moment
-still becomes a page of the old version, and the switch moves to the start
-after it. Offline, nothing changes until a start that is online.
+So, online, a returning visitor whose cached build is older than the
+host's sees the cached build start at once and, as soon as the new build is
+downloaded and verified (the time one full download takes), one automatic
+reload into the new build. If the child taps first, this visit stays on the
+cached build and the next reload or start opens the new one directly. A
+plain reload of an open page behaves the same as a start. Offline, the cached
+build starts and nothing changes until a start that is online.
+
+The start never waits for the network: the entry page always comes from the
+cache (see How the worker answers), so a stalled or slow host cannot hold up
+the start at all; it can only delay the hand-over to the moment the new build
+is completely downloaded.
+
+Why this is safe although earlier versions avoided `skipWaiting()` on
+purpose: a new worker that activates under a running game used to mean
+that the game's later requests (say, sounds loaded on demand) were answered
+from the new build's cache, or failed because the old cache was deleted.
+Now a page gets the files of the build its record names (written when the
+page was served, so nothing depends on the worker's memory or on the moment
+of the take-over), a page without a record finds its hashed files in the
+other caches, and the previous build's cache, every cache an open page uses
+and, while any open page is unknown, every cache stays. What it costs: the
+previous build's cache stays on the device until the next build takes over.
+
+The first deploy of this hand-over, over a worker without any page records,
+takes over at once like every other one. Only the old page itself does not
+know how to reload: it shows the new build after one reload or reopening,
+without closing a tab.
+
+Known limits of this design:
+
+- The manifest, which the browser may read again while the game runs, can
+  come from another build's cache for a page whose build the worker does not
+  know. Nothing else is read under a name without a hash.
+- A page of a version from before the build question, loaded without this
+  worker, stays without a record until it is reloaded.
+- A page without a record stays so while two older builds that share its
+  script are kept; it still finds its files, see the next point.
+- While an open game page has no readable record, nothing is deleted; with
+  many deploys in that time the caches add up. Caches without an install
+  record are never deleted.
+- A page in the back/forward cache may be hidden from the worker. Its record
+  is kept for a day, but its cache only as the previous generation.
+- A page in play keeps its build until its next reload or start, also when an
+  installed app is resumed from the background mid-play.
+- If the child taps before the new build is downloaded, that visit stays on
+  the old build. Where `sessionStorage` cannot be used, no page reloads on its
+  own.
+- If the browser evicts an old cache, its open page falls back to the network,
+  where the old files may be gone.
+- Two overlapping updates: a cleanup can delete the cache that a rollback is
+  installing into at the same moment.
 
 ## Audio
 
-If the build contains an `audio/` folder (MP3s and `audio/index.json`), it is
-precached like everything else. It must come from the public folder
-(`public/audio/`) or be emitted into the bundle by a plugin
-(`this.emitFile`); files copied into the output directory some other way are
-not in the list, because the list is built from what the build wrote, not
-from a scan of the output directory.
+If the build has exported sound, its `audio/` folder (the MP3s and the sound
+index) is precached like everything else. The build ships the index under a
+name with a hash of its content, `audio/index-<hash>.json`, and compiles that
+name into the game, so a page can never be given the index of another build.
+Name and file come from one read per build (also per rebuild of
+`vite build --watch`), made after the sound guard's check for links.
+`audio/index.json` is not shipped (the export writes it to `public/audio/`, and
+the dev server serves it there): a page of a version that still used that name
+read it at its start and finds it in its own build's cache. Such a page
+misses it only if it has no cached copy (a first visit that is loading at the
+very moment of that deploy, or an evicted cache); it then stays silent until
+it is reloaded.
+
+Other audio must come from the public folder (`public/`) or be emitted into
+the bundle by a plugin (`this.emitFile`); files copied into the output
+directory some other way are not in the list, because the list is built from
+what the build wrote, not from a scan of the output directory.
 
 ## Checks
 
@@ -228,7 +360,8 @@ from a scan of the output directory.
   game with `--base /other/` into `.e2e-dist/other/` (the e2e builds are
   staged in `.e2e-dist/`, never in `dist/`), so one origin serves two
   deploys: the sub-path deploy's parsed app id is `…/other/`, and after
-  visiting `/` and then `/other/` both caches exist and both deploys start
+  visiting `/` and then `/other/` both caches exist, the `/other/` page did not
+  reload when its own worker took over from the root one, and both deploys start
   offline. Further tests:
   - a worker fetch of the game script answered with an HTML page fails the
     install, nothing wrong is cached and no cache of the failed install is
@@ -261,14 +394,65 @@ from a scan of the output directory.
   and the matching precache list in `sw.js`), without a second build:
   - partial rollout: the host serves the next `index.html` and `sw.js` but
     not the next game script; reloading and reopening still show the cached
-    game, the host never sees a page request, and the next worker's install
-    fails;
-  - update after closing the page: with the next build on the host, start 1
-    shows the old build and installs the new one (waiting); the tab is
-    closed, the test waits until the waiting worker has activated, and
-    start 2 in a new tab shows the new build;
-  - update after a cold start: the same with a persistent browser profile that
-    is closed and launched again for each start.
+    game, the host never sees a page request, the next worker's install
+    fails, the old worker stays in charge and no page reloads;
+  - a returning visitor online: with the next build on the host, the next
+    visit shows the new build after exactly one automatic reload, with no
+    tap, reload or closed tab; afterwards the new and the previous build's
+    caches are left, and after a further deploy the oldest one goes;
+  - the same in one cold start of a persistent browser profile (an installed
+    app started from the home screen);
+  - a reload of an open game in play lands in the new build;
+  - a game in play (tapped once) is not reloaded when the next build
+    activates, and its fetch of `index.html` still gets its own build's page
+    (the only file in which the two builds differ), while a page opened in
+    another tab gets the new build at once; asked the build question, the
+    worker tells the old page that it is served from the older build's cache
+    and the new page that it is not (what a page checks at its start); after
+    the worker is stopped and starts again (nothing kept in its memory) the
+    old page still gets its own build; its reload lands in the new build
+    directly, and the previous build's cache stays;
+  - offline (page and host unreachable), the cached build starts although a
+    new one is deployed, and nothing reloads;
+  - a new worker whose install hangs (the host never answers its fetch of the
+    page) does not hold up the start: the cached build runs and nothing
+    reloads;
+  - a host that serves a different `sw.js` on every request causes exactly
+    one automatic reload: the reloaded page sees yet another worker activate
+    and stays;
+  - a game whose story started by itself, without any input, is not reloaded
+    when the next build activates;
+  - a game in play keeps its build, also offline, when an install that never
+    activated (its cache and a newer install record, made by the test) lies
+    between its build and the next one;
+  - a page under `/other/` that the root deploy's updated worker took over
+    (while `/other/` could not install yet) and that `/other/`'s own worker
+    took over afterwards keeps its `/other/` build when `/other/` updates. The
+    test host serves the `/other/` deploy too, so its builds can be swapped;
+  - over a worker from before page records, and over the current worker with
+    all records cleared, with a game in play open: a new build takes over at
+    once, the game is not reloaded and still gets a sound and an asset of its
+    own build that it has not loaded yet and the host no longer has, and its
+    own version of a file both builds have, online and offline, also after a second
+    update; a page opened in between gets the new build, and a reload of the
+    same tab shows the newest one with its own files.
 
-- Not automated: the install prompt on a real Android device and "Add to Home
-  Screen" on iOS.
+  Unit tests (`src/pwa/handover.test.ts`, `src/pwa/register.test.ts`,
+  `src/pwa/precache.test.ts`,
+  `src/pwa/serve.test.ts`) cover the reload decision and its guard, that a
+  page is recorded before it is answered, which build a record names, that a
+  failed read is tried once more and never kept, how caches are searched in
+  turn and which caches stay. `src/pwa/sw.test.ts` runs the real
+  worker against a fake Cache Storage that can fail: take-over without any
+  records, with failing record writes and reads (nothing is deleted), a page
+  opened between the next build's install and its activation, a restarted
+  worker, a short read failure, and pages that say themselves which build they
+  run, with and without `resultingClientId`. Not reproduced in the e2e tests: a failing
+  storage read or write, and an update that finishes between a page's HTML
+  and its script (holding back a page's script at the test host did not work
+  reliably). The worker's answer that the page relies on at its start is
+  checked end to end.
+
+- Not automated: the install prompt on a real Android device, "Add to Home
+  Screen" on iOS, and the hand-over in Safari (iOS, iPadOS, macOS) and on a
+  real Android device; the e2e tests run in Chromium only.

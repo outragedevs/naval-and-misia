@@ -3,7 +3,7 @@
  * `dist/`, hidden folders included, so a build while `npm run sound:export`
  * runs, or after one was interrupted, could ship its lock, a working folder
  * or a file no index names. The rule is checked on the result: after Vite
- * has written the build, `dist/audio/` must hold exactly `index.json` and the
+ * has written the build, `dist/audio/` must hold exactly the index and the
  * files it names (`distAudioProblems`), or the build fails. A quick check of
  * `public/audio/` at the start (`unfinishedExportProblem`) fails early in the
  * common case. Both run in `vite.config.ts`, for builds only; the dev server
@@ -78,8 +78,16 @@ const SHA256_HEX = /^[0-9a-f]{64}$/;
 /** An exported file name: `<name>.<12 hex>.mp3`; group 2 is the version. */
 const VERSIONED_FILE = /^([a-z0-9][a-z0-9-]*)\.([0-9a-f]{12})\.mp3$/;
 
-/** The index file the game reads; the only entry besides the files it names. */
+/** The index file the export writes into `public/audio/` (the dev server's index). */
 export const AUDIO_INDEX = 'index.json';
+
+/**
+ * The name a build ships the index under, from the SHA-256 (hex) of its
+ * content: one name never stands for the indexes of two builds.
+ */
+export function builtIndexName(hash: string): string {
+  return `index-${hash.slice(0, 12)}.json`;
+}
 
 /**
  * The version an exported file's name must carry: a short hash of the
@@ -101,7 +109,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * What is wrong with the built audio folder (`dist/audio/`), one line per
- * offending entry; empty when it is exactly `index.json` plus the files that
+ * offending entry; empty when it is exactly the index (`indexName`) plus the files that
  * index names, each present and each carrying the version its index entry
  * gives (`version`). Anything else fails: the export's lock or a working
  * folder copied mid-export, a file no index names (an orphan of an
@@ -115,7 +123,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * from the index that the game actually plays (`USED_CUES`): an index of
  * another version or format, or one with only cues the game never asks for,
  * would leave the game silent. `entries` lists the folder (null when there is none), `indexText`
- * is the content of its `index.json` (null when it has none).
+ * is the content of its index (null when it has none).
  *
  * The result must also match how the game was built (`soundExported`, the
  * flag the bundle reads, set from whether `public/audio/index.json` existed
@@ -127,6 +135,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  */
 export function distAudioProblems({
   entries,
+  indexName = AUDIO_INDEX,
   indexText,
   version,
   hashOf,
@@ -135,6 +144,8 @@ export function distAudioProblems({
   soundExported,
 }: {
   readonly entries: readonly AudioEntry[] | null;
+  /** The name of the index in the folder (see `builtIndexName`). */
+  readonly indexName?: string;
   readonly indexText: string | null;
   readonly version: FileVersion;
   /** SHA-256 (hex) of the content of the regular file `name` in the folder. */
@@ -167,7 +178,7 @@ export function distAudioProblems({
   const regular = new Set(entries.filter((entry) => entry.file).map((entry) => entry.name));
   const named = new Set<string>();
   if (indexText === null) {
-    problems.push(`${AUDIO_INDEX}: missing`);
+    problems.push(`${indexName}: missing`);
   } else {
     let index: unknown;
     try {
@@ -178,15 +189,15 @@ export function distAudioProblems({
     const recipe = isRecord(index) ? index.recipe : undefined;
     const cues = isRecord(index) ? index.cues : undefined;
     if (typeof recipe !== 'string' || !isRecord(cues)) {
-      problems.push(`${AUDIO_INDEX}: not an audio index`);
+      problems.push(`${indexName}: not an audio index`);
     } else {
       const catalog = readIndex(index);
       if (catalog.size === 0) {
         problems.push(
-          `${AUDIO_INDEX}: the game reads no playable cue from it (unsupported version or format?)`,
+          `${indexName}: the game reads no playable cue from it (unsupported version or format?)`,
         );
       } else if (!usedCues.some((cue) => catalog.has(cue))) {
-        problems.push(`${AUDIO_INDEX}: it holds none of the cues the game plays`);
+        problems.push(`${indexName}: it holds none of the cues the game plays`);
       }
       for (const [id, cue] of Object.entries(cues)) {
         const variants = isRecord(cue) && Array.isArray(cue.variants) ? cue.variants : [];
@@ -194,7 +205,7 @@ export function distAudioProblems({
           const file = isRecord(variant) ? variant.file : undefined;
           const source = isRecord(variant) ? variant.source : undefined;
           if (typeof file !== 'string' || typeof source !== 'string' || !isRecord(cue)) {
-            problems.push(`${AUDIO_INDEX}: cue ${id} lists a variant without file and source`);
+            problems.push(`${indexName}: cue ${id} lists a variant without file and source`);
             continue;
           }
           named.add(file);
@@ -216,7 +227,7 @@ export function distAudioProblems({
   for (const { name, file } of [...entries].sort((a, b) => (a.name < b.name ? -1 : 1))) {
     if (!file) {
       problems.push(`${name}: not a regular file`);
-    } else if (name !== AUDIO_INDEX && !named.has(name)) {
+    } else if (name !== indexName && !named.has(name)) {
       problems.push(`${name}: not named by the index`);
     }
   }

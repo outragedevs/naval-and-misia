@@ -9,6 +9,7 @@
  * index arrives if the tap came first. What the child does before both are
  * ready waits (see `pending.ts`), so the first tap is not silent.
  */
+import { SOUND_INDEX } from 'virtual:sound-index';
 import type { CatName } from '../game/art';
 import { cueUrls, parseSoundIndex } from './catalog';
 import { SoundEngine } from './engine';
@@ -60,7 +61,7 @@ function dispatch(event: SoundEvent): void {
 
 async function loadIndex(): Promise<void> {
   try {
-    const response = await fetch(`${AUDIO_BASE}index.json`);
+    const response = await fetch(`${AUDIO_BASE}${SOUND_INDEX}`);
     if (!response.ok) {
       index = 'failed';
       return;
