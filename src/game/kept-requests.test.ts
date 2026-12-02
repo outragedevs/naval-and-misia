@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { BowlTiming, ShareBeat, TREATS } from './bowl';
-import { PatchTiming, SunPatchBeat } from './patch';
+import { GoodNightBeat, NightTiming } from './night';
+import { CATCHES, PatchTiming, SunPatchBeat } from './patch';
+import { latestEnd, NO_TAP_REST, restAfterPatchWait } from './session';
 import type { Beat, StoryEffect, StoryReport, StoryTap } from './story';
 import { TapQueue } from './tap-queue';
 
 /**
- * Scenes 5 and 6: what the child asked of its cat, a request to the story (a
+ * Scenes 5 to 7: what the child asked of its cat, a request to the story (a
  * chase, a bite, the sharing) or a walk of free play, comes in the order it
  * was asked for, whatever runs at the moment. A table of every moment of both
  * scenes × every row of one to three taps, each played with the real beat and the
@@ -13,12 +15,13 @@ import { TapQueue } from './tap-queue';
  * turnPartOver, walksWait, supersede) round them.
  */
 
-type Kind = 'floor' | 'patch' | 'bowl' | 'companion';
+type Kind = 'floor' | 'patch' | 'bowl' | 'companion' | 'rug';
 
 const TAPS: Readonly<Record<Exclude<Kind, 'floor'>, StoryTap>> = {
   patch: { kind: 'sun-patch' },
   bowl: { kind: 'bowl' },
   companion: { kind: 'cat', cat: 'misia' },
+  rug: { kind: 'rug' },
 };
 
 /** What a walk or a step of the child's cat (Naval) did, in order. */
@@ -42,6 +45,8 @@ class Room {
   private due: { readonly at: number; readonly run: () => void }[] = [];
   private left = TREATS;
   bowlSeen = false;
+  /** Where in `events` the story started a chase or the sharing by itself (no tap asked). */
+  readonly selfStarts: number[] = [];
 
   constructor(readonly beat: Beat) {
     this.take(beat.enter(0), undefined);
@@ -123,6 +128,9 @@ class Room {
         });
       },
       chase: () => {
+        if (tap === undefined) {
+          this.selfStarts.push(this.events.length);
+        }
         ordered();
         this.request('chase', () => {
           this.later(800, () => {
@@ -172,12 +180,25 @@ class Room {
         });
       },
       share: () => {
+        if (tap === undefined) {
+          this.selfStarts.push(this.events.length);
+        }
         ordered();
         this.request('share', () => {
           this.later(2_000, () => {
             this.left = 0;
             this.report({ kind: 'treat-eaten', left: 0 });
             this.report({ kind: 'shared' });
+            this.turnOver();
+          });
+        });
+      },
+      'night-rest': () => {
+        accepted = tap !== undefined;
+        this.queue.takeOver('naval');
+        this.request('rest', () => {
+          this.later(6_000, () => {
+            this.report({ kind: 'cats-asleep' });
             this.turnOver();
           });
         });
@@ -212,7 +233,7 @@ class Room {
       // Taken, also if the beat should forget to say so (tap-kept).
       return { seq, accepted: took || (!owed && (this.beat.owesStep?.() ?? false)) };
     }
-    if (this.walksWait()) {
+    if (this.walksWait() || this.queue.isTaken('naval')) {
       this.queue.intend('naval', { seq });
     } else {
       this.startWalk(seq);
@@ -365,19 +386,24 @@ const STEP: Readonly<Record<Exclude<Kind, 'floor'>, string>> = {
   patch: 'chase',
   bowl: 'bite',
   companion: 'share',
+  rug: 'rest',
 };
 
+/** The kinds of taps in scenes 5 and 6. */
 const KINDS: readonly Kind[] = ['floor', 'patch', 'bowl', 'companion'];
 
 /** Every row of one, two and three taps. */
-const ROWS: readonly (readonly Kind[])[] = [1, 2, 3].flatMap((length) =>
-  Array.from({ length: KINDS.length ** length }, (_, n) =>
-    Array.from(
-      { length },
-      (__, i) => KINDS[Math.floor(n / KINDS.length ** i) % KINDS.length] ?? 'floor',
+const rowsOf = (kinds: readonly Kind[]): readonly (readonly Kind[])[] =>
+  [1, 2, 3].flatMap((length) =>
+    Array.from({ length: kinds.length ** length }, (_, n) =>
+      Array.from(
+        { length },
+        (__, i) => kinds[Math.floor(n / kinds.length ** i) % kinds.length] ?? 'floor',
+      ),
     ),
-  ),
-);
+  );
+
+const ROWS = rowsOf(KINDS);
 
 /**
  * Plays a row of taps to its end and says what went wrong, or undefined when
@@ -387,7 +413,12 @@ const ROWS: readonly (readonly Kind[])[] = [1, 2, 3].flatMap((length) =>
  * last of them is made after it, uncut by it; an older walk never comes
  * after a newer request; a request the story refused drops nothing.
  */
-function play(room: Room, row: readonly Kind[], pause: number): string[] | undefined {
+function play(
+  room: Room,
+  row: readonly Kind[],
+  pause: number,
+  selfStartsCut = false,
+): string[] | undefined {
   const taps: { kind: Kind; seq: number; accepted: boolean; from: number }[] = [];
   for (const kind of row) {
     if (taps.length > 0) {
@@ -432,7 +463,12 @@ function play(room: Room, row: readonly Kind[], pause: number): string[] | undef
     if (last && walk(newest.seq, 'start') < over) {
       wrong.push('the newest walk did not wait for the older request');
     }
-    if (last && walk(newest.seq, 'cut') !== -1) {
+    const cut = walk(newest.seq, 'cut');
+    // Around the gate the story may start its step by itself, as with no
+    // tap: that takes the cats, cutting a walk under way (never one a
+    // refused tap dropped: that one would never be made at all).
+    const bySelf = selfStartsCut && room.selfStarts.some((at) => at <= cut);
+    if (last && cut !== -1 && !bySelf) {
       wrong.push('the newest walk was cut short');
     }
   }
@@ -449,11 +485,11 @@ function play(room: Room, row: readonly Kind[], pause: number): string[] | undef
 }
 
 /** Every row of taps the child can make at the moment `make` makes. */
-function rowsAt(make: () => Room): string[] {
+function rowsAt(make: () => Room, selfStartsCut = false): string[] {
   let played = 0;
   const wrong = ROWS.flatMap((row) =>
     [0, 150].flatMap((pause) => {
-      const result = play(make(), row, pause);
+      const result = play(make(), row, pause, selfStartsCut);
       played += result ? 1 : 0;
       return (result ?? []).map((why) => `${row.join(', ')} (${pause} ms apart): ${why}`);
     }),
@@ -464,5 +500,151 @@ function rowsAt(make: () => Room): string[] {
 describe('requests to the story and walks come in the order they were asked for', () => {
   it.each(Object.entries(MOMENTS))('%s', (_moment, make) => {
     expect(rowsAt(make)).toEqual([]);
+  });
+});
+
+/** A patch wait's gate with `catches` made, and the bowl's (session.ts). */
+const patchGate = (catches: number): number =>
+  latestEnd(restAfterPatchWait(catches, CATCHES, PatchTiming.selfAgain));
+const BOWL_GATE = latestEnd(NO_TAP_REST.afterBowlWait);
+
+/**
+ * Moments around the session's gate: the room ran late, so the moment comes
+ * just before its gate, at it or just after (the beat not yet updated since).
+ * A tap the gate refuses is only heard: it keeps nothing and drops no walk.
+ */
+const GATE_MOMENTS: Readonly<Record<string, () => Room>> = Object.fromEntries(
+  (
+    [
+      ['the patch waits', MOMENTS['the patch waits'], patchGate(0)],
+      [
+        'the patch slips away, the chase still runs',
+        MOMENTS['the patch slips away, the chase still runs'],
+        patchGate(1),
+      ],
+      ['the bowl waits', MOMENTS['the bowl waits'], BOWL_GATE],
+      ['a bite goes to the bowl', MOMENTS['a bite goes to the bowl'], BOWL_GATE],
+    ] as const
+  ).flatMap(([moment, make, gate]) =>
+    [-150, 0, 150].map((offset) => [
+      `${moment}, ${offset} ms from its gate`,
+      () => {
+        const room = (make ?? (() => patchRoom().room))();
+        room.now = gate + offset;
+        return room;
+      },
+    ]),
+  ),
+);
+
+describe('around the session gate, a refused tap keeps nothing and drops no walk', () => {
+  it.each(Object.entries(GATE_MOMENTS))('%s', (_moment, make) => {
+    expect(rowsAt(make, true)).toEqual([]);
+  });
+
+  it('refuses taps past the gate: they are only heard', () => {
+    // Past the gate a tap on the waiting patch or bowl is no request at all.
+    const patch = GATE_MOMENTS['the patch waits, 150 ms from its gate']?.();
+    expect(patch?.tap('patch').accepted).toBe(false);
+    const bowl = GATE_MOMENTS['the bowl waits, 150 ms from its gate']?.();
+    expect(bowl?.tap('bowl').accepted).toBe(false);
+    // Nor is one kept while a bite or a glide is under way.
+    const eating = GATE_MOMENTS['a bite goes to the bowl, 150 ms from its gate']?.();
+    expect(eating?.tap('bowl').accepted).toBe(false);
+    const gliding =
+      GATE_MOMENTS['the patch slips away, the chase still runs, 150 ms from its gate']?.();
+    expect(gliding?.tap('patch').accepted).toBe(false);
+    // Just before it, still taken.
+    const early = GATE_MOMENTS['the bowl waits, -150 ms from its gate']?.();
+    expect(early?.tap('bowl').accepted).toBe(true);
+  });
+});
+
+/** Scene 7, put at a moment; its taps: the floor, the rug, the other cat. */
+const NIGHT_MOMENTS: Readonly<Record<string, () => Room>> = {
+  'free play before the evening': () => nightRoom().run(1_000),
+  'the evening': () => nightRoom().run(NightTiming.free + 100),
+  'the evening, a walk under way': () => {
+    const room = nightRoom().run(NightTiming.free + 100);
+    room.tap('floor');
+    return room.run(100);
+  },
+  'the cats are on their way to the rug by themselves': () => {
+    const room = nightRoom();
+    return room.until(() => room.stepRuns('rest')).run(100);
+  },
+  'the cats sleep': () => {
+    const room = nightRoom();
+    room.until(() => room.stepRuns('rest'));
+    return room.until(() => !room.stepRuns('rest')).run(100);
+  },
+};
+
+function nightRoom(): Room {
+  const at = { x: 0, y: 0 };
+  return new Room(
+    new GoodNightBeat({ window: at, place: at, out: () => at }, undefined, undefined, 0),
+  );
+}
+
+/**
+ * Plays a row of taps in scene 7 and says what went wrong: the first tap on
+ * the rug or the other cat in the evening brings the rest on, once, and from
+ * then on no walk starts or goes on, older or newer; any other tap on them is
+ * free play's and drops nothing: the newest walk is made.
+ */
+function playNight(room: Room, row: readonly Kind[], pause: number): string[] {
+  const wrong: string[] = [];
+  const resting = (): number =>
+    room.events.findIndex(
+      ({ what, of, how }) => what === 'step' && of === 'rest' && how === 'start',
+    );
+  let newest: number | undefined;
+  for (const [i, kind] of row.entries()) {
+    room.run(i > 0 ? pause : 0);
+    const rests = resting() !== -1;
+    const takes = room.can(kind) && kind !== 'floor';
+    // A rug tap the story does not take is a floor tap like any other.
+    if (takes || kind !== 'companion') {
+      const { seq, accepted } = room.tap(takes ? kind : 'floor');
+      newest = takes ? newest : seq;
+      if (takes && !rests && !accepted) {
+        wrong.push(`the ${kind} tap brought no rest`);
+      }
+    }
+  }
+  room.run(8_000);
+  const { events } = room;
+  const from = resting();
+  if (from === -1) {
+    const made = events.some(
+      ({ what, of, how }) => what === 'walk' && of === newest && how === 'end',
+    );
+    if (newest !== undefined && !made) {
+      wrong.push('the newest walk was never made');
+    }
+    return wrong;
+  }
+  const after = events.slice(from + 1);
+  if (after.some(({ what }) => what === 'walk')) {
+    wrong.push('a walk after the cats were sent to the rug');
+  }
+  if (events.filter(({ of, how }) => of === 'rest' && how === 'start').length !== 1) {
+    wrong.push('more than one rest');
+  }
+  if (!after.some(({ of, how }) => of === 'rest' && how === 'end')) {
+    wrong.push('the rest was never over');
+  }
+  return wrong;
+}
+
+describe('bedtime takes both cats over, and keeps no walk', () => {
+  it.each(Object.entries(NIGHT_MOMENTS))('%s', (_moment, make) => {
+    const wrong = rowsOf(['floor', 'rug', 'companion']).flatMap((row) =>
+      [0, 150].flatMap((pause) =>
+        playNight(make(), row, pause).map((why) => `${row.join(', ')} (${pause} ms): ${why}`),
+      ),
+    );
+    expect(wrong).toEqual([]);
   });
 });

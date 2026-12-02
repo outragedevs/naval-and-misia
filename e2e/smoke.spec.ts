@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import type { RendererMetadata } from '../playwright.config';
-import { longestWait } from '../src/game/glasses';
+import { GlassesTiming, longestWait } from '../src/game/glasses';
+import { FREE_PLAY_STRETCH } from '../src/game/story';
 import { longestBowlWait } from '../src/game/bowl';
 import { CATCHES, longestPatchWait } from '../src/game/patch';
 import { ComfortTiming, longestComfortWait } from '../src/game/sun';
@@ -231,6 +232,14 @@ const FIRST_RENDER = { timeout: 30_000 };
 const SAMPLE_BUDGET = { timeout: 40_000 };
 
 /**
+ * A poll on the stopped clock whose every sample lets game time pass itself:
+ * the game waits for the next sample, not for the wall clock, so the poll
+ * keeps the 100 ms pause of its first retry for all of them. Playwright's
+ * default pauses grow to 1 s, which made a poll of 20 samples sleep 17 s.
+ */
+const STEPPED_POLL = { ...SAMPLE_BUDGET, intervals: [100] };
+
+/**
  * CPU slowdown factor for reproducing a slow CI runner locally, e.g.
  * `E2E_CPU_THROTTLE=6 npx playwright test`. Unset: full speed.
  */
@@ -336,7 +345,7 @@ async function pollOnStoppedClock(page: Page, check: () => Promise<boolean>): Pr
       }
       await advance(page, 200);
       return false;
-    }, SAMPLE_BUDGET)
+    }, STEPPED_POLL)
     .toBe(true);
 }
 
@@ -1121,7 +1130,7 @@ test.describe('free cat play: the room answers taps', () => {
 const isHelenkaDress = (c: Rgb): boolean => colorDistance(c, Color.helenkaDress) < NEAR;
 
 /** Game time from the story letting her in until she stands (door 0.9 s, walk up to 7 s). */
-const HELENKA_IN = 12_000;
+const HELENKA_IN = 12_000 + FREE_PLAY_STRETCH.quiet;
 
 /** Pixels of her dress where she stands, from one screenshot. */
 async function helenkaThere(look: ReturnType<typeof framed>): Promise<number> {
@@ -1220,7 +1229,8 @@ test.describe('Mrs Helenka', () => {
     // edge: first in view about 3.1 s after the cup's tap (measured), but
     // about 1.9 s after it if the cup counted at its tap. One sample between.
     await playThree(page, canvas, view);
-    await advance(page, 2_600);
+    // The child has picked a cat and played: free play holds its quiet time first.
+    await advance(page, 2_600 + FREE_PLAY_STRETCH.quiet);
     const band = { x: 1150, y: 440, width: 850, height: 180 };
     expect((await whereIn(page, canvas, view, band, isHelenkaDress)).count).toBe(0);
     await advance(page, HELENKA_IN);
@@ -1245,7 +1255,8 @@ test.describe('Mrs Helenka', () => {
     await playThree(page, canvas, view);
     await advance(page, 800);
     await tapArt(page, canvas, view, CUP_ROLLING);
-    await advance(page, 2_180);
+    // The child has picked a cat and played: free play holds its quiet time first.
+    await advance(page, 2_180 + FREE_PLAY_STRETCH.quiet);
     const band = { x: 1150, y: 440, width: 850, height: 180 };
     expect((await whereIn(page, canvas, view, band, isHelenkaDress)).count).toBe(0);
     await advance(page, HELENKA_IN);
@@ -1349,8 +1360,9 @@ test.describe('Mrs Helenka', () => {
 
     // She is let in (door 0.9 s, then a walk of about 6 s from the right
     // edge); Naval is sent to the far right a little later (about 2.5 s).
+    // (After free play's quiet time: the child has picked a cat and played.)
     await playThree(page, canvas, view);
-    await advance(page, 2_500);
+    await advance(page, 2_500 + FREE_PLAY_STRETCH.quiet);
     await tapArt(page, canvas, view, Probe.floorRight);
     await advance(page, 1_000);
     /** Her dress row and Naval's body row, from one screenshot each. */
@@ -1375,12 +1387,14 @@ test.describe('Mrs Helenka', () => {
     expect(Math.abs(hidden.helenka.x - before.helenka.x)).toBeLessThan(8);
     expect(Math.abs(hidden.naval.x - before.naval.x)).toBeLessThan(8);
 
-    // Shown again: both go on from where they were (one 20 ms frame later)...
+    // Shown again: both go on from where they were (one frame later; the
+    // first frame after showing may be a longer one, by load, but never the
+    // hidden 10 s, which would be hundreds of units)...
     await setPageHidden(page, false);
     await advance(page, 0);
     const back = await where();
-    expect(Math.abs(back.helenka.x - before.helenka.x)).toBeLessThan(15);
-    expect(Math.abs(back.naval.x - before.naval.x)).toBeLessThan(15);
+    expect(Math.abs(back.helenka.x - before.helenka.x)).toBeLessThan(30);
+    expect(Math.abs(back.naval.x - before.naval.x)).toBeLessThan(30);
 
     // ...and finish: she stands at the dresser, he at the far right.
     await advance(page, HELENKA_IN);
@@ -1909,6 +1923,32 @@ async function handState(page: Page) {
   });
 }
 
+/**
+ * In one read: whether Mrs Helenka wears her glasses, the glasses in her hand
+ * and Misia (see {@link handState}), and whether the story's turn holds.
+ */
+async function putOnStep(page: Page) {
+  return page.evaluate(() => {
+    const room = window.capturedGame?.scene.getScene('Room');
+    const held = room?.children.getByName('glasses-held');
+    const misia = room?.children.getByName('rig:misia');
+    if (!held || !misia) {
+      throw new Error('scene 2 objects missing');
+    }
+    const g = held.getBounds();
+    const m = misia.getBounds();
+    return {
+      wears: room?.helenka?.wearing === true,
+      storyTurn: room?.storyTurn === true,
+      hand: {
+        held: held.visible,
+        glasses: { x: g.x, y: g.y, width: g.width, height: g.height },
+        misia: { x: m.x, y: m.y, width: m.width, height: m.height },
+      },
+    };
+  });
+}
+
 /** A cat's ground point as drawn now (RigView names its container `rig:<name>`). */
 async function groundOf(page: Page, name: 'naval' | 'misia') {
   return page.evaluate((cat) => {
@@ -1934,6 +1974,17 @@ async function turnState(page: Page, name: 'naval' | 'misia') {
 }
 
 type TurnState = Awaited<ReturnType<typeof turnState>>;
+
+/** In one read: whether the story's turn holds, and how many sound events the game has dispatched. */
+async function turnStep(page: Page): Promise<{ storyTurn: boolean; events: number }> {
+  return page.evaluate(() => {
+    const events: unknown = Reflect.get(window, 'e2eSoundEvents');
+    return {
+      storyTurn: window.capturedGame?.scene.getScene('Room')?.storyTurn === true,
+      events: Array.isArray(events) ? events.length : 0,
+    };
+  });
+}
 
 /** Steps the stopped clock frame by frame until `check` passes (at most `frames` frames). */
 async function untilState(
@@ -2419,7 +2470,13 @@ test.describe('scene 0: the wake-up', () => {
 test('takes a host that answers the missing audio index with its page for a build without sound', async ({
   page,
 }) => {
-  await hideSoundExport(page);
+  // Hidden from the whole context, the worker included: a page route never
+  // sees a request the worker answers from its cache, and once the worker
+  // controls the page (its install may finish while the game opens), it
+  // would serve the real index the build precached. Through the context
+  // route the worker's install meets the host's page too, as on such a
+  // host, so it never installs.
+  await hideSoundExport(page.context());
   await openGame(page, viewports[2] ?? { width: 1280, height: 800 });
   expect(await exportedCueFiles(page, ['n-pick-naval'])).toBeNull();
 });
@@ -2873,7 +2930,7 @@ test.describe('scene 2: the glasses', () => {
           last = state;
           await advance(page, 50);
           return false;
-        }, SAMPLE_BUDGET)
+        }, STEPPED_POLL)
         .toBe(true);
       expect(last).toBeDefined();
       if (last) {
@@ -3400,17 +3457,23 @@ test.describe('scene 2: the glasses', () => {
     await advance(page, 300);
     await tapArt(page, canvas, view, NAVAL_SENT);
     await advance(page, 16);
-    let before = (await soundEvents(page)).length;
-    let state = await turnState(page, 'naval');
-    for (let frame = 0; frame < 2_000 && state.storyTurn; frame++) {
-      // oxlint-disable-next-line no-await-in-loop -- the record just before each frame
-      before = (await soundEvents(page)).length;
+    // Frame by frame with drawing off (each drawn frame costs about 0.3 s on
+    // a software-GL runner), one read per frame: the record and the turn.
+    let before = 0;
+    let step = await turnStep(page);
+    // His step is under way: the turn the tap waits for is running.
+    expect(step.storyTurn).toBe(true);
+    await drawing(page, false);
+    for (let frame = 0; frame < 4_000 && step.storyTurn; frame++) {
+      // The record just before this frame is the one read after the last.
+      before = step.events;
       // oxlint-disable-next-line no-await-in-loop -- frame by frame on the stopped clock
-      await advance(page, 16);
+      await page.clock.runFor(16);
       // oxlint-disable-next-line no-await-in-loop -- read after each frame
-      state = await turnState(page, 'naval');
+      step = await turnStep(page);
     }
-    expect(state.storyTurn).toBe(false);
+    await drawing(page, true);
+    expect(step.storyTurn).toBe(false);
     // In the frame the turn ended his walk started, with fresh footsteps.
     const fresh = (await soundEvents(page)).slice(before);
     expect(fresh).toContainEqual({ type: 'walk-start', cat: 'naval' });
@@ -3442,20 +3505,22 @@ test.describe('scene 2: the glasses', () => {
     expect(kept.queued).toBe(kept.tapSeq);
     // Frame by frame up to the put-on: the turn holds her tap all along, and
     // in the last frame before it the glasses in the hand are uncovered.
+    // Drawing is off for the frames (each drawn frame costs about 0.3 s on a
+    // software-GL runner), and each frame is read in one round trip.
     let last: Awaited<ReturnType<typeof handState>> | undefined;
     let lastTurn = false;
-    for (let frame = 0; frame < 2_000; frame++) {
-      // oxlint-disable-next-line no-await-in-loop -- checked frame by frame
-      if (await wears(page)) {
-        break;
-      }
-      // oxlint-disable-next-line no-await-in-loop -- the frame before the put-on
-      last = await handState(page);
-      // oxlint-disable-next-line no-await-in-loop -- read with the frame
-      lastTurn = (await turnState(page, 'misia')).storyTurn;
+    await drawing(page, false);
+    let step = await putOnStep(page);
+    for (let frame = 0; frame < 4_000 && !step.wears; frame++) {
+      last = step.hand;
+      lastTurn = step.storyTurn;
       // oxlint-disable-next-line no-await-in-loop -- frame by frame on the stopped clock
-      await advance(page, 16);
+      await page.clock.runFor(16);
+      // oxlint-disable-next-line no-await-in-loop -- read after each frame
+      step = await putOnStep(page);
     }
+    await drawing(page, true);
+    expect(step.wears).toBe(true);
     expect(await wears(page)).toBe(true);
     expect(lastTurn).toBe(true);
     expect(last?.held).toBe(true);
@@ -3832,7 +3897,7 @@ test.describe('scene 2: the glasses', () => {
       .poll(async () => {
         await advance(page, 1_000);
         return (await misiaEyesAt()) - before;
-      }, SAMPLE_BUDGET)
+      }, STEPPED_POLL)
       .toBeGreaterThan(15);
 
     expect(problems).toEqual([]);
@@ -3874,19 +3939,20 @@ test.describe('scene 2: the glasses', () => {
 
       // Mrs Helenka comes in and searches; nobody taps near the dresser.
       await playThree(page, canvas, view);
-      await advance(page, HELENKA_IN + 5_000);
+      // Short of the first hint (with the same 4 s margin as ever).
+      await advance(page, HELENKA_IN + GlassesTiming.firstHint - 4_000);
       expect(await peekEndAt(page, canvas, view)).toBe(resting);
 
-      // The first hint: the temple arm wiggles, 9 s after she started
-      // searching (measured: about 9 s after HELENKA_IN here).
+      // The first hint: the temple arm wiggles, firstHint after she started
+      // searching (measured: about that long after HELENKA_IN here).
       await waitForWiggle(page, canvas, view, resting);
       // Then it lies still again, and Naval has not turned yet.
       await advance(page, 1_000);
       expect(await peekEndAt(page, canvas, view)).toBe(resting);
       expect(Math.abs((await navalEyesAt()) - turnedAway)).toBeLessThan(10);
 
-      // The second, 9 s after the first: Naval turns to look at the dresser.
-      await advance(page, 9_000);
+      // The second, nextHint after the first: Naval turns to look at the dresser.
+      await advance(page, GlassesTiming.nextHint);
       // (Measured: his eyes move about 43 art units to the right.)
       expect((await navalEyesAt()) - turnedAway).toBeGreaterThan(25);
 
@@ -3921,14 +3987,15 @@ test.describe('scene 2: the glasses', () => {
         return count;
       };
       await playThree(page, canvas, view);
-      await advance(page, HELENKA_IN + 5_000);
+      // Short of the first hint (with the same 4 s margin as ever).
+      await advance(page, HELENKA_IN + GlassesTiming.firstHint - 4_000);
       await waitForWiggle(page, canvas, view, resting);
       await advance(page, 1_000);
       const open = await misiaEyesOpen();
 
-      // Her look comes 9 s after the wiggle: her `look` pose (head turned
-      // down, another eye drawing) for a moment...
-      await advance(page, 7_600);
+      // Her look comes nextHint after the wiggle: her `look` pose (head
+      // turned down, another eye drawing) for a moment...
+      await advance(page, GlassesTiming.nextHint - 1_400);
       await pollOnStoppedClock(page, async () => {
         const count = await misiaEyes();
         return Math.abs(count - open) > open * 0.05;
@@ -4398,8 +4465,8 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
     const bowl = await advanceUntil(page, (state) => state.beat === 'one-bowl', 90_000);
     expect(bowl.light).toBe('cloudy');
     // ...and the cats share the treats by themselves.
-    await advance(page, 30_000 + longestBowlWait());
-    const over = await advanceUntil(page, (state) => state.stage === 'done', 60_000);
+    await advance(page, longestBowlWait());
+    const over = await advanceUntil(page, (state) => state.beat === 'good-night', 90_000);
     expect(over.cats.every((cat) => cat.perch === 'floor')).toBe(true);
     const events = (await soundEvents(page)).map(({ type }) => type);
     expect(events.filter((type) => type === 'sun-catch')).toHaveLength(CATCHES);

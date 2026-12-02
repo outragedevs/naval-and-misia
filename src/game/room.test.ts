@@ -54,7 +54,9 @@ describe('room placement', () => {
     const names = props.map((prop) => prop.name);
     expect(names.indexOf('shelf')).toBeLessThan(names.indexOf('windowsill'));
     expect(names).not.toContain('cup-fallen');
-    // The bowl and the treats belong to scenes 5 and 6: not shown yet.
+    // The bowl and the treats belong to scenes 5 and 6, the box with two holes
+    // to scene 7: not shown yet.
+    expect(names).not.toContain('box-two-holes');
     expect(names).not.toContain('treat');
     expect(names).not.toContain('bowl');
     // Until the glasses play, the basket blocks the gap under the dresser

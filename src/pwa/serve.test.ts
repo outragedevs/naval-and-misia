@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   cacheName,
   deletableCaches,
@@ -14,6 +14,7 @@ import {
   pageBuilds,
   readTwice,
   refill,
+  REFILL_RETRY_TIMEOUT,
   serveFile,
   servePage,
   type FileStore,
@@ -96,12 +97,390 @@ async function setup(
   return { context, store, fetched };
 }
 
+/** A file the build's list does not have. */
+const OUTSIDE_URL = 'https://example.test/naval/elsewhere.json';
+
+/** `context` with its network watched: the cache mode of every request it gets. */
+function watchCacheModes(context: ServeContext): { context: ServeContext; seen: RequestCache[] } {
+  const seen: RequestCache[] = [];
+  const network = context.fetch;
+  return {
+    seen,
+    context: {
+      ...context,
+      fetch: async (request) => {
+        seen.push(request.cache);
+        return network(request);
+      },
+    },
+  };
+}
+
+/**
+ * `context` whose network answers by cache mode: `cached` for a request the
+ * HTTP cache may answer (the browser's copy), `network` for one past it;
+ * a function that throws stands for a network that cannot be reached.
+ * Notes every request's cache mode.
+ */
+function byCacheMode(
+  context: ServeContext,
+  cached: () => Response,
+  network: () => Response,
+): { context: ServeContext; seen: RequestCache[] } {
+  const seen: RequestCache[] = [];
+  return {
+    seen,
+    context: {
+      ...context,
+      fetch: async (request) => {
+        seen.push(request.cache);
+        return request.cache === 'reload' ? network() : cached();
+      },
+    },
+  };
+}
+
+const offline = (): never => {
+  throw new TypeError('offline');
+};
+
+/** An answer that came by a redirect. */
+function redirectedAnswer(body: string, contentType: string): Response {
+  const response = networkAnswer(body, contentType);
+  Object.defineProperty(response, 'redirected', { value: true });
+  return response;
+}
+
+/** A kept redirect to the host's error page, answered 200. */
+const redirectedErrorPage = (): Response =>
+  redirectedAnswer('<!doctype html><h1>Not here</h1>', 'text/html');
+
+/** `value()` after the retry's time (on fake timers). */
+async function later<T>(value: () => T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    setTimeout(() => {
+      resolve(value());
+    }, REFILL_RETRY_TIMEOUT);
+  });
+}
+
 describe('refill', () => {
   it("stores a missing file again when it matches this build's hash", async () => {
     const { context, store } = await setup({ [SCRIPT_URL]: SCRIPT });
     const response = await refill(context, new Request(SCRIPT_URL), SCRIPT_URL);
     expect(await response.text()).toBe(SCRIPT);
     expect(store.stored.has(SCRIPT_URL)).toBe(true);
+  });
+
+  it("asks as the page does first, and stores the browser's copy of this build's file", async () => {
+    const { context, store } = await setup({});
+    const modes = byCacheMode(
+      context,
+      () => networkAnswer(SCRIPT, typeFor(SCRIPT_URL)),
+      () => networkAnswer('console.log("never asked")', typeFor(SCRIPT_URL)),
+    );
+    const response = await refill(modes.context, new Request(SCRIPT_URL), SCRIPT_URL);
+    expect(await response.text()).toBe(SCRIPT);
+    expect(modes.seen).toEqual(['default']);
+    expect(store.stored.has(SCRIPT_URL)).toBe(true);
+  });
+
+  it("asks once more past the HTTP cache when the browser's copy is not this build's", async () => {
+    const { context, store } = await setup({});
+    const modes = byCacheMode(
+      context,
+      () => networkAnswer('<!doctype html><h1>Not here</h1>', typeFor(SCRIPT_URL)),
+      () => networkAnswer(SCRIPT, typeFor(SCRIPT_URL)),
+    );
+    const response = await refill(modes.context, new Request(SCRIPT_URL), SCRIPT_URL);
+    expect(await response.text()).toBe(SCRIPT);
+    expect(modes.seen).toEqual(['default', 'reload']);
+    expect(store.stored.has(SCRIPT_URL)).toBe(true);
+  });
+
+  it("serves the first answer, unstored, when neither is this build's", async () => {
+    const { context, store } = await setup({});
+    const modes = byCacheMode(
+      context,
+      () => networkAnswer('console.log("stale")', typeFor(SCRIPT_URL)),
+      () => networkAnswer('console.log("newer")', typeFor(SCRIPT_URL)),
+    );
+    const response = await refill(modes.context, new Request(SCRIPT_URL), SCRIPT_URL);
+    expect(await response.text()).toBe('console.log("stale")');
+    expect(modes.seen).toEqual(['default', 'reload']);
+    expect(store.stored.size).toBe(0);
+  });
+
+  it('serves the first answer, unstored, when the request past the HTTP cache gets an HTTP error', async () => {
+    const { context, store } = await setup({});
+    const modes = byCacheMode(
+      context,
+      () => networkAnswer('console.log("stale")', typeFor(SCRIPT_URL)),
+      () => new Response('not found', { status: 404 }),
+    );
+    const response = await refill(modes.context, new Request(SCRIPT_URL), SCRIPT_URL);
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('console.log("stale")');
+    expect(modes.seen).toEqual(['default', 'reload']);
+    expect(store.stored.size).toBe(0);
+  });
+
+  it("serves the browser's copy when the request past the HTTP cache fails", async () => {
+    const { context, store } = await setup({});
+    const modes = byCacheMode(
+      context,
+      () => networkAnswer('console.log("stale")', typeFor(SCRIPT_URL)),
+      offline,
+    );
+    const response = await refill(modes.context, new Request(SCRIPT_URL), SCRIPT_URL);
+    expect(await response.text()).toBe('console.log("stale")');
+    expect(store.stored.size).toBe(0);
+  });
+
+  it('asks once more past the HTTP cache when the first answer is not 2xx (a kept 404)', async () => {
+    const { context, store } = await setup({});
+    const modes = byCacheMode(
+      context,
+      () => new Response('not found', { status: 404 }),
+      () => networkAnswer(SCRIPT, typeFor(SCRIPT_URL)),
+    );
+    const response = await refill(modes.context, new Request(SCRIPT_URL), SCRIPT_URL);
+    expect(await response.text()).toBe(SCRIPT);
+    expect(modes.seen).toEqual(['default', 'reload']);
+    expect(store.stored.has(SCRIPT_URL)).toBe(true);
+  });
+
+  it('serves the first 404 when the second request gets none of this build either', async () => {
+    const { context, store } = await setup({});
+    const modes = byCacheMode(
+      context,
+      () => new Response('not found', { status: 404 }),
+      () => new Response('still not found', { status: 404 }),
+    );
+    const response = await refill(modes.context, new Request(SCRIPT_URL), SCRIPT_URL);
+    expect(response.status).toBe(404);
+    expect(await response.text()).toBe('not found');
+    expect(store.stored.size).toBe(0);
+  });
+
+  it('stores the page of a navigation, and never asks a navigation again', async () => {
+    const { context, store } = await setup({});
+    const modes = byCacheMode(
+      context,
+      () => networkAnswer(PAGE, typeFor(PAGE_URL)),
+      () => networkAnswer(PAGE, typeFor(PAGE_URL)),
+    );
+    // Node cannot make a navigation request; one that says it is one stands in.
+    const navigation = new Request(PAGE_URL);
+    Object.defineProperty(navigation, 'mode', { value: 'navigate' });
+    const stored = await refill(modes.context, navigation, PAGE_URL);
+    expect(await stored.text()).toBe(PAGE);
+    expect(store.stored.has(PAGE_URL)).toBe(true);
+    const other = byCacheMode(
+      context,
+      () => new Response('not found', { status: 404 }),
+      () => networkAnswer(PAGE, typeFor(PAGE_URL)),
+    );
+    const missing = await refill(other.context, navigation, PAGE_URL);
+    expect(missing.status).toBe(404);
+    expect(other.seen).toEqual(['default']);
+  });
+
+  it('never asks a file outside the list again, whatever its answer', async () => {
+    const { context } = await setup({});
+    const modes = byCacheMode(
+      context,
+      () => new Response('not found', { status: 404 }),
+      () => new Response('found', { status: 200 }),
+    );
+    const response = await refill(modes.context, new Request(OUTSIDE_URL), OUTSIDE_URL);
+    expect(response.status).toBe(404);
+    expect(modes.seen).toEqual(['default']);
+  });
+
+  it('serves the first answer, unstored, when the second request never ends', async () => {
+    // Only the timers are faked: hashing the first answer runs as it really does.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { context, store } = await setup({});
+      const signals: AbortSignal[] = [];
+      const hanging: ServeContext = {
+        ...context,
+        fetch: async (request) => {
+          if (request.cache !== 'reload') {
+            return networkAnswer('console.log("stale")', typeFor(SCRIPT_URL));
+          }
+          signals.push(request.signal);
+          return new Promise<Response>(() => undefined);
+        },
+      };
+      const answer = refill(hanging, new Request(SCRIPT_URL), SCRIPT_URL);
+      // The first answer is checked before the second request goes out.
+      await vi.waitFor(() => {
+        expect(signals).toHaveLength(1);
+      });
+      await vi.advanceTimersByTimeAsync(REFILL_RETRY_TIMEOUT);
+      const response = await answer;
+      expect(await response.text()).toBe('console.log("stale")');
+      expect(store.stored.size).toBe(0);
+      // The request that never ended is cancelled.
+      expect(signals.map(({ aborted }) => aborted)).toEqual([true]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('serves a good second answer at once, however long storing it takes', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { context, store } = await setup({});
+      // Opening the cache and writing to it each take the retry's time.
+      const slow: FileStore = {
+        match: async (url) => store.match(url),
+        put: async (url, response) =>
+          later(() => {
+            store.stored.set(url, response);
+          }),
+      };
+      const modes = byCacheMode(
+        { ...context, open: async () => later(() => slow) },
+        () => new Response('not found', { status: 404 }),
+        () => networkAnswer(SCRIPT, typeFor(SCRIPT_URL)),
+      );
+      const answer = refill(modes.context, new Request(SCRIPT_URL), SCRIPT_URL);
+      let served: Response | undefined;
+      void answer.then((response) => {
+        served = response;
+      });
+      await vi.waitFor(() => {
+        expect(served).toBeDefined();
+      });
+      // Served (its body read) while the write is still under way.
+      expect(await served?.text()).toBe(SCRIPT);
+      expect(store.stored.has(SCRIPT_URL)).toBe(false);
+      // The write still lands, after the answer, with the whole file.
+      await vi.advanceTimersByTimeAsync(REFILL_RETRY_TIMEOUT * 2);
+      expect(await store.stored.get(SCRIPT_URL)?.text()).toBe(SCRIPT);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never asks again a request that already skipped the HTTP cache, and stores a good one', async () => {
+    const { context, store } = await setup({});
+    const bad = byCacheMode(
+      context,
+      () => networkAnswer('console.log("never asked")', typeFor(SCRIPT_URL)),
+      () => new Response('not found', { status: 404 }),
+    );
+    const missing = await refill(
+      bad.context,
+      new Request(SCRIPT_URL, { cache: 'reload' }),
+      SCRIPT_URL,
+    );
+    expect(missing.status).toBe(404);
+    expect(bad.seen).toEqual(['reload']);
+    const good = byCacheMode(
+      context,
+      () => networkAnswer('console.log("never asked")', typeFor(SCRIPT_URL)),
+      () => networkAnswer(SCRIPT, typeFor(SCRIPT_URL)),
+    );
+    await refill(good.context, new Request(SCRIPT_URL, { cache: 'reload' }), SCRIPT_URL);
+    expect(good.seen).toEqual(['reload']);
+    expect(store.stored.has(SCRIPT_URL)).toBe(true);
+  });
+
+  it('hands the background write to waitUntil, without holding up the answer', async () => {
+    const { context, store } = await setup({});
+    let finishWrite: (() => void) | undefined;
+    const held: FileStore = {
+      match: async (url) => store.match(url),
+      put: async (url, response) =>
+        new Promise<void>((resolve) => {
+          finishWrite = () => {
+            store.stored.set(url, response);
+            resolve();
+          };
+        }),
+    };
+    const kept: Promise<unknown>[] = [];
+    const modes = byCacheMode(
+      { ...context, open: async () => held, waitUntil: (promise) => kept.push(promise) },
+      () => new Response('not found', { status: 404 }),
+      () => networkAnswer(SCRIPT, typeFor(SCRIPT_URL)),
+    );
+    // Answered while the write is still waiting.
+    const response = await refill(modes.context, new Request(SCRIPT_URL), SCRIPT_URL);
+    expect(await response.text()).toBe(SCRIPT);
+    expect(kept).toHaveLength(1);
+    let settled = false;
+    void kept[0]?.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    finishWrite?.();
+    await kept[0];
+    expect(store.stored.has(SCRIPT_URL)).toBe(true);
+  });
+
+  it.each(['no-store', 'only-if-cached', 'no-cache', 'force-cache'] as const)(
+    'never asks again a request whose cache mode its sender chose (%s)',
+    async (cache) => {
+      const { context, store } = await setup({});
+      const modes = byCacheMode(
+        context,
+        () => new Response('not found', { status: 404 }),
+        () => networkAnswer(SCRIPT, typeFor(SCRIPT_URL)),
+      );
+      // Node rejects some modes on a request it makes; the mode is what counts here.
+      const request = new Request(SCRIPT_URL);
+      Object.defineProperty(request, 'cache', { value: cache });
+      const response = await refill(modes.context, request, SCRIPT_URL);
+      expect(response.status).toBe(404);
+      expect(modes.seen).toEqual([cache]);
+      expect(store.stored.size).toBe(0);
+    },
+  );
+
+  it('asks once more past the HTTP cache when the first answer was redirected', async () => {
+    const { context, store } = await setup({});
+    const fixed = byCacheMode(context, redirectedErrorPage, () =>
+      networkAnswer(SCRIPT, typeFor(SCRIPT_URL)),
+    );
+    const good = await refill(fixed.context, new Request(SCRIPT_URL), SCRIPT_URL);
+    expect(await good.text()).toBe(SCRIPT);
+    expect(fixed.seen).toEqual(['default', 'reload']);
+    expect(store.stored.has(SCRIPT_URL)).toBe(true);
+  });
+
+  it('serves the first redirected answer, unstored, when the second is redirected too', async () => {
+    const { context, store } = await setup({});
+    // Even this build's bytes: a redirected answer is never stored.
+    const redirectedScript = (): Response => redirectedAnswer(SCRIPT, typeFor(SCRIPT_URL));
+    const modes = byCacheMode(context, redirectedScript, redirectedScript);
+    const response = await refill(modes.context, new Request(SCRIPT_URL), SCRIPT_URL);
+    expect(response.redirected).toBe(true);
+    expect(modes.seen).toEqual(['default', 'reload']);
+    expect(store.stored.size).toBe(0);
+  });
+
+  it('never asks past the HTTP cache after a network error', async () => {
+    const { context, store } = await setup({});
+    const modes = byCacheMode(context, offline, () => networkAnswer(SCRIPT, typeFor(SCRIPT_URL)));
+    await expect(refill(modes.context, new Request(SCRIPT_URL), SCRIPT_URL)).rejects.toThrow(
+      'offline',
+    );
+    expect(modes.seen).toEqual(['default']);
+    expect(store.stored.size).toBe(0);
+  });
+
+  it('keeps the request, HTTP cache included, for a file outside the list', async () => {
+    const { context } = await setup({ [OUTSIDE_URL]: 'outside' });
+    const modes = watchCacheModes(context);
+    const response = await refill(modes.context, new Request(OUTSIDE_URL), OUTSIDE_URL);
+    expect(await response.text()).toBe('outside');
+    expect(modes.seen).toEqual(['default']);
   });
 
   it('serves but never stores other contents, such as a newer deploy', async () => {

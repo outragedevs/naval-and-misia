@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { dropsLateFile } from './late';
-import { enqueuePending } from './pending';
+import { duePending, enqueuePending } from './pending';
 import cueList from '../../sound/cues-preview-1.json';
 import { CAT_NAMES } from '../game/art';
+import { NightWaitMax } from '../game/night';
+import { GOODNIGHT_HUM_WAIT } from './narrator-wait';
 import {
   actionsFor,
   CAT_VOICE,
@@ -129,6 +131,56 @@ describe('actionsFor', () => {
     expect(stops(actionsFor({ type: 'jump', cat: 'naval' }, never))).toContain('purr');
   });
 
+  it('plays scene 7 softly, each sound on its own channel, the purr until its own end', () => {
+    const one = (event: SoundEvent) => plays(actionsFor(event, never));
+    const [purr] = one({ type: 'night-purr' });
+    // It goes on until stopped, under the hum and the narrator.
+    expect(purr).toMatchObject({ channel: 'purr', pool: ['cat-purr-two'], hold: null });
+    expect(purr?.level).toBeLessThan(1);
+    expect(actionsFor({ type: 'night-purr-end' }, never)).toEqual([
+      { op: 'stop', channel: 'purr', fadeOut: Timing.nightPurrEnd, tag: purr?.tag },
+    ]);
+    // A purr asked for and ended before audio runs is never heard.
+    let queue = enqueuePending([], actionsFor({ type: 'night-purr' }, never), 0);
+    queue = enqueuePending(queue, actionsFor({ type: 'night-purr-end' }, never), 500);
+    expect(queue).toEqual([]);
+    // One still going when audio starts late starts then, however late.
+    const waiting = enqueuePending([], actionsFor({ type: 'night-purr' }, never), 0);
+    expect(duePending(waiting, 60_000).map(({ action }) => action.channel)).toEqual(['purr']);
+    expect(one({ type: 'box-sill' })).toMatchObject([
+      { channel: 'keepsake', pool: ['obj-box-windowsill'] },
+    ]);
+    expect(one({ type: 'toy-tap' })).toMatchObject([
+      { channel: 'keepsake', pool: ['obj-box-tail'] },
+    ]);
+    // Her good night hum may start as late as scene 7 waits for it; her other hums may not.
+    expect(one({ type: 'helenka-hum', mood: 'goodnight' })).toMatchObject([
+      {
+        channel: 'helenka:voice',
+        pool: ['hum-helenka-goodnight'],
+        fileWait: GOODNIGHT_HUM_WAIT,
+      },
+    ]);
+    expect(GOODNIGHT_HUM_WAIT).toBe(NightWaitMax.voice);
+    expect(one({ type: 'helenka-hum', mood: 'tender' })).toMatchObject([{ fileWait: null }]);
+    // Scene 7's voices must be over by their `within` (ms), as `longest` (s); others have none.
+    expect(one({ type: 'helenka-hum', mood: 'goodnight', within: 7_500 })).toMatchObject([
+      { longest: 7.5 },
+    ]);
+    expect(one({ type: 'narrator', line: 'goodnight', within: 4_000 })).toMatchObject([
+      { longest: 4 },
+    ]);
+    expect(one({ type: 'helenka-hum', mood: 'goodnight' })).toMatchObject([{ longest: null }]);
+    for (const cat of CAT_NAMES) {
+      const [sleepy] = one({ type: 'sleepy', cat });
+      expect(sleepy).toMatchObject({ channel: `voice:${cat}`, pool: [`cat-${cat}-trill`] });
+      expect(sleepy?.level).toBeLessThan(0.5);
+    }
+    expect(one({ type: 'ambience', ambience: 'evening' })).toMatchObject([
+      { channel: 'ambience', pool: ['amb-evening'], handover: true },
+    ]);
+  });
+
   it("plays the tapped cat's own trills and meows, cutting its previous sound", () => {
     for (const cat of CAT_NAMES) {
       const actions = actionsFor({ type: 'cat-tap', cat }, never);
@@ -190,6 +242,7 @@ describe('actionsFor', () => {
         { type: 'jump', cat },
         { type: 'crawl', cat },
         { type: 'wake', cat },
+        { type: 'sleepy', cat },
       ]),
       { type: 'headbump', cats: [...CAT_NAMES] },
       { type: 'yarn-roll' },
@@ -229,6 +282,12 @@ describe('actionsFor', () => {
       { type: 'pocket' },
       { type: 'treat-drop' },
       { type: 'narrator', line: 'share' },
+      { type: 'ambience', ambience: 'evening' },
+      { type: 'night-purr' },
+      { type: 'box-sill' },
+      { type: 'toy-tap' },
+      { type: 'helenka-hum', mood: 'goodnight' },
+      { type: 'narrator', line: 'goodnight' },
     ];
     const named = new Set(
       events.flatMap((event) => plays(actionsFor(event, always)).flatMap((p) => p.pool)),
@@ -237,7 +296,14 @@ describe('actionsFor', () => {
     const listed = new Map(cueList.cues.map((cue) => [cue.id, cue]));
     expect(USED_CUES.filter((id) => !listed.has(id))).toEqual([]);
     // The loops used for long sounds really are loops in the cue list.
-    for (const id of ['amb-day', 'amb-morning', 'cat-purr', 'cat-purr-two', 'cat-purr-deep']) {
+    for (const id of [
+      'amb-day',
+      'amb-morning',
+      'amb-evening',
+      'cat-purr',
+      'cat-purr-two',
+      'cat-purr-deep',
+    ]) {
       expect(listed.get(id)).toMatchObject({ loop: true });
     }
   });
@@ -337,6 +403,7 @@ describe('actionsFor', () => {
       'n-hint-scared-naval',
       'n-hint-scared-misia',
       'n-share',
+      'n-goodnight',
     ]);
     // A cat waking up yawns on its own yawn channel.
     expect(plays(actionsFor({ type: 'wake', cat: 'misia' }, never))).toMatchObject([
@@ -419,6 +486,7 @@ describe('actionsFor', () => {
         'bowl',
         'eat-two',
         'treat',
+        'keepsake',
         'eat:misia',
         'eat:naval',
         'lick:misia',

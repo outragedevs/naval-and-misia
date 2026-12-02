@@ -84,11 +84,14 @@ import {
   HELENKA_POSE_CHANGE,
   helenkaSpot,
   helenkaStage,
+  helenkaExit,
+  helenkaExitLongest,
   helenkaStart,
   farHand,
   nearHand,
 } from '../game/helenka';
 import { PlayClock } from '../game/clock';
+import { shareFrameTime } from './frame-time';
 import {
   FreePlayBeat,
   HelenkaEntersBeat,
@@ -168,6 +171,16 @@ import {
   SunPatchBeat,
   type Side,
 } from '../game/patch';
+import {
+  GoodNightBeat,
+  NightShow,
+  placeSpot,
+  REST_STANCES,
+  rugTap,
+  SLEEP_SPOTS,
+  toyBox,
+} from '../game/night';
+import { hasKeepsake, rememberKeepsake } from '../game/keepsake';
 import type { EdgePaint } from '../game/art';
 import { PerFrame } from '../game/frame';
 import { movesCat, TapQueue } from '../game/tap-queue';
@@ -176,6 +189,15 @@ import type { DrawnPart } from '../game/shape';
 import { LAYOUT_KEY, readLayout } from '../game/responsive';
 import { fitTextureScale, textureColumn, textureLimit } from '../game/texture';
 import { partUrl, roomUrl } from './assets';
+import {
+  LATE_LIGHT_SETTLED,
+  LATE_LOAD_TIMEOUT,
+  loadSvgImage,
+  type LateLightSettled,
+  LATE_LIGHT_WARMED,
+  type LateLightWarmed,
+  warmUp,
+} from './late-svg';
 import { CatActor } from './CatActor';
 import { RoomProps, TREMBLE_TIME } from './RoomProps';
 import { HelenkaActor } from './HelenkaActor';
@@ -184,6 +206,7 @@ import { DresserView } from './DresserView';
 import { WindowView } from './WindowView';
 import { BowlView } from './BowlView';
 import { PatchView } from './PatchView';
+import { KeepsakeView } from './KeepsakeView';
 import { BumpWalks } from '../game/bump-walks';
 import { WakeBeat } from '../game/wake';
 import { buildAtlas } from './atlas';
@@ -244,7 +267,23 @@ const BOX_MIDDLE = (() => {
 })();
 
 /** The light states with a picture of their own, the one the room opens in first. */
-const LIGHTS: readonly RoomLight[] = ['morning', 'sunny'];
+const LIGHTS: readonly RoomLight[] = ['morning', 'sunny', 'evening'];
+
+/**
+ * The lights loaded only once the story comes near them, not at the start:
+ * the evening's (scene 7) is a full-scene texture, and every page load (a
+ * start, a reload, a new build taking over) would pay for decoding and
+ * uploading it although most sessions reach it minutes later, if at all.
+ * It is loaded in the background when the sun dims (scene 5), long before
+ * the evening can come (EARLIEST_DUSK).
+ */
+const LATE_LIGHTS: ReadonlySet<RoomLight> = new Set(['evening']);
+
+/** The middle of the toy box on the dresser, which the child's cat looks at. */
+const TOY_MIDDLE = (() => {
+  const rect = toyBox(ROOM_LAYOUT);
+  return rect.x + rect.width / 2;
+})();
 
 /** A cat this near its stance at the bowl, in art units, still stands at it (it can nudge it). */
 const AT_BOWL = NUDGE + 4;
@@ -320,6 +359,13 @@ function bumping(cat: CatActor): BumpingCat {
  */
 const WANTED_TEXTURE_SCALE = MAX_RENDER_SCALE;
 
+/**
+ * The same for the evening's light: a picture of soft gradients only, so a
+ * coarse texture looks the same and takes a sixteenth of the memory of
+ * another full-scene layer.
+ */
+const EVENING_TEXTURE_SCALE = 0.5;
+
 const Key = {
   background: 'room:bg',
   light: (light: RoomLight) => `room:light:${LIGHT_FILES[light]}`,
@@ -358,6 +404,8 @@ interface SceneLayer {
   readonly fillDepth: number;
   /** Opaque layers may overlap their stretched columns; translucent ones may not. */
   readonly opaque: boolean;
+  /** Texture pixels per art unit it is rasterised at. */
+  readonly scale: number;
   /** The layer's image itself. */
   readonly image: Phaser.GameObjects.Image;
   /** How much of the layer shows (the lights cross-fade, scene 3): its image and its fill alike. */
@@ -379,6 +427,14 @@ export class RoomScene extends Phaser.Scene {
   private reducedMotion = false;
   /** The light state the room shows (or cross-fades to) now. */
   private light: RoomLight = START_LIGHT;
+  /** The light whose picture shows now (it lags `light` while a late one loads). */
+  private lightShown: RoomLight = START_LIGHT;
+  /** A late light asked for before its picture had arrived. */
+  private lightWanted: RoomLight | undefined;
+  /** Late lights being loaded now (LATE_LIGHTS). */
+  private lightsLoading = new Set<RoomLight>();
+  /** Counts the room's runs, each ended at shutdown, so a load finished after one is ignored. */
+  private roomRun = 0;
   /** The lights' cross-fade while it runs. */
   private lightTween: Phaser.Tweens.Tween | undefined;
   /** Scene 3's window (curtains, sash, sun patch); set in create(). */
@@ -397,6 +453,8 @@ export class RoomScene extends Phaser.Scene {
    * the story's (its taps are the story's) until the scene is over.
    */
   private seated: CatName | undefined;
+  /** Scene 7's box with two holes, on later days a toy; set in create(). */
+  private keepsake: KeepsakeView | undefined;
   /**
    * The press whose tap on the box started the comforting: its pointer and
    * the press itself, ended for good by its own button's release (Phaser
@@ -524,6 +582,9 @@ export class RoomScene extends Phaser.Scene {
     // registration order, so the display list has destroyed this scene's game
     // objects before their textures go.
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.releaseTextures);
+    // A late light still loading belongs to this run: whatever it brings
+    // after the shutdown is dropped, also while the next run still preloads.
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.endRun);
 
     const renderer = this.game.renderer;
     this.maxTextureSide = textureLimit(
@@ -537,7 +598,9 @@ export class RoomScene extends Phaser.Scene {
     const scale = this.textureScale;
     this.load.svg(Key.background, roomUrl('bg/room-bg.svg'), { scale });
     for (const light of LIGHTS) {
-      this.load.svg(Key.light(light), roomUrl(`light/light-${LIGHT_FILES[light]}.svg`), { scale });
+      if (!LATE_LIGHTS.has(light)) {
+        this.loadLight(light);
+      }
     }
     for (const name of roomPropFiles()) {
       this.load.svg(Key.prop(name), roomUrl(`props/${name}.svg`), { scale });
@@ -549,35 +612,140 @@ export class RoomScene extends Phaser.Scene {
     }
   }
 
+  /** Queues a light's picture on the scene's loader. */
+  private loadLight(light: RoomLight): void {
+    this.load.svg(Key.light(light), roomUrl(`light/light-${LIGHT_FILES[light]}.svg`), {
+      scale: this.lightScale(light),
+    });
+  }
+
+  /**
+   * Loads a late light (LATE_LIGHTS) in the background, once, and adds its
+   * layer when it is there; a change to it asked for meanwhile cross-fades
+   * as soon as it arrives. Its own loader (late-svg.ts) checks the answer is
+   * an SVG picture and fails in every other case. A failed load is
+   * forgotten, so the next ask (dusk, after the prefetch at the dimmed sun)
+   * tries again; an ask made while the prefetch was under way gets one more
+   * try. If that fails too, the room stays in the light it shows, and the
+   * story, which never waits for a picture, goes on. A room shut down
+   * meanwhile (a restart) neither writes the picture nor touches its state.
+   */
+  private prepareLight(light: RoomLight): void {
+    if (this.lightLayers[light] !== undefined || this.lightsLoading.has(light)) {
+      return;
+    }
+    const key = Key.light(light);
+    if (this.textures.exists(key)) {
+      this.addLightLayer(light);
+      return;
+    }
+    this.lightsLoading.add(light);
+    const room = this.roomRun;
+    // Whether the light was already asked for when this load began; if not
+    // (the prefetch), a failure leaves the ask its own try.
+    const askedBefore = this.lightWanted === light;
+    const url = roomUrl(`light/light-${LIGHT_FILES[light]}.svg`);
+    // Every load is bounded: one that hangs counts as failed.
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      controller.abort(new Error(`${url}: no picture within ${String(LATE_LOAD_TIMEOUT)} ms`));
+    }, LATE_LOAD_TIMEOUT);
+    const settled = (loaded: boolean, used: boolean): void => {
+      window.clearTimeout(timer);
+      const event: LateLightSettled = { light, run: room, loaded, used };
+      this.game.events.emit(LATE_LIGHT_SETTLED, event);
+    };
+    loadSvgImage(url, this.lightScale(light), controller.signal).then(
+      (image) => {
+        // Checked before anything is written: a restarted room loads its own.
+        if (room !== this.roomRun) {
+          settled(true, false);
+          return;
+        }
+        this.lightsLoading.delete(light);
+        if (!this.textures.exists(key)) {
+          this.textures.addImage(key, image);
+        }
+        this.addLightLayer(light);
+        settled(true, true);
+        if (this.light === light && this.lightWanted === light) {
+          // Asked for while it was loading: it comes now.
+          this.lightWanted = undefined;
+          this.light = this.lightShown;
+          this.changeLight(light);
+        }
+      },
+      () => {
+        settled(false, false);
+        if (room !== this.roomRun) {
+          return;
+        }
+        // Failed: nothing waits for it. An ask made meanwhile tries once
+        // more; otherwise the next ask loads it again.
+        this.lightsLoading.delete(light);
+        const asked = this.lightWanted === light;
+        if (asked && !askedBefore) {
+          this.prepareLight(light);
+        } else if (asked) {
+          this.lightWanted = undefined;
+        }
+      },
+    );
+  }
+
+  /** Adds a light's layer, hidden, with its edge fill for the view as it is now. */
+  private addLightLayer(light: RoomLight): void {
+    if (this.lightLayers[light] !== undefined) {
+      // One layer per light, however its picture came (create() or a late load).
+      return;
+    }
+    const edges = ROOM_LAYOUT.light.edge[LIGHT_FILES[light]];
+    if (!edges) {
+      throw new Error(`layout.json has no edges for the ${LIGHT_FILES[light]} light`);
+    }
+    const layer = this.addLayer(Key.light(light), ROOM_LAYOUT.light, edges, {
+      depth: Depth.light,
+      fillDepth: Depth.lightFill,
+      opaque: false,
+      scale: this.lightScale(light),
+    });
+    this.lightLayers[light] = layer;
+    if (LIGHT_FILES.cloudy === LIGHT_FILES[light]) {
+      // The dimmed sun (scene 5) is the same picture again.
+      this.lightLayers.cloudy = layer;
+    }
+    this.layers.push(layer);
+    this.drawEdgeFill(layer, edgeFill(layer.bounds, layer.edges, this.viewRect, layer.opaque));
+    this.setLayerAlpha(layer, light === this.lightShown ? 1 : 0);
+  }
+
+  /** Texture pixels per art unit a light's picture is rasterised at. */
+  private lightScale(light: RoomLight): number {
+    return light === 'evening'
+      ? Math.min(this.textureScale, EVENING_TEXTURE_SCALE)
+      : this.textureScale;
+  }
+
   create(): void {
     this.layers = [
       this.addLayer(Key.background, ROOM_LAYOUT.background, backgroundEdges(ROOM_LAYOUT), {
         depth: Depth.background,
         fillDepth: Depth.backgroundFill,
         opaque: true,
+        scale: this.textureScale,
       }),
     ];
-    // Both lights, cross-faded in scene 3; the room opens in the morning's.
+    // Every light, cross-faded in scenes 3, 5 and 7; the room opens in the morning's.
     this.light = START_LIGHT;
     this.lightTween = undefined;
+    this.lightShown = START_LIGHT;
+    this.lightWanted = undefined;
     this.lightLayers = {};
+    this.lightsLoading = new Set();
     for (const light of LIGHTS) {
-      const edges = ROOM_LAYOUT.light.edge[LIGHT_FILES[light]];
-      if (!edges) {
-        throw new Error(`layout.json has no edges for the ${LIGHT_FILES[light]} light`);
+      if (!LATE_LIGHTS.has(light) || this.textures.exists(Key.light(light))) {
+        this.addLightLayer(light);
       }
-      const layer = this.addLayer(Key.light(light), ROOM_LAYOUT.light, edges, {
-        depth: Depth.light,
-        fillDepth: Depth.lightFill,
-        opaque: false,
-      });
-      this.setLayerAlpha(layer, light === START_LIGHT ? 1 : 0);
-      this.lightLayers[light] = layer;
-      if (LIGHT_FILES.cloudy === LIGHT_FILES[light]) {
-        // The dimmed sun (scene 5) is the same picture again.
-        this.lightLayers.cloudy = layer;
-      }
-      this.layers.push(layer);
     }
 
     // Read the parts' alpha while the part images still exist: packing them
@@ -722,6 +890,15 @@ export class RoomScene extends Phaser.Scene {
       fronts,
       reducedMotion,
     );
+    // Scene 7's box: away, or the toy an earlier day has left (src/game/keepsake.ts).
+    this.keepsake = new KeepsakeView(
+      this,
+      served('box-two-holes'),
+      ROOM_LAYOUT,
+      propMasks,
+      reducedMotion,
+      hasKeepsake(() => window.localStorage),
+    );
     this.seated = undefined;
     this.scripted = new Set();
     this.carrier = undefined;
@@ -839,7 +1016,27 @@ export class RoomScene extends Phaser.Scene {
         }),
         () => this.helenka?.isPosed() ?? true,
       ),
-      // Scene 7 (good night) goes on from here: append its beat.
+      new GoodNightBeat(
+        {
+          window: windowSpot(ROOM_LAYOUT, helenkaArt),
+          place: placeSpot(ROOM_LAYOUT, helenkaArt),
+          out: () => helenkaExit(ROOM_LAYOUT, this.viewRect).at,
+          exitLongest: helenkaExitLongest(ROOM_LAYOUT, placeSpot(ROOM_LAYOUT, helenkaArt)),
+        },
+        () => ({
+          window: gameSound.heardLength({ type: 'window' }),
+          boxSill: gameSound.heardLength({ type: 'box-sill' }),
+          tender: gameSound.heardLength({ type: 'helenka-hum', mood: 'tender' }),
+          hum: gameSound.heardLength({ type: 'helenka-hum', mood: 'goodnight' }),
+          line: gameSound.heardLength({ type: 'narrator', line: 'goodnight' }),
+          voice: gameSound.helenkaVoice(),
+          narration: gameSound.narratorVoice(),
+        }),
+        () =>
+          (this.helenka?.isPosed() ?? true) &&
+          this.windowView?.isClosing() !== true &&
+          this.keepsake?.isAppearing() !== true,
+      ),
     ]);
     this.bumpWalks = new BumpWalks(this.story);
     // The morning's ambience: the room (again) opens with the window closed.
@@ -847,6 +1044,21 @@ export class RoomScene extends Phaser.Scene {
     this.apply(this.story.start(this.playClock.now()));
     // While the page is not shown, nothing in the room advances.
     freezeWhileHidden(this);
+    // One time for the story, the tweens and the timers (frame-time.ts).
+    shareFrameTime(this);
+    // As the room starts, the late lights' pictures are asked for once in
+    // the background, unread and undecoded, so the worker keeps them for an
+    // offline session even if this visit ends at once (late-svg.ts, warmUp).
+    // Decoding waits until the story comes near them (prepareLight).
+    for (const light of LATE_LIGHTS) {
+      if (!this.textures.exists(Key.light(light)) && !this.lightsLoading.has(light)) {
+        const url = roomUrl(`light/light-${LIGHT_FILES[light]}.svg`);
+        void warmUp(url).then((result) => {
+          const event: LateLightWarmed = { light, ...result };
+          this.game.events.emit(LATE_LIGHT_WARMED, event);
+        });
+      }
+    }
     this.registry.events.on(LAYOUT_EVENT, this.onLayoutChange);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.registry.events.off(LAYOUT_EVENT, this.onLayoutChange);
@@ -862,6 +1074,7 @@ export class RoomScene extends Phaser.Scene {
       this.windowView?.destroy();
       this.patch?.destroy();
       this.bowl?.destroy();
+      this.keepsake?.destroy();
       this.lightTween?.stop();
       this.helenka?.destroy();
       // A purr or yawn still waiting belongs to this room, not the next one.
@@ -873,7 +1086,7 @@ export class RoomScene extends Phaser.Scene {
     key: string,
     bounds: LayerBounds,
     edges: SceneLayer['edges'],
-    options: Pick<SceneLayer, 'depth' | 'fillDepth' | 'opaque'>,
+    options: Pick<SceneLayer, 'depth' | 'fillDepth' | 'opaque' | 'scale'>,
   ): SceneLayer {
     const image = this.add.image(bounds.x, bounds.y, key);
     // Exactly the layer's bounds, even when a lowered texture scale rounds the
@@ -893,8 +1106,8 @@ export class RoomScene extends Phaser.Scene {
   }
 
   /**
-   * The room's light turns to `light` (scene 3: sunny, scene 5: cloudy),
-   * cross-fading the light pictures (at once under reduced motion); the sun
+   * The room's light turns to `light` (scene 3: sunny, scene 5: cloudy, scene
+   * 7: evening), cross-fading the light pictures (at once under reduced motion); the sun
    * patch comes and goes with the sunny light, and the day's ambience comes
    * with the open window.
    */
@@ -902,7 +1115,7 @@ export class RoomScene extends Phaser.Scene {
     if (light === this.light) {
       return;
     }
-    const from = this.lightLayers[this.light];
+    const from = this.lightLayers[this.lightShown];
     const to = this.lightLayers[light];
     this.light = light;
     if (light === 'sunny') {
@@ -913,11 +1126,29 @@ export class RoomScene extends Phaser.Scene {
       // The sun dims (scene 5): the patch fades with it; outside it is still day.
       this.patch?.settle();
       this.windowView?.sunOut();
+      // The evening's picture is loaded in the background from now on.
+      this.prepareLight('evening');
+    }
+    if (light === 'evening' && this.lightWanted !== light) {
+      gameSound.setAmbience('evening');
+    }
+    if (!to && LATE_LIGHTS.has(light)) {
+      // Its picture is still on its way: the light changes as it arrives.
+      this.lightWanted = light;
+      this.prepareLight(light);
+      return;
     }
     this.lightTween?.stop();
     if (!from || !to) {
       return;
     }
+    // A cross-fade still under way ends where it was going.
+    for (const layer of new Set(Object.values(this.lightLayers))) {
+      if (layer !== from && layer !== to) {
+        this.setLayerAlpha(layer, 0);
+      }
+    }
+    this.lightShown = light;
     if (this.reducedMotion) {
       this.setLayerAlpha(from, 0);
       this.setLayerAlpha(to, 1);
@@ -926,7 +1157,7 @@ export class RoomScene extends Phaser.Scene {
     this.lightTween = this.tweens.addCounter({
       from: 0,
       to: 1,
-      duration: SunShow.light,
+      duration: light === 'evening' ? NightShow.light : SunShow.light,
       ease: 'Sine.easeInOut',
       onUpdate: (tween) => {
         const t = tween.getValue() ?? 1;
@@ -940,6 +1171,11 @@ export class RoomScene extends Phaser.Scene {
   }
 
   /** Shutdown handler; an arrow function so `this` stays bound. */
+  /** Ends this run of the room (see `roomRun`); an arrow function so `this` stays bound. */
+  private readonly endRun = (): void => {
+    this.roomRun += 1;
+  };
+
   private readonly releaseTextures = (): void => {
     for (const key of roomTextureKeys()) {
       if (this.textures.exists(key)) {
@@ -994,7 +1230,7 @@ export class RoomScene extends Phaser.Scene {
         texture.add(
           frameName,
           0,
-          textureColumn(stretch.sourceX, this.textureScale, source.width),
+          textureColumn(stretch.sourceX, layer.scale, source.width),
           0,
           1,
           source.height,
@@ -1039,6 +1275,7 @@ export class RoomScene extends Phaser.Scene {
     // The held glasses follow their holder's anchor as it is drawn now.
     this.dresser?.follow();
     this.bowl?.follow();
+    this.keepsake?.follow();
     this.reportGlassesClear();
   }
 
@@ -1082,6 +1319,8 @@ export class RoomScene extends Phaser.Scene {
         case 'sound-end':
           if (effect.sound === 'stroke') {
             gameSound.strokeEnded();
+          } else if (effect.sound === 'night-purr') {
+            gameSound.nightPurrEnded();
           } else {
             gameSound.humEnded();
           }
@@ -1098,7 +1337,7 @@ export class RoomScene extends Phaser.Scene {
               gameSound.helenkaHums('puzzled');
               break;
             case 'helenka-tender':
-              gameSound.helenkaHums('tender');
+              gameSound.helenkaHums('tender', effect.within);
               break;
             case 'helenka-delighted':
               gameSound.helenkaHums('delighted');
@@ -1130,6 +1369,15 @@ export class RoomScene extends Phaser.Scene {
               break;
             case 'pocket':
               gameSound.pocketRustled();
+              break;
+            case 'night-purr':
+              gameSound.nightPurr();
+              break;
+            case 'box-sill':
+              gameSound.boxOnSill();
+              break;
+            case 'helenka-goodnight':
+              gameSound.helenkaHums('goodnight', effect.within);
               break;
           }
           break;
@@ -1178,6 +1426,37 @@ export class RoomScene extends Phaser.Scene {
             }),
           };
           this.startComfort();
+          break;
+        case 'window-close':
+          this.windowView?.closeWindow();
+          break;
+        case 'night-rest':
+          this.startRest();
+          break;
+        case 'keepsake-take':
+          this.takeKeepsake();
+          break;
+        case 'keepsake-lower':
+          this.keepsake?.lower(() => {
+            this.apply(this.story.report({ kind: 'keepsake-stands' }, this.playClock.now()));
+          });
+          break;
+        case 'keepsake-set':
+          this.keepsake?.set();
+          break;
+        case 'keepsake-remember':
+          rememberKeepsake(() => window.localStorage);
+          break;
+        case 'helenka-leave':
+          helenka?.leave();
+          break;
+        case 'cat-heard':
+          this.actor(effect.cat).cheer();
+          gameSound.catTapped(effect.cat);
+          break;
+        case 'cat-sleepy':
+          this.actor(effect.cat).answer();
+          gameSound.catSleepy(effect.cat);
           break;
         case 'cat-voice':
           gameSound.catTapped(effect.cat);
@@ -1267,6 +1546,9 @@ export class RoomScene extends Phaser.Scene {
             );
           }
           break;
+        case 'voice-drop':
+          gameSound.dropVoice(effect.voice);
+          break;
         case 'hint-cancel':
           gameSound.narratorCancel();
           break;
@@ -1305,6 +1587,7 @@ export class RoomScene extends Phaser.Scene {
             effect.line,
             effect.attempt,
             effect.final === true,
+            effect.within,
           );
           this.apply(
             this.story.report(
@@ -1317,15 +1600,26 @@ export class RoomScene extends Phaser.Scene {
         case 'helenka-appear':
           helenka?.appear(effect.at, effect.facing);
           break;
-        case 'helenka-walk':
-          helenka?.walkTo(
-            effect.to,
-            () => {
-              this.apply(this.story.report({ kind: 'helenka-arrived' }, this.playClock.now()));
-            },
-            effect.behindCats === true,
-          );
+        case 'helenka-walk': {
+          const arrived = (): void => {
+            this.apply(this.story.report({ kind: 'helenka-arrived' }, this.playClock.now()));
+          };
+          // Out of the room: past the edge of the view as it is now (should
+          // it have grown, on), but never further than just past the room
+          // art; a view reaching further sees her fade as she walks on.
+          const out = (): void => {
+            const exit = helenkaExit(ROOM_LAYOUT, this.viewRect);
+            if (helenka && helenka.getPosition().x < exit.at.x - 1) {
+              helenka.walkTo(exit.at, out, effect.behindCats === true);
+            } else if (helenka && exit.fade) {
+              helenka.fadeOut(arrived);
+            } else {
+              arrived();
+            }
+          };
+          helenka?.walkTo(effect.to, effect.exit ? out : arrived, effect.behindCats === true);
           break;
+        }
         case 'helenka-face':
           helenka?.face(effect.facing);
           break;
@@ -1391,7 +1685,7 @@ export class RoomScene extends Phaser.Scene {
       masks: this.masks[cat.name],
     }));
     const props = this.props?.spots() ?? [];
-    const others = [...this.helenkaArt(), ...this.furniture];
+    const others = [...this.helenkaArt(), ...this.furniture, ...(this.keepsake?.spots() ?? [])];
     // What is painted under the finger, if anything is.
     const painted = drawnHit(point, cats, props, others);
     const tapped = resolveTap(point, cats, props, others);
@@ -1428,6 +1722,12 @@ export class RoomScene extends Phaser.Scene {
       } finally {
         this.tapping = undefined;
       }
+      return;
+    }
+    // The toy box: on its drawing, or near it on the bare wall, where the
+    // story takes nothing (the dresser's zone, scene 2, stays as it is).
+    if (this.keepsake?.takes(tapped, point, painted !== undefined) === true) {
+      this.tapToy();
       return;
     }
     if (active !== this.active) {
@@ -1470,8 +1770,8 @@ export class RoomScene extends Phaser.Scene {
   };
 
   /**
-   * A tap on the sun patch (scene 5) or the bowl (scene 6), if the story now
-   * takes such taps and this is one; `painted`: the frontmost drawing under
+   * A tap on the sun patch (scene 5), the bowl (scene 6) or the rug (scene 7),
+   * if the story now takes such taps and this is one; `painted`: the frontmost drawing under
    * the finger.
    */
   private sceneTap(
@@ -1493,6 +1793,11 @@ export class RoomScene extends Phaser.Scene {
     if (this.patch?.shown() && this.story.handlesTap({ kind: 'sun-patch' })) {
       const drawn = paintedAt(this.patch.parts(masks), masks, [point.x, point.y]);
       return patchTap(result, point, this.patch.rect(), { drawn, painted: painted !== undefined });
+    }
+    if (this.story.handlesTap({ kind: 'rug' })) {
+      // The empty bowl answers no taps, but it is no rug either.
+      const onBowl = paintedAt(this.bowl?.parts(masks) ?? [], masks, [point.x, point.y]);
+      return rugTap(ROOM_LAYOUT, result, point, painted !== undefined || onBowl);
     }
     return undefined;
   }
@@ -2783,6 +3088,86 @@ export class RoomScene extends Phaser.Scene {
         );
       });
     });
+  }
+
+  // -------------------------------------------------------------------------
+  // Scene 7: good night. What happens comes from src/game/night.ts.
+
+  /**
+   * Both cats go to the rug, the child's cat first, and lie down together.
+   * From now on the story has them for good (TapQueue rule 5): whatever they
+   * were on their way to do is dropped, and taps on them are only answered.
+   */
+  private startRest(): void {
+    const first = this.actor(this.active);
+    const second = this.other(first);
+    if (!second) {
+      return;
+    }
+    const both = [first, second];
+    for (const cat of both) {
+      this.waiting.takeOver(cat.name);
+    }
+    this.requestStep([first.name, second.name], () => {
+      for (const cat of both) {
+        this.walkTaps.delete(cat.name);
+        this.climbing.delete(cat.name);
+      }
+      this.sendOnStep(first, REST_STANCES[first.name], 'contact', () => {
+        first.sitDown();
+        this.sendOnStep(second, REST_STANCES[second.name], 'contact', () => {
+          this.lieDownTogether(both);
+        });
+      });
+    });
+  }
+
+  /** Both lie down against each other; asleep, Naval puts a paw on Misia. */
+  private lieDownTogether(both: readonly CatActor[]): void {
+    let lying = 0;
+    for (const cat of both) {
+      cat.lieDown(SLEEP_SPOTS[cat.name], () => {
+        lying += 1;
+        if (lying < both.length) {
+          return;
+        }
+        this.actor('naval').layPaw();
+        this.claimed.clear();
+        this.apply(this.story.report({ kind: 'cats-asleep' }, this.playClock.now()));
+        // Their turn is over; they stay the story's (scripted, taken over).
+        for (const sleeper of both) {
+          this.turnPartOver(sleeper.name);
+        }
+      });
+    }
+  }
+
+  /** The box with two holes is in Mrs Helenka's hands, in front of her. */
+  private takeKeepsake(): void {
+    const helenka = this.helenka;
+    if (!helenka) {
+      return;
+    }
+    this.keepsake?.take(() => ({
+      hand: helenka.hand(),
+      depth: helenka.drawnDepth() + BOWL_HELD_DEPTH,
+    }));
+  }
+
+  /**
+   * A later day's toy box answers a tap: it rocks with the sound of a tail
+   * swishing inside, and the child's cat, if it rests and the story does not
+   * need it, looks at it.
+   */
+  private tapToy(): void {
+    if (!this.keepsake?.wobble()) {
+      return;
+    }
+    gameSound.toyTapped();
+    const cat = this.actor(this.active);
+    if (!this.storyTurn && !this.claimed.has(cat.name) && !this.waiting.isTaken(cat.name)) {
+      cat.lookAt(TOY_MIDDLE, this.scripted.has(cat.name));
+    }
   }
 
   /**

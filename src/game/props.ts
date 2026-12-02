@@ -619,9 +619,14 @@ export const TAPPABLE_DRAWINGS = [
 
 /**
  * Every drawing the tap rules hit-test, whose masks the scene reads: the
- * props of scene 1 and the furniture in front of the cats.
+ * props of scene 1, the furniture in front of the cats and the toy box.
  */
-export const HIT_DRAWINGS = [...TAPPABLE_DRAWINGS, ...FRONT_FURNITURE, 'glasses'] as const;
+export const HIT_DRAWINGS = [
+  ...TAPPABLE_DRAWINGS,
+  ...FRONT_FURNITURE,
+  'glasses',
+  'box-two-holes',
+] as const;
 
 /**
  * How far scene 2 has changed the furniture by the dresser: the basket in

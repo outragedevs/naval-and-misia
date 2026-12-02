@@ -1087,8 +1087,8 @@ describe('an index the game build would reject', () => {
   });
 
   it('is never written: an index without any cue the game plays fails', () => {
-    expect(gameCueProblem(['n-goodnight', 'obj-cup'])).toMatch(/none of the cues the game plays/);
-    expect(gameCueProblem(['n-goodnight', 'cat-yawn'])).toBeNull();
+    expect(gameCueProblem(['n-unused', 'obj-cup'])).toMatch(/none of the cues the game plays/);
+    expect(gameCueProblem(['n-unused', 'cat-yawn'])).toBeNull();
     // No cue at all is the empty-export case (fail, or clear with --prune).
     expect(gameCueProblem([])).toBeNull();
   });

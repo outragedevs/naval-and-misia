@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SoundCatalog } from './catalog';
-import { SoundEngine } from './engine';
+import { SoundEngine, STUCK_MARGIN } from './engine';
 import { Cue } from './cues';
 import {
   actionsFor,
@@ -322,6 +322,63 @@ describe('a sound that ends with its action', () => {
     engine.run(actionsFor({ type: 'hum-end' }, () => 0));
     expect(fadesOut(answerGain.gain)).toBe(false);
     expect(answer?.stoppedAt).toBeUndefined();
+  });
+});
+
+describe('a voice a story follows as it is really heard', () => {
+  it('tells a hum on its way from one heard, and drops it only while it has not started', async () => {
+    const engine = await unlocked();
+    const voice = (): string => engine.voiceState(Channel.helenkaVoice);
+    expect(voice()).toBe('idle');
+    // Its file still on its way: waiting, and dropped, it never plays.
+    engine.run(actionsFor({ type: 'helenka-hum', mood: 'tender' }, () => 0));
+    expect(voice()).toBe('waiting');
+    engine.dropUnheard(Channel.helenkaVoice);
+    expect(voice()).toBe('idle');
+    downloads.get(TENDER)?.arrive();
+    await settle();
+    expect(context.sources.some((source) => source.buffer?.name === TENDER)).toBe(false);
+    // Asked again with its file there: heard, and a drop leaves it playing.
+    engine.run(actionsFor({ type: 'helenka-hum', mood: 'tender' }, () => 0));
+    await settle();
+    expect(voice()).toBe('playing');
+    engine.dropUnheard(Channel.helenkaVoice);
+    expect(voice()).toBe('playing');
+    expect(fadesOut(voiceOf(TENDER).gain)).toBe(false);
+  });
+
+  it('counts a hum whose clock stands still, or that outlived its file, as stuck, and stops it', async () => {
+    const engine = await unlocked();
+    const voice = (): string => engine.voiceState(Channel.helenkaVoice);
+    downloads.get(TENDER)?.arrive();
+    engine.run(actionsFor({ type: 'helenka-hum', mood: 'tender' }, () => 0));
+    await settle();
+    expect(voice()).toBe('playing');
+    // The audio is suspended, the page still shown: the hum does not go on.
+    context.state = 'suspended';
+    context.currentTime = 2;
+    expect(voice()).toBe('stuck');
+    engine.dropUnheard(Channel.helenkaVoice);
+    expect(voice()).toBe('idle');
+    // Stopped where it stands: once audio runs again it cannot go on over the narrator.
+    const { source } = voiceOf(TENDER);
+    expect(source.stoppedAt).toBeLessThanOrEqual(2.1);
+    context.state = 'running';
+    expect(voice()).toBe('idle');
+    // A hum long past its file's end (its end event lost) is stuck as well.
+    engine.run(actionsFor({ type: 'helenka-hum', mood: 'tender' }, () => 0));
+    await settle();
+    expect(voice()).toBe('playing');
+    context.currentTime = 2 + 8 + STUCK_MARGIN + 0.1;
+    expect(voice()).toBe('stuck');
+  });
+
+  it('counts a hum queued before audio starts as on its way, until it is dropped', () => {
+    const engine = new SoundEngine();
+    engine.run(actionsFor({ type: 'helenka-hum', mood: 'tender' }, () => 0));
+    expect(engine.voiceState(Channel.helenkaVoice)).toBe('waiting');
+    engine.dropUnheard(Channel.helenkaVoice);
+    expect(engine.voiceState(Channel.helenkaVoice)).toBe('idle');
   });
 });
 

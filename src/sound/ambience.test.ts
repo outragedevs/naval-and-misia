@@ -17,6 +17,8 @@ describe('the room ambience', () => {
     expect(room.set('morning')).toEqual([]);
     expect(room.set('day')).toEqual([{ type: 'ambience', ambience: 'day' }]);
     expect(room.set('day')).toEqual([]);
+    // Scene 7's evening.
+    expect(room.set('evening')).toEqual([{ type: 'ambience', ambience: 'evening' }]);
     // A restart brings the morning back.
     expect(room.set('morning')).toEqual([{ type: 'ambience', ambience: 'morning' }]);
   });

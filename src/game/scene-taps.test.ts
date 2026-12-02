@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { POSES, RIGS, type CatName } from './art';
+import { CAT_NAMES, POSES, RIGS, ROOM_LAYOUT, type CatName } from './art';
 import {
   BOWL_TAP_MARGIN,
   bowlParts,
@@ -10,16 +10,26 @@ import {
   type AtBowl,
 } from './bowl';
 import { alphaMask, type PartMasks } from './mask';
+import {
+  isToyTap,
+  KEEPSAKE_HIT,
+  pawPose,
+  rugTap,
+  sillBox,
+  SLEEP_SPOTS,
+  TOY_TAP_MARGIN,
+  toyBox,
+} from './night';
 import { partMasks } from './part-alpha.testing';
 import { PATCH_PAINTED_ALPHA, PATCH_STOPS, PATCH_TAP_MARGIN, patchTap } from './patch';
-import { rigAnchor, type Point, type TapResult } from './play';
-import { placedPart, PROP_SIZE } from './props';
+import { drawnHit, resolveTap, rigAnchor, type Point, type TapResult } from './play';
+import { centre, placedPart, PROP_SIZE, propRect } from './props';
 import { resolvePose } from './rig';
 import { drawnParts, paintedAt, paintedBounds } from './shape';
 import type { StoryTap } from './story';
 
 /**
- * Who gets a tap in scenes 5 and 6, as everywhere (README): on painted art
+ * Who gets a tap in scenes 5 to 7, as everywhere (README): on painted art
  * whatever is drawn in front; transparent parts of a drawing never count;
  * margins only take bare floor or wall. A table of target (the sun patch, the
  * bowl on the floor, the bowl in her hand) × where on it the finger lands ×
@@ -232,5 +242,147 @@ describe('who gets a tap in scenes 5 and 6', () => {
     ];
     expect(paintedAt(parts, { 'sun-patch': mask }, [50, 30])).toBe(true);
     expect(paintedAt(parts, { 'sun-patch': mask }, [300, 30])).toBe(false);
+  });
+});
+
+const floor = (point: Point): TapResult => ({ kind: 'floor', point });
+
+function pose(cat: CatName, name: string) {
+  const source = POSES[cat][name];
+  if (!source) {
+    throw new Error(`no ${name}`);
+  }
+  return resolvePose(RIGS[cat], source);
+}
+
+describe('who gets a tap in scene 7', () => {
+  const BOX = 'box-two-holes';
+  const MASKS_7: PartMasks = {
+    // The box is painted but for its left quarter.
+    [BOX]: alphaMask(4, 1, [0, 255, 255, 255]),
+    other: alphaMask(1, 1, [255]),
+  };
+  const { width, height } = PROP_SIZE[BOX] ?? { width: 0, height: 0 };
+  const WHERE = {
+    toy: toyBox(ROOM_LAYOUT),
+    held: { x: 1_000, y: 330 },
+    sill: sillBox(ROOM_LAYOUT),
+  } as const;
+  type Where = keyof typeof WHERE;
+  const PLACES_7: readonly Where[] = ['toy', 'held', 'sill'];
+
+  /** What a tap hits and whether the toy takes it, put together as RoomScene.onTap does. */
+  function hit(where: Where, point: Point, other?: { result: TapResult; depth: number }) {
+    const box = placedPart(BOX, 22, MASKS_7, WHERE[where], { x: 0, y: 0 });
+    // Drawn all round the box, a margin and more.
+    const around = { id: 'other', toArt: [600, 0, 0, 600, point.x - 300, point.y - 300] } as const;
+    const others = [
+      { result: KEEPSAKE_HIT[where], parts: [box], masks: MASKS_7 },
+      ...(other
+        ? [{ result: other.result, parts: [{ ...around, depth: other.depth }], masks: MASKS_7 }]
+        : []),
+    ];
+    const tapped = resolveTap(point, [], [], others);
+    const painted = drawnHit(point, [], [], others) !== undefined;
+    return { tapped, toy: where === 'toy' && isToyTap(ROOM_LAYOUT, tapped, point, painted) };
+  }
+
+  it.each(PLACES_7)('the box (%s): its paint takes the tap, unless covered', (where) => {
+    const { x, y } = WHERE[where];
+    const paint = { x: x + width / 2, y: y + height / 2 };
+    expect(hit(where, paint)).toEqual({ tapped: KEEPSAKE_HIT[where], toy: where === 'toy' });
+    for (const result of Object.values(OTHERS)) {
+      const front = hit(where, paint, { result, depth: 23 });
+      expect(front).toEqual({ tapped: result, toy: false });
+      const behind = hit(where, paint, { result, depth: 21 });
+      expect(behind).toEqual({ tapped: KEEPSAKE_HIT[where], toy: where === 'toy' });
+    }
+  });
+
+  it('the toy: its bare part and its margin take bare wall only', () => {
+    const { x, y } = WHERE.toy;
+    // Above it on bare wall, left of the pear print.
+    const places: readonly (readonly [Point, boolean])[] = [
+      [{ x: x + 2, y: y + 10 }, true],
+      [{ x: x + 20, y: y - TOY_TAP_MARGIN + 2 }, true],
+      [{ x: x + 20, y: y - TOY_TAP_MARGIN - 2 }, false],
+    ];
+    for (const [point, near] of places) {
+      expect(hit('toy', point)).toEqual({ tapped: { kind: 'none' }, toy: near });
+      expect(hit('held', point).toy).toBe(false);
+      for (const result of Object.values(OTHERS)) {
+        for (const depth of [21, 23]) {
+          expect(hit('toy', point, { result, depth })).toEqual({ tapped: result, toy: false });
+        }
+        // Only its margin, no paint: whatever that margin belongs to keeps the tap.
+        const bare = result.kind === 'none';
+        expect(isToyTap(ROOM_LAYOUT, result, point, false)).toBe(bare && near);
+      }
+    }
+  });
+
+  it('the rug: bare floor on its ellipse, nothing painted, no margin', () => {
+    const rug = propRect(ROOM_LAYOUT, 'rug');
+    const middle = centre(rug);
+    const corner = { x: rug.x + 4, y: rug.y + 4 };
+    expect(rugTap(ROOM_LAYOUT, floor(middle), middle, false)).toEqual({ kind: 'rug' });
+    expect(rugTap(ROOM_LAYOUT, floor(middle), middle, true)).toBeUndefined();
+    expect(rugTap(ROOM_LAYOUT, floor(corner), corner, false)).toBeUndefined();
+    for (const result of Object.values(OTHERS)) {
+      for (const painted of [true, false]) {
+        expect(rugTap(ROOM_LAYOUT, result, middle, painted)).toBeUndefined();
+      }
+    }
+  });
+
+  it('the sleeping cats: on paint the one in front, the paw Naval puts on Misia his', async () => {
+    const asleep = {
+      naval: pawPose(
+        {
+          sleep: pose('naval', 'sleep'),
+          stand: pose('naval', 'stand'),
+          push: pose('naval', 'push'),
+          reach: pose('naval', 'reach-under'),
+        },
+        1,
+      ),
+      misia: pose('misia', 'sleep'),
+    };
+    const cats = await Promise.all(
+      CAT_NAMES.map(async (name) => ({
+        name,
+        position: SLEEP_SPOTS[name],
+        rig: RIGS[name],
+        // Naval's row is in front (SLEEP_SPOTS).
+        depth: name === 'naval' ? 41 : 40,
+        lying: true,
+        parts: drawnParts(RIGS[name], asleep[name], {
+          position: SLEEP_SPOTS[name],
+          anchor: rigAnchor(name, RIGS[name]),
+          facing: 1,
+        }),
+        masks: await partMasks(name),
+      })),
+    );
+    const shared = { paw: 0, misia: 0 };
+    const wrong: string[] = [];
+    for (let y = 700; y < 820; y += 4) {
+      for (let x = 740; x < 1_100; x += 4) {
+        const on = cats.filter(({ parts, masks }) => paintedAt(parts, masks, [x, y]));
+        const front = on.length === 2 ? 'naval' : on[0]?.name;
+        const told = resolveTap({ x, y }, cats);
+        if (front !== undefined && (told.kind !== 'cat' || told.cat !== front)) {
+          wrong.push(`${front} at ${x},${y}: ${JSON.stringify(told)}`);
+        }
+        // Bare, whatever margin it is in: never the rug through a cat's margin.
+        if (told.kind === 'cat' && rugTap(ROOM_LAYOUT, told, { x, y }, on.length > 0)) {
+          wrong.push(`rug at ${x},${y}`);
+        }
+        shared.paw += on.length === 2 ? 1 : 0;
+        shared.misia += front === 'misia' ? 1 : 0;
+      }
+    }
+    expect(wrong).toEqual([]);
+    expect(Math.min(shared.paw, shared.misia)).toBeGreaterThan(5);
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { actionsFor, STROKING, type SoundEvent } from './events';
+import { GOODNIGHT_HUM_WAIT } from './narrator-wait';
 import {
   duePending,
   enqueuePending,
@@ -119,6 +120,15 @@ describe('pending sound actions', () => {
     // An undelayed tap keeps its one second.
     const tap = queueOf([[0, { type: 'cat-tap', cat: 'naval' }]]);
     expect(channels(tap, PENDING_ONE_SHOT_MAX_AGE_MS + 1)).toEqual([]);
+  });
+
+  it('keeps her good night hum as long as it may start late', () => {
+    const hum = queueOf([[0, { type: 'helenka-hum', mood: 'goodnight' }]]);
+    expect(channels(hum, GOODNIGHT_HUM_WAIT)).toEqual(['helenka:voice']);
+    expect(channels(hum, GOODNIGHT_HUM_WAIT + 1)).toEqual([]);
+    // Her other hums keep the one second of a one-shot.
+    const tender = queueOf([[0, { type: 'helenka-hum', mood: 'tender' }]]);
+    expect(channels(tender, PENDING_ONE_SHOT_MAX_AGE_MS + 1)).toEqual([]);
   });
 
   it('hands each play over with its original due time on the monotonic clock', () => {

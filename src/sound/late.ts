@@ -87,6 +87,27 @@ export function startLimit(
 }
 
 /**
+ * Whether a sound that starts in `delay` seconds, `now - due` seconds after
+ * it was due, ends within its `longest` (seconds after it was due, or null:
+ * no limit), being heard `heard` seconds. One that would not is not started.
+ */
+export function endsInTime({
+  due,
+  now,
+  delay,
+  heard,
+  longest,
+}: {
+  readonly due: number;
+  readonly now: number;
+  readonly delay: number;
+  readonly heard: number;
+  readonly longest: number | null;
+}): boolean {
+  return longest === null || now - due + delay + heard <= longest;
+}
+
+/**
  * Whether a file that has arrived may still start its sound: not once the
  * request was cancelled or replaced on its channel (a stop, a dresser tap's
  * narrator-cancel, the room left, a handover that took over: `live` is

@@ -36,6 +36,12 @@ export interface ServeContext {
    * cleared). Best effort: a failure is ignored.
    */
   readonly recordCache?: () => Promise<void>;
+  /**
+   * Keeps the worker alive until `promise` settles (the fetch event's
+   * `waitUntil`), for work that goes on after the answer: storing a refill
+   * in the background. Without it, that work runs unwatched.
+   */
+  readonly waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 /**
@@ -105,39 +111,136 @@ export async function fromCache(context: ServeContext, url: string): Promise<Res
   }
 }
 
+/** What checking one answer for a file of the build's list found (see `checkOfBuild`). */
+type Checked = 'build' | 'other' | 'unread';
+
+/**
+ * Whether `response` is this build's file (see `canRefill`) with a content
+ * type the browser accepts for it (see `acceptableType`): `build`, `other`
+ * for an answer that is not, `unread` when its body could not be read.
+ */
+async function checkOfBuild(entry: PrecacheEntry, response: Response): Promise<Checked> {
+  let actual: string;
+  try {
+    actual = await sha256Hex(await response.clone().arrayBuffer());
+  } catch {
+    return 'unread';
+  }
+  return canRefill(entry, response, actual) &&
+    acceptableType(entry.path, response.headers.get('Content-Type'))
+    ? 'build'
+    : 'other';
+}
+
+/** Stores a checked answer under `key`; best effort, a failure is ignored. */
+async function storeChecked(context: ServeContext, key: string, response: Response): Promise<void> {
+  // Copied at once, before any wait: the answer may be served (its body
+  // read) while this runs in the background.
+  const copy = response.clone();
+  try {
+    await (await context.open()).put(key, copy);
+    await context.recordCache?.();
+  } catch {
+    // Best effort: the next visit tries again.
+  }
+}
+
+/**
+ * Time the second request of a refill (see `refillChecked`) may take, its
+ * body read and checked included, before the first answer is served. Storing
+ * a good second answer is not part of it.
+ */
+export const REFILL_RETRY_TIMEOUT = 5_000;
+
 /**
  * Answers a request for a file missing from the cache from the network and,
- * if it is this build's file (see `canRefill`) with a content type the
- * browser accepts for it (see `acceptableType`), stores it again under `key`
- * so the next start works offline. The network response is always served;
- * a failed hash read or cache write is ignored. `verified` says whether the
- * answer is this build's file.
+ * if it is this build's file (see `checkOfBuild`), stores it again under
+ * `key` so the next start works offline. The request goes out as it is, so
+ * the browser's HTTP cache may answer it, offline too. Only if that answer
+ * is not 2xx, not storable as it is (a redirect), or complete but not this
+ * build's file (a copy the browser kept of an error page, of a 404 or of a
+ * redirect to an error page, say), does a file of the list get one
+ * more request past the HTTP cache, bounded by `REFILL_RETRY_TIMEOUT`. A
+ * request that skips the HTTP cache is never the first: one that fails can
+ * drop the browser's good copy. No second request follows a network error,
+ * a navigation (a request made anew could not stay one), or a request with
+ * a cache mode other than `default` (its sender chose it). The second answer
+ * is served only if it is this build's file, and stored without holding up
+ * the answer (kept alive by `waitUntil`); otherwise
+ * (an HTTP error, other contents, a network error, no answer in time) the
+ * first one is, unstored. `verified` says whether the answer served is this
+ * build's file.
  */
 async function refillChecked(
   context: ServeContext,
   request: Request,
   key: string,
 ): Promise<{ readonly response: Response; readonly verified: boolean }> {
-  const response = await context.fetch(request);
   const entry = context.entries.get(key);
-  if (!entry || !isCacheable(response)) {
+  const response = await context.fetch(request);
+  if (!entry) {
     return { response, verified: false };
   }
-  let verified = false;
-  try {
-    const actual = await sha256Hex(await response.clone().arrayBuffer());
-    if (
-      canRefill(entry, response, actual) &&
-      acceptableType(entry.path, response.headers.get('Content-Type'))
-    ) {
-      verified = true;
-      await (await context.open()).put(key, response.clone());
-      await context.recordCache?.();
+  if (isCacheable(response)) {
+    const checked = await checkOfBuild(entry, response);
+    if (checked === 'build') {
+      await storeChecked(context, key, response);
+      return { response, verified: true };
     }
-  } catch {
-    // Best effort: the next visit tries again.
+    if (checked === 'unread') {
+      return { response, verified: false };
+    }
   }
-  return { response, verified };
+  // Not this build's file, not 2xx, or not storable as it is (a redirect the
+  // browser kept, say): asked once more, unless the request is a navigation
+  // or its sender chose its cache mode.
+  if (request.mode === 'navigate' || request.cache !== 'default') {
+    // Checked and stored like any file, but never asked again: a navigation,
+    // or a request whose cache mode its sender chose (it skipped the HTTP
+    // cache already, or must not use the network, say).
+    return { response, verified: false };
+  }
+  const fresh = await retryPastCache(context, entry, request);
+  if (!fresh) {
+    return { response, verified: false };
+  }
+  // Stored in the background: a slow cache write must not hold up the
+  // answer. The event lives on until it is done (errors are ignored there).
+  const write = storeChecked(context, key, fresh);
+  context.waitUntil?.(write);
+  return { response: fresh, verified: true };
+}
+
+/**
+ * Asks for `request` once more past the HTTP cache and returns the answer if
+ * it is this build's file. Undefined for anything else: an HTTP error, other
+ * contents, a network error, or no answer (body read and checked) within
+ * `REFILL_RETRY_TIMEOUT`.
+ */
+async function retryPastCache(
+  context: ServeContext,
+  entry: PrecacheEntry,
+  request: Request,
+): Promise<Response | undefined> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve(undefined);
+    }, REFILL_RETRY_TIMEOUT);
+  });
+  const attempt = (async (): Promise<Response | undefined> => {
+    const fresh = await context.fetch(
+      new Request(request, { cache: 'reload', signal: controller.signal }),
+    );
+    return isCacheable(fresh) && (await checkOfBuild(entry, fresh)) === 'build' ? fresh : undefined;
+  })().catch(() => undefined);
+  try {
+    return await Promise.race([attempt, late]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The answer of `refillChecked`. */
