@@ -10,7 +10,7 @@ import {
   type Route,
 } from '@playwright/test';
 import { E2E_OUT_DIR } from '../playwright.config';
-import { LATE_LIGHT_SETTLED, LATE_LOAD_TIMEOUT } from '../src/scenes/late-svg';
+import { LATE_LIGHT_SETTLED, LATE_LIGHT_WARMED, LATE_LOAD_TIMEOUT } from '../src/scenes/late-svg';
 import { BOWL_ROW, longestBowlWait } from '../src/game/bowl';
 import { KEEPSAKE_KEY } from '../src/game/keepsake';
 import { HELENKA_EXIT_FADE, HELENKA_REACH, helenkaWalkDuration } from '../src/game/helenka';
@@ -39,7 +39,7 @@ import {
   type RoomState,
 } from './late-scenes';
 import { captureGame } from './game';
-import { startHost, type TestHost } from './host';
+import { startHost, type HostRequest, type TestHost } from './host';
 
 /**
  * Game time until the evening at most: free play after scene 6 lasts while
@@ -144,6 +144,58 @@ function hideSoundOnHost(host: TestHost): void {
   if (index) {
     host.replace(`/audio/${index}`, '<!doctype html><title>Happy</title>');
   }
+}
+
+/** Whether the page's current document is answered by a service worker. */
+async function controlled(page: Page): Promise<boolean> {
+  return page.evaluate(() => navigator.serviceWorker.controller !== null);
+}
+
+/**
+ * Makes every document of `page` record the room's LATE_LIGHT_WARMED events
+ * (src/scenes/late-svg.ts) in `window.e2eWarmed`, from the game's start.
+ */
+async function watchWarmed(page: Page): Promise<void> {
+  await captureGame(page);
+  await page.addInitScript((event) => {
+    const warmed: unknown[] = [];
+    Reflect.set(window, 'e2eWarmed', warmed);
+    let game: unknown;
+    // captureGame stores the game here as soon as it exists.
+    Object.defineProperty(window, 'capturedGame', {
+      configurable: true,
+      get: () => game,
+      set(value: unknown) {
+        game = value;
+        queueMicrotask(() => {
+          const events: unknown = Reflect.get(Object(value), 'events');
+          const on: unknown = Reflect.get(Object(events), 'on');
+          if (typeof on === 'function') {
+            Reflect.apply(on, events, [event, (detail: unknown) => warmed.push(detail)]);
+          }
+        });
+      },
+    });
+  }, LATE_LIGHT_WARMED);
+}
+
+/**
+ * Waits until the current document's request in the background for the
+ * picture at `path` has ended (see watchWarmed), and every request for it
+ * has been answered by `host`; returns what the room reported.
+ */
+async function warmedSettled(page: Page, host: TestHost, path: string): Promise<unknown> {
+  const warmed = async (): Promise<unknown[]> =>
+    page.evaluate(() => {
+      const list: unknown = Reflect.get(window, 'e2eWarmed');
+      return Array.isArray(list) ? [...list] : [];
+    });
+  await expect.poll(async () => (await warmed()).length, { timeout: 30_000 }).toBe(1);
+  const count = (list: readonly HostRequest[]): number =>
+    list.filter((request) => request.path === path).length;
+  await expect.poll(() => count(host.requests) - count(host.answered), { timeout: 30_000 }).toBe(0);
+  const [report] = await warmed();
+  return report;
 }
 
 /** Opens the game on `host` (no page clock), and waits until its worker controls the page. */
@@ -716,39 +768,69 @@ test.describe('scene 7: good night', () => {
       // checks every file of the build, the sound index included, and this
       // test goes only as far as dusk.
       await page.unrouteAll();
+      // Every document of the page reports when its room's request in the
+      // background has ended (LATE_LIGHT_WARMED).
+      await watchWarmed(page);
       await firstVisit(page, host);
+      // The first visit's request in the background has ended: none of it
+      // can store the picture again once the cache is cleared.
+      expect(await warmedSettled(page, host, eveningAt)).toEqual({
+        light: 'evening',
+        kept: true,
+        requests: 1,
+      });
       // Cache Storage is cleared, the registration stays (docs/pwa.md, Refill).
-      const clearCaches = async (): Promise<void> => {
-        await page.evaluate(async () => {
-          await Promise.all((await caches.keys()).map(async (name) => caches.delete(name)));
-        });
-      };
-      await clearCaches();
+      await page.evaluate(async () => {
+        await Promise.all((await caches.keys()).map(async (name) => caches.delete(name)));
+      });
       // A visit meets an error page the host lets the browser keep for the
-      // picture: nothing is stored, and the browser keeps that answer.
+      // picture: nothing is stored, and the browser keeps that answer. How
+      // many requests reach the host depends on whether the worker answers
+      // this visit yet; either way the browser is left with the error page.
       host.replace(eveningAt, {
         body: '<!doctype html><html><body><h1>Not here</h1></body></html>',
         maxAge: 600,
         contentType: 'text/html; charset=utf-8',
       });
-      const answered = (): number => host.answered.filter(({ path }) => path === eveningAt).length;
-      const before = answered();
-      await page.reload();
-      // The visit's request in the background has settled: the worker's
-      // refill asked as the page does and once more past the HTTP cache, and
-      // the page's own second request (past the HTTP cache, never asked again
-      // by the worker) reached the host too; all three answered with the
-      // error page. Only then does the host get the picture back.
-      await expect.poll(answered, { timeout: 30_000 }).toBe(before + 3);
+      // Until a visit is answered by the worker (a slow start may leave one
+      // without it), so the next document is too: nothing may ask the host
+      // for the picture past the worker once the picture is back.
+      for (let visit = 0; visit < 3; visit++) {
+        // oxlint-disable-next-line no-await-in-loop -- one visit after another
+        await page.reload();
+        // oxlint-disable-next-line no-await-in-loop -- its request settles first
+        expect(await warmedSettled(page, host, eveningAt)).toEqual({
+          light: 'evening',
+          kept: false,
+          requests: 2,
+        });
+        // oxlint-disable-next-line no-await-in-loop -- read after the visit
+        if (await controlled(page)) {
+          break;
+        }
+      }
+      expect(await controlled(page)).toBe(true);
       expect(
         await page.evaluate(async (path) => (await caches.match(path)) !== undefined, eveningAt),
       ).toBe(false);
       // Now the host has the picture again. An online visit that ends in
-      // scene 0: the room's request in the background at its start has had
-      // the worker store the picture again, past the kept error page.
+      // scene 0, answered by the worker: the room's request in the
+      // background at its start has had the worker store the picture again,
+      // past the kept error page.
       const picture = readFileSync(join(DIST, eveningAt), 'utf8');
       host.replace(eveningAt, () => picture);
       await page.reload();
+      // The first document since the picture is back, answered by the worker.
+      expect(await controlled(page)).toBe(true);
+      // The page's first request (as it asks, past the worker) brought the
+      // picture: the worker met the kept error page and asked once more past
+      // the HTTP cache by itself. Had it not, the page would have needed its
+      // own second request.
+      expect(await warmedSettled(page, host, eveningAt)).toEqual({
+        light: 'evening',
+        kept: true,
+        requests: 1,
+      });
       await expect
         .poll(
           async () =>

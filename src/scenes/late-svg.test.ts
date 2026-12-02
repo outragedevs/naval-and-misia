@@ -121,6 +121,63 @@ describe('warmUp', () => {
     expect(modes).toEqual([undefined]);
   });
 
+  it('gives a later caller the same request, settling with its real result', async () => {
+    const url = `${PICTURE_URL}?shared`;
+    let answerNow: ((response: Response) => void) | undefined;
+    let asked = 0;
+    const fetcher: typeof fetch = async () => {
+      asked += 1;
+      return new Promise<Response>((resolve) => {
+        answerNow = resolve;
+      });
+    };
+    const first = warmUp(url, isPicture, fetcher);
+    // A restarted room asks while the first request is still on its way.
+    const second = warmUp(url, isPicture, fetcher);
+    let settled = false;
+    void second.then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    answerNow?.(new Response(PICTURE));
+    const results = await Promise.all([first, second]);
+    expect(results).toEqual([
+      { kept: true, requests: 1 },
+      { kept: true, requests: 1 },
+    ]);
+    expect(asked).toBe(1);
+  });
+
+  it('tells a later caller whether the text is still kept, with the first request count', async () => {
+    const url = `${PICTURE_URL}?kept-then-forgotten`;
+    const first = await warmUp(
+      url,
+      isPicture,
+      network(answer(ERROR_PAGE), answer(PICTURE)).fetcher,
+    );
+    expect(first).toEqual({ kept: true, requests: 2 });
+    // A decode of the kept text fails, and the text is forgotten.
+    await fromKeptOr(
+      url,
+      new AbortController().signal,
+      async () => Promise.reject(new Error('does not decode')),
+      async () => 'from the network',
+    );
+    const later = await warmUp(url, isPicture, network(answer(PICTURE), answer(PICTURE)).fetcher);
+    expect(later).toEqual({ kept: false, requests: 2 });
+  });
+
+  it('reports how many requests it took', async () => {
+    const url = `${PICTURE_URL}?counted`;
+    const result = await warmUp(
+      url,
+      isPicture,
+      network(answer(ERROR_PAGE), answer(PICTURE)).fetcher,
+    );
+    expect(result).toEqual({ kept: true, requests: 2 });
+  });
+
   it('asks for a picture only once per page', async () => {
     const { fetcher, modes } = network(answer(PICTURE), answer(PICTURE));
     await warmUp(`${PICTURE_URL}?once`, isPicture, fetcher);

@@ -194,6 +194,8 @@ import {
   LATE_LOAD_TIMEOUT,
   loadSvgImage,
   type LateLightSettled,
+  LATE_LIGHT_WARMED,
+  type LateLightWarmed,
   warmUp,
 } from './late-svg';
 import { CatActor } from './CatActor';
@@ -1050,7 +1052,11 @@ export class RoomScene extends Phaser.Scene {
     // Decoding waits until the story comes near them (prepareLight).
     for (const light of LATE_LIGHTS) {
       if (!this.textures.exists(Key.light(light)) && !this.lightsLoading.has(light)) {
-        void warmUp(roomUrl(`light/light-${LIGHT_FILES[light]}.svg`));
+        const url = roomUrl(`light/light-${LIGHT_FILES[light]}.svg`);
+        void warmUp(url).then((result) => {
+          const event: LateLightWarmed = { light, ...result };
+          this.game.events.emit(LATE_LIGHT_WARMED, event);
+        });
       }
     }
     this.registry.events.on(LAYOUT_EVENT, this.onLayoutChange);

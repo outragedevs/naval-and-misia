@@ -21,6 +21,18 @@ export interface LateLightSettled {
   readonly used: boolean;
 }
 
+/**
+ * Game event (on `game.events`) when the room's request in the background
+ * for a late light's picture has ended (see {@link warmUp}), with a
+ * {@link LateLightWarmed}: whether the page now keeps the picture's text.
+ */
+export const LATE_LIGHT_WARMED = 'late-light-warmed';
+
+/** What {@link LATE_LIGHT_WARMED} carries: the light, and what its request came to. */
+export interface LateLightWarmed extends WarmUpResult {
+  readonly light: string;
+}
+
 /** How long a late picture may take to load and decode before the load counts as failed. */
 export const LATE_LOAD_TIMEOUT = 15_000;
 
@@ -38,8 +50,20 @@ function whenAborted(signal: AbortSignal): Promise<never> {
   });
 }
 
-/** Late pictures asked for in the background in this page (see {@link warmUp}). */
-const warmed = new Set<string>();
+/** What the room's request in the background for a late picture came to (see {@link warmUp}). */
+export interface WarmUpResult {
+  /** Whether the page keeps the picture's text now. */
+  readonly kept: boolean;
+  /**
+   * How many requests the page made: 1 when the first, as the page asks,
+   * brought the picture (or failed on the network), 2 when it took the
+   * second, past the HTTP cache.
+   */
+  readonly requests: number;
+}
+
+/** Each late picture asked for in the background in this page, by URL (see {@link warmUp}). */
+const warming = new Map<string, Promise<WarmUpResult>>();
 
 /**
  * The text of each late picture {@link warmUp} received, by URL: only 2xx
@@ -66,40 +90,54 @@ export function keptText(url: string): string | undefined {
  * hand. An answer it does not accept (not 2xx, or no picture) gets one
  * more request past the HTTP cache, as a load's does. Every failure is
  * ignored; requests without an answer within
- * {@link LATE_LOAD_TIMEOUT} are given up. The promise settles when it is
- * over (for tests; the room does not wait).
+ * {@link LATE_LOAD_TIMEOUT} are given up. The promise settles with what
+ * it came to (the room reports it, and does not wait for it).
  */
-export function warmUp(
+export async function warmUp(
   url: string,
   accept: (text: string) => boolean = (text) => parseSvg(text) !== undefined,
   network: typeof fetch = fetch,
-): Promise<void> {
-  if (warmed.has(url)) {
-    return Promise.resolve();
+): Promise<WarmUpResult> {
+  // Asked once per page: a later caller (a restarted room) waits for the
+  // same request, and learns its real result when it settles.
+  const known = warming.get(url);
+  if (known) {
+    // Whether the text is kept is read when it settles, or now: a failed
+    // decode may have forgotten it since (fromKeptOr).
+    const { requests } = await known;
+    return { kept: kept.has(url), requests };
   }
-  warmed.add(url);
   const controller = new AbortController();
   const timer = setTimeout(() => {
     controller.abort();
   }, LATE_LOAD_TIMEOUT);
+  let requests = 0;
+  const counted: typeof fetch = async (input, init) => {
+    requests += 1;
+    return network(input, init);
+  };
   // The same order as a load (fetchAccepted): as the page asks, and once
   // more past the HTTP cache only if that answer is not accepted (not 2xx,
   // or no picture), never after a network error or an abort. No referrer:
   // the request needs none, and it tells it apart from a load.
-  return fetchAccepted(
+  const result = fetchAccepted(
     url,
     controller.signal,
     (text) => (accept(text) ? text : undefined),
-    network,
+    counted,
     { referrerPolicy: 'no-referrer' },
   )
     .then((text) => {
       kept.set(url, text);
+      return true;
     })
-    .catch(() => undefined)
+    .catch(() => false)
+    .then((done): WarmUpResult => ({ kept: done, requests }))
     .finally(() => {
       clearTimeout(timer);
     });
+  warming.set(url, result);
+  return result;
 }
 
 /**
