@@ -171,9 +171,18 @@ describe('Mrs Helenka in the room', () => {
       const sitting = cat(name, sill.seat, 'sit').parts;
       for (const pose of POSES_USED) {
         const her = helenkaParts(spot, pose, 1);
+        const hers = paintedBounds(her, HELENKA_MASKS);
+        if (!hers) {
+          throw new Error('no Mrs Helenka');
+        }
+        // Only the corner where both boxes overlap can hold such a pixel.
+        const left = Math.max(up.x, hers.x);
+        const top = Math.max(up.y, hers.y);
+        const right = Math.min(up.x + up.width, hers.x + hers.width);
+        const bottom = Math.min(up.y + up.height, hers.y + hers.height);
         let covered = 0;
-        for (let y = Math.floor(up.y); y < up.y + up.height; y += 2) {
-          for (let x = Math.floor(up.x); x < up.x + up.width; x += 2) {
+        for (let y = Math.floor(top); y < bottom; y += 2) {
+          for (let x = Math.floor(left); x < right; x += 2) {
             if (
               paintedAt(sitting, CAT_MASKS[name], [x, y]) &&
               paintedAt(her, HELENKA_MASKS, [x, y])
@@ -214,6 +223,34 @@ describe('taps with Mrs Helenka and the furniture in front of the cats', () => {
     // drawn over her.
     const sill = windowsill(ROOM_LAYOUT);
     const herDepth = drawDepth('helenka', catDepth(ROOM_LAYOUT, spot.y, fronts));
+    // Her drawing in each pose, and where it is painted (worked out once per point).
+    const poses = (['stand', 'touch-nose', 'pat-spot'] as const).map((pose) => {
+      const her: ArtSpot = {
+        result: { kind: 'helenka' },
+        parts: helenkaParts(spot, pose, 1).map(({ id, toArt }) => ({ id, toArt, depth: herDepth })),
+        masks: HELENKA_MASKS,
+      };
+      const bounds = paintedBounds(her.parts, HELENKA_MASKS);
+      if (!bounds) {
+        throw new Error('no Mrs Helenka');
+      }
+      const known = new Map<number, boolean>();
+      const painted = (x: number, y: number): boolean => {
+        const key = x * 10_000 + y;
+        const seen = known.get(key);
+        if (seen !== undefined) {
+          return seen;
+        }
+        const now = paintedAt(her.parts, HELENKA_MASKS, [x, y]);
+        known.set(key, now);
+        return now;
+      };
+      return { pose, her, bounds, painted };
+    });
+    const left = Math.min(...poses.map(({ bounds }) => bounds.x));
+    const right = Math.max(...poses.map(({ bounds }) => bounds.x + bounds.width));
+    // Every third art unit both ways, on one grid for all.
+    const grid = 3;
     let shared = 0;
     const misses: string[] = [];
     for (const name of CAT_NAMES) {
@@ -237,32 +274,24 @@ describe('taps with Mrs Helenka and the furniture in front of the cats', () => {
             }),
           };
           expect(drawDepth(name, jumping.depth)).toBeGreaterThan(herDepth);
-          for (const pose of ['stand', 'touch-nose', 'pat-spot'] as const) {
-            const her: ArtSpot = {
-              result: { kind: 'helenka' },
-              parts: helenkaParts(spot, pose, 1).map(({ id, toArt }) => ({
-                id,
-                toArt,
-                depth: herDepth,
-              })),
-              masks: HELENKA_MASKS,
-            };
-            const box = paintedBounds(jumping.parts, CAT_MASKS[name]);
-            if (!box) {
-              throw new Error('no cat');
-            }
-            for (let y = Math.floor(box.y); y < box.y + box.height; y += 3) {
-              for (let x = Math.floor(box.x); x < box.x + box.width; x += 3) {
-                const point = { x, y };
-                if (
-                  paintedAt(jumping.parts, CAT_MASKS[name], [x, y]) &&
-                  paintedAt(her.parts, HELENKA_MASKS, [x, y])
-                ) {
-                  shared += 1;
-                  const hit = resolveTap(point, [jumping], [], [her]);
-                  if (hit.kind !== 'cat') {
-                    misses.push(`${name} ${facing} t=${t} ${pose} (${x}, ${y}): ${hit.kind}`);
-                  }
+          const box = paintedBounds(jumping.parts, CAT_MASKS[name]);
+          if (!box) {
+            throw new Error('no cat');
+          }
+          // Only where she can be painted too.
+          const from = Math.ceil(Math.max(box.x, left) / grid) * grid;
+          const to = Math.min(box.x + box.width, right);
+          for (let y = Math.ceil(box.y / grid) * grid; y < box.y + box.height; y += grid) {
+            for (let x = from; x < to; x += grid) {
+              const behind = poses.filter(({ painted }) => painted(x, y));
+              if (behind.length === 0 || !paintedAt(jumping.parts, CAT_MASKS[name], [x, y])) {
+                continue;
+              }
+              for (const { pose, her } of behind) {
+                shared += 1;
+                const hit = resolveTap({ x, y }, [jumping], [], [her]);
+                if (hit.kind !== 'cat') {
+                  misses.push(`${name} ${facing} t=${t} ${pose} (${x}, ${y}): ${hit.kind}`);
                 }
               }
             }
@@ -271,7 +300,8 @@ describe('taps with Mrs Helenka and the furniture in front of the cats', () => {
       }
     }
     // The cats' jump does pass in front of her.
-    expect(shared).toBeGreaterThan(0);
+
+    expect(shared).toBeGreaterThan(200);
     expect(misses).toEqual([]);
   });
 

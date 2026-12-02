@@ -129,6 +129,11 @@ export class RoomProps {
     }
   }
 
+  /** How far aside the box and its front edge are drawn now (they tremble for a hint, scene 4). */
+  boxShift(): number {
+    return this.images.box.x - boxPivot(this.layout).x;
+  }
+
   /** The props that answer taps, as drawn now and at the depths drawn with, for the tap rules. */
   spots(): PropSpot[] {
     return [
@@ -146,6 +151,7 @@ export class RoomProps {
         this.masks,
         { box: this.images.box.depth, front: this.images.boxFront.depth },
         this.images.box.rotation,
+        this.boxShift(),
       ),
       sillSpot(this.layout, this.masks, this.images.windowsill.depth),
     ];

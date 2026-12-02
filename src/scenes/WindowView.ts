@@ -1,4 +1,5 @@
 import type Phaser from 'phaser';
+import { PatchShow } from '../game/patch';
 import { SunShow } from '../game/sun';
 
 /** How far the gust swings an open curtain, in degrees (around its top edge). */
@@ -92,6 +93,15 @@ export class WindowView {
     }
     this.sun = true;
     this.swap([], [this.images.sunPatch], SunShow.light);
+  }
+
+  /** The sun patch fades as the sun dims (scene 5). */
+  sunOut(): void {
+    if (!this.sun) {
+      return;
+    }
+    this.sun = false;
+    this.swap([this.images.sunPatch], [], PatchShow.fade);
   }
 
   /**

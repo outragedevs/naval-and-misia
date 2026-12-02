@@ -435,7 +435,7 @@ closed, the window sash closed, no sun patch, and the morning ambience
 (`amb-morning`; `ROOM_PROPS` and `START_LIGHT` in `src/game/room.ts`). What
 scenes 0 to 2 show of the glasses is unchanged (`glasses-peek`, the basket
 in front of the gap). The bowl and the six treats of compose.py's sunny room
-belong to scenes 5 and 6 and are not shown yet. Where a prop has a position
+come in scene 6. Where a prop has a position
 of its own for a light state in `layout.json`, the room uses it (of the
 props shown, only the basket has one; scene 2 pushes it there).
 
@@ -616,6 +616,75 @@ the child's cat, toys and Mrs Helenka stay theirs.
 A patch of sunlight moves across the floor; both cats chase it on tap. After
 three or four catches the sun dims and a bowl is heard being set down.
 
+**In the game today** (`SunPatchBeat` in `src/game/patch.ts`, played out by
+`RoomScene` and `PatchView`): scene 5 begins when scene 4 is over; free play
+goes on underneath it. The patch is the room's own `sun-patch` drawing, which
+came with the sun in scene 3. For 8 s it lies where the window put it, then it
+glides along the floor (340 art units per second, at least 0.7 s; at once
+under reduced motion) to the first of four places (`PATCH_STOPS`), and after
+every catch to the next. At every place both cats have room to run up and
+land on either side of it, inside their walk areas.
+
+- **A tap on the patch** counts on its painted pixels, where it is drawn now,
+  or on bare floor within 36 art units of it, its transparent corners included
+  (`patchTap`). What is painted in front
+  of it (a cat, a toy, Mrs Helenka) keeps its own taps; a tap on the patch
+  that only fell into the generous margin of a cat or a toy is the patch's.
+- **The chase** is a step of the story for both cats (one turn, as in scenes
+  2 to 4). It is planned from rest: a cat in the air lands first, a walk
+  stops, a cat reacting to a tap settles (both are claimed, so more taps only
+  get its voice and a happy look). When both stand on the floor and their
+  ways keep free play's clearance from each other all the time (`planChase`,
+  worked out along both ways, the arcs of the pounces included), both run at once (420 art units per
+  second), each to its own side, the one further left to the left, and pounce
+  with a short hop: from 90 units away, or from where they are if that is
+  nearer, so no cat ever runs away from the patch first. They land 108 units
+  either side of its middle, face each other over it and crouch
+  (`reach-under` **stands in** for a cat crouching on its prey). Otherwise
+  (one cat is up on the windowsill, or their ways would cross) they go one
+  after the other as scene 2's steps do: the first to the patch itself (the
+  other makes room if needed), then the second to the free side beside it,
+  from the windowsill by jumping down first; each hops on the spot there, only
+  where the hop's arc keeps the clearance too (`chaseStance`). So there is always a catch.
+- **The catch** counts, and is heard (`obj-sun-catch`, four variants), the
+  moment paws land on the patch, checked then where the patch is drawn
+  (`onPatch`); the jump's own cue ends there. The patch slips away at once;
+  the second cat lands where it was. A chase that touches nothing counts all
+  the same, without the sound: there is no miss.
+- **Which taps count.** A tap on the patch is each cat's newest movement tap:
+  an older walk, climb or kept tap of either is done with (`TapQueue` rule
+  6). Movement taps made during the chase are answered and carried out after
+  it. A late tap, on the patch while it slips away, is kept and starts the
+  next chase as soon as the patch lies still and the cats are free; from the
+  moment it is made it is both cats' newest movement tap (`tap-kept`), so an
+  older floor tap is done with, and a newer one waits until that chase is over
+  (`owesStep`) and follows it. A tap on
+  the patch while the cats run is heard (the child's cat's voice and happy
+  look) and changes nothing. A tap before the patch has set off starts a
+  chase where it lies.
+- **Hints** while the child does not tap the patch, with the model and the
+  numbers of scene 2 (`HintRounds`): 9 s after the patch has come to rest it
+  shimmers (paler and brighter twice, sliding 26 units aside and back in
+  1.5 s; its touch area with it; under reduced motion a small step aside,
+  paler, held for 0.6 s); 9 s later the companion looks at it (only while it
+  rests). There the escalation differs from scenes 2 and 4 on purpose: the
+  owner decided that all audio for this preview is already recorded and that
+  no new lines are made, and no line is recorded for scenes 5 and 6. So their
+  hints have no narrator step: a round ends with its quiet 24 s, and the
+  escalation ends with the self-start instead. After two rounds both cats chase by themselves,
+  the companion first: 75 s with every hint shown at once, at most 101 s
+  (`longestPatchWait()`). From then on, as long as the child does not tap the
+  patch, the next chase starts by itself 5 s after the last; a tap on the
+  patch gives the next wait its full time again.
+- **The end.** After four catches (`CATCHES`), once both cats are free, the
+  sun dims: the light turns back to `light-dim` (the room's `cloudy` state:
+  the curtains and the window stay open, the ambience stays the day's) while
+  the patch fades, in 1.6 s; 2.4 s after it began, scene 6 goes on. The
+  bowl's sound comes there, with the bowl.
+
+With no tap at all scene 5 takes about two and a half minutes. Nothing in it
+waits for a sound.
+
 ## 6. One bowl (sharing)
 
 There is one bowl with six treats. The companion sits at a clear distance and
@@ -629,6 +698,95 @@ hinting at the option.
 Sharing is possible at any moment, also after a few bites. If the child eats
 everything, Mrs Helenka silently gives the companion a treat from her pocket —
 nobody goes hungry, and nobody comments.
+
+**In the game today** (`ShareBeat` in `src/game/bowl.ts`, played out by
+`RoomScene` and `BowlView`):
+
+1. **Serving.** Mrs Helenka reaches to the dresser (`pat-spot`, 1 s) and the
+   bowl with its six treats (placed as `compose.py` places them) appears in
+   her near hand: no drawing shows where it comes from, nor her holding it,
+   so this **stands in**. She lowers her arm (0.7 s), walks one short step
+   forward to the left, the bowl in her hand, and bends down facing the room,
+   the bowl passing to her far hand, which reaches the floor (`setDownSpot`).
+   While she steps forward she is still drawn behind every cat
+   (`behindCats`), so she hides none. When her hand is down (0.52 s) the bowl
+   stands on the floor and `obj-bowl-down` is heard, started at its clunk
+   (0.08 s into the file); she stays bent as long as it is heard (1 s without
+   audio, at most 2.8 s), straightens up (0.9 s) and walks back to her place.
+2. **The cats come.** As the bowl appears, the companion (the cat the child
+   does not play at that moment, fixed until the scene is over; `TapQueue`
+   rule 5) walks to its seat, 370 units right of the bowl (`SEAT`), and sits
+   down facing it; then the child's cat walks to the bowl's left. Both are
+   steps of the story, planned like scene 2's. From here a tap on the
+   companion belongs to the story; the child's cat stays the child's and
+   takes every other tap of free play (a walk that ends next to the companion
+   leads to no head bump). A floor tap that would end a walk right in front
+   of the bowl ends just behind it, and one right in front of the seated
+   companion's seat, whatever the companion does there, to its side, so nobody
+   hides either (`besideView`); the end a walk or a jump down is planned to is
+   worked out when it starts (`clearEnd`), from the tap's own point and the bowl
+   as it stands then, also for a tap made before the cats were called.
+3. **The opening.** Once the bowl stands, she is upright again and both cats
+   are there, the companion licks its lips (`cat-lick`; its head dips a
+   little, twice, with happy eyes: no drawing shows a tongue, so this
+   **stands in**), and 1.6 s later the child's cat leans into the bowl
+   (`push`) and nudges it 24 units towards the companion (`obj-bowl-nudge`),
+   then steps after it. At most three nudges move the bowl at all
+   (`NUDGE_MAX`).
+4. **A tap on the bowl**: on a painted pixel of it or its treats (also where the child's cat's head
+   is lowered into it, eating, or anything behind it), or within 44 units, its transparent corners
+   included, on bare floor or wall
+   (`bowlTap`; whatever else is drawn in front of it, the companion, the yarn
+   ball, Mrs Helenka, keeps its taps: `coversBowl`). The child's cat
+   comes to the bowl from wherever it is, bends down (`eat`), and the moment
+   its mouth is at the bowl's opening (checked then, `mouthAtBowl`) one treat
+   is gone and `cat-eat` is heard; its head stays down as long as that is
+   heard (1.5 s without audio, at most 2.2 s). Taps on the bowl during a bite
+   keep one more bite, never more, however often the child taps; from then on
+   it is the child's cat's newest movement tap (`tap-kept`), so an older floor
+   tap is done with and a newer one waits until that bite is over. A tap during
+   the bite that takes the last treat, or on the bowl once the sharing is kept,
+   is heard and changes nothing: no walk is dropped for it. The bowl takes taps from the moment it is seen, in Mrs
+   Helenka's hand too; those are kept until it stands.
+5. **A tap on the companion**, at any moment until the bowl is empty: both
+   cats share. One made during a bite or before the bowl stands is kept and
+   comes next. The child's cat comes to the bowl's left, the companion to its
+   right, as far apart as their heads touch (`bowlStances`), they bump noses
+   (`headbump` with its sound and purr) and eat what is left turn by turn,
+   Naval first, 1.25 s each, never two heads down at once; each takes the
+   treat nearest to it. An odd last treat is the companion's, so after one
+   bite both have had three. `cat-eat-two` is heard from the first bite until
+   the last treat disappears (it fades out then, by its own tag). With two treats or
+   more the narrator says `n-share` once, with the first pair, so "one for
+   Naval, one for Misia" falls on their first bites; a line that cannot start
+   within 0.8 s is dropped, never said late. With one treat left nobody
+   counts: the companion eats it. Then both are happy (1.3 s).
+6. **Everything eaten.** When the child's cat has eaten the sixth treat, Mrs
+   Helenka walks over to the companion on her row (behind it), puts her hand
+   in her pocket (`pocket`, `hum-pocket`, as long as it is heard: 1.8 s
+   without audio, at most 4 s) and holds it out (`give`); a treat falls in
+   front of the companion (`obj-treat-drop` as it lands), which eats it
+   (`cat-eat`) and is happy. She straightens up and goes back to her place.
+   No hum, no narrator.
+7. **Hints** while the child taps neither, with the model and the numbers of
+   scene 2: 9 s after the wait began the child's cat nudges the bowl again
+   (only while it rests at the bowl); 9 s later the companion licks its lips.
+   As in scene 5, and by the same decision of the owner, there is no
+   narrator step: `n-share` is the only line of scenes 5 and 6, and no new
+   ones are made; the escalation ends with the self-start. After two rounds
+   the cats share by themselves: 75 s with every hint shown at once, at most 101 s
+   (`longestBowlWait()`). Every bite starts the wait afresh.
+
+Both cats are the child's again as soon as they have eaten and been happy
+(after the sharing, or after the treat from Mrs Helenka's pocket), also while
+she is still on her way back; from then on the empty bowl stays on the floor
+and answers no taps, and cats may stand in front of it again. The scene is
+over once she is back at her place too. The room stays cloudy. Scene 7 will be
+the next beat in `RoomScene`'s list; until then free play goes on.
+
+No step waits for a sound, every stance is a contact stance under the
+planner's escalation (scene 2), and the tests play both scenes' steps from
+random places of both cats (`src/game/patch.test.ts`, `src/game/bowl.test.ts`).
 
 ## 7. Good night
 

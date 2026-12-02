@@ -3,6 +3,7 @@ import { HELENKA_POSES, HELENKA_RIG, type RoomLayout } from '../game/art';
 import {
   HAND_OVER_FACING,
   helenkaAnchor,
+  helenkaRow,
   helenkaWalkDuration,
   HELENKA_POSE_CHANGE,
   HELENKA_SHADOW,
@@ -63,6 +64,8 @@ export class HelenkaActor {
   private nodAmount = 0;
   /** Whether she wears her glasses (scene 2), kept through every pose. */
   private wearing = false;
+  /** Drawn behind every cat although she has stepped forward (scene 6). */
+  private behindCats = false;
 
   constructor(
     private readonly scene: Phaser.Scene,
@@ -98,9 +101,14 @@ export class HelenkaActor {
     return this.position;
   }
 
-  /** Display depth by the cats' floor rule (catDepth). */
+  /**
+   * Display depth by the cats' floor rule (catDepth); while she is kept
+   * behind the cats, never nearer than her row (helenkaRow).
+   */
   depth(): number {
-    return catDepth(this.layout, this.position.y, this.fronts);
+    const { y } = this.position;
+    const ground = this.behindCats ? Math.min(y, helenkaRow(this.fronts)) : y;
+    return catDepth(this.layout, ground, this.fronts);
   }
 
   /** Her visible parts as drawn now, for the tap rules (none while she is hidden). */
@@ -157,9 +165,19 @@ export class HelenkaActor {
     );
   }
 
+  /** Whether she stands in her pose, no change of it under way. */
+  isPosed(): boolean {
+    return this.poseTween === undefined;
+  }
+
   /** Where her near hand holds something as she is drawn now (rig.json `anchors.hold-near`). */
   hand(): Point {
     return this.view.anchorPoint('hold-near');
+  }
+
+  /** The same for her far hand (rig.json `anchors.hold-far`). */
+  farHand(): Point {
+    return this.view.anchorPoint('hold-far');
   }
 
   facing(): 1 | -1 {
@@ -189,8 +207,12 @@ export class HelenkaActor {
     this.view.setFacing(facing);
   }
 
-  /** Walks to `to` with her steps' sound; `onArrive` runs when she is there. */
-  walkTo(to: Point, onArrive: () => void): void {
+  /**
+   * Walks to `to` with her steps' sound; `onArrive` runs when she is there.
+   * `behindCats`: from now until her next walk she is drawn behind every cat.
+   */
+  walkTo(to: Point, onArrive: () => void, behindCats = false): void {
+    this.behindCats = behindCats;
     this.moveTween?.stop();
     this.gaitTween?.stop();
     const from = this.position;

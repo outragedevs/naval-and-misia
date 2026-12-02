@@ -291,6 +291,47 @@ export const gameSound = {
     dispatch({ type: 'comfort-purr-calm' });
   },
 
+  /** Scene 5: a paw pats the sun patch. */
+  sunCaught(): void {
+    dispatch({ type: 'sun-catch' });
+  },
+
+  /** Scene 6: the bowl is set down; nudged a little along the floor. */
+  bowlSetDown(): void {
+    dispatch({ type: 'bowl-down' });
+  },
+
+  bowlNudged(): void {
+    dispatch({ type: 'bowl-nudge' });
+  },
+
+  /** Scene 6: a cat licks its lips; a cat eats one treat. */
+  catLicks(cat: CatName): void {
+    dispatch({ type: 'lick', cat });
+  },
+
+  catEats(cat: CatName): void {
+    dispatch({ type: 'eat', cat });
+  },
+
+  /** Scene 6: both cats eat from the bowl, until they have finished. */
+  catsEat(): void {
+    dispatch({ type: 'eat-two' });
+  },
+
+  catsEaten(): void {
+    dispatch({ type: 'eat-two-end' });
+  },
+
+  /** Scene 6: her hand in her pocket; a treat drops on the floor. */
+  pocketRustled(): void {
+    dispatch({ type: 'pocket' });
+  },
+
+  treatDropped(): void {
+    dispatch({ type: 'treat-drop' });
+  },
+
   /**
    * One attempt of a narrator's line (the story asks again until it
    * gets an answer other than `later`): `played` once the line has really

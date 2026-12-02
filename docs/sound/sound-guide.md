@@ -401,7 +401,16 @@ her tender hum fade as her hand and she leave the cats (`stroke-end`,
 `hum-end`); those stops carry the tag of the sounds they end (`stroking`),
 so a tap answer that took her voice channel in between, or is queued for it
 before audio runs, stays untouched; a jump into or out of the box ends its cue at the landing
-(`box-in`, `jump-end`). The comforting purr is louder while the finger that
+(`box-in`, `jump-end`). Scenes 5 and 6 do the same: the catch
+(`obj-sun-catch`) is heard as paws land on the patch, checked at that moment,
+and the pounce's jump cue ends there; the bowl (`obj-bowl-down`, from its
+clunk on) as it touches the floor; a bite (`cat-eat`, one channel per cat, so
+no crunch cuts the other's) as the mouth reaches the treat; the pocket's
+treat (`obj-treat-drop`) as it lands; `cat-lick` and `obj-bowl-nudge` with
+the motion they belong to. While both cats eat together `cat-eat-two` plays
+once, from their first bite until the last treat disappears (`eat-two-end`, tagged
+`sharing`, ends only it). The narrator counts with `n-share` once, at the
+first pair; a line that cannot start within 0.8 s is dropped. The comforting purr is louder while the finger that
 tapped the box stays down and settles to its softer level as that press
 is released or cancelled, keeping its timing (a `level` action, `levelPlan` in
 `src/sound/late.ts`). A cue with several

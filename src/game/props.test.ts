@@ -250,6 +250,22 @@ describe('the cardboard box', () => {
     expect(spot.target.width).toBeGreaterThan(spot.bounds.width);
   });
 
+  it('moves its art, bounds and margin with the tremble', () => {
+    const still = boxSpot(layout, STAND_IN_MASKS);
+    const aside = boxSpot(layout, STAND_IN_MASKS, undefined, 0, 2);
+    expect(aside.bounds).toEqual({ ...still.bounds, x: still.bounds.x + 2 });
+    expect(aside.target).toEqual({ ...still.target, x: still.target.x + 2 });
+    for (const [i, part] of aside.art.entries()) {
+      const [a, b, c, d, x, y] = still.art[i]?.toArt ?? [0, 0, 0, 0, 0, 0];
+      expect(part.toArt).toEqual([a, b, c, d, x + 2, y]);
+    }
+    // Its left edge, bare while it stands aside, and its right edge, painted then.
+    const box = propRect(layout, 'box');
+    const row = box.y + 40;
+    expect(propArtDepth(aside, { x: box.x + 1, y: row })).toBeUndefined();
+    expect(propArtDepth(aside, { x: box.x + box.width + 1, y: row })).toBe(layout.props.box?.z);
+  });
+
   it('wobbles on the middle of its bottom edge', () => {
     const box = propRect(layout, 'box');
     expect(boxPivot(layout)).toEqual({ x: box.x + box.width / 2, y: box.y + box.height });

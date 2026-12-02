@@ -493,17 +493,21 @@ export function cupSpot(
 /**
  * The box as the tap rules see it: the box and its front edge, both turned by
  * `angle` around {@link boxPivot}, at their images' depths (layout.json `z`
- * by default); its margin surrounds both.
+ * by default); its margin surrounds both. `shift`: how far aside both are
+ * drawn now (the tremble of scene 4's hint).
  */
 export function boxSpot(
   layout: RoomLayout,
   masks: PartMasks,
   depths?: { readonly box: number; readonly front: number },
   angle = 0,
+  shift = 0,
 ): PropSpot {
-  const box = propRect(layout, 'box');
-  const front = propRect(layout, 'box-front');
-  const pivot = boxPivot(layout);
+  const moved = (rect: Rect): Rect => ({ ...rect, x: rect.x + shift });
+  const box = moved(propRect(layout, 'box'));
+  const front = moved(propRect(layout, 'box-front'));
+  const home = boxPivot(layout);
+  const pivot = { x: home.x + shift, y: home.y };
   const x = Math.min(box.x, front.x);
   const y = Math.min(box.y, front.y);
   const bounds: Rect = {

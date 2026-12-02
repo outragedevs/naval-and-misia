@@ -1,8 +1,9 @@
 /**
  * Escalating hints while the story waits for one tap (design principle 11:
  * the object moves, then a cat looks at it, then the narrator says one short
- * line), in rounds, attempt by attempt: the model scene 2 (the glasses) and
- * scene 4 (comforting) share. Pure; no Phaser, no sound.
+ * line), in rounds, attempt by attempt: the model scene 2 (the glasses),
+ * scene 4 (comforting), scene 5 (the sun patch) and scene 6 (the bowl)
+ * share. Pure; no Phaser, no sound.
  *
  * Each hint is asked for with a `hint` effect until the scene reports it
  * shown (`hint-shown`), so a hint counts only once it was really given and
@@ -43,8 +44,8 @@ export interface HintTiming {
 }
 
 /**
- * The hint timing of scene 2, which scene 4 shares: 9 s to the first hint,
- * 9 s between hints, a quiet 24 s after the line, two rounds.
+ * The hint timing of scene 2, which scenes 4 to 6 share: 9 s to the first
+ * hint, 9 s between hints, a quiet 24 s after a round's last, two rounds.
  */
 export const HINT_TIMING: HintTiming = {
   firstHint: 9_000,
@@ -60,8 +61,8 @@ export const HINT_TIMING: HintTiming = {
 export interface HintPlan<H extends StoryHint> {
   /** The hints of one round, in the order they come. */
   readonly order: readonly H[];
-  /** The narrator's line among them (it gives up after its file's wait). */
-  readonly narrator: H;
+  /** The narrator's line among them (it gives up after its file's wait), if one is recorded. */
+  readonly narrator?: H;
   readonly timing: HintTiming;
 }
 

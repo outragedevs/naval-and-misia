@@ -13,6 +13,7 @@ import { helenkaAnchor, helenkaSpot, type HelenkaArt, type HelenkaPose } from '.
 import type { Rect } from '../src/game/layout';
 import { alphaMask, type AlphaMask, type PartMasks } from '../src/game/mask';
 import { propArtDepth, resolveTap, spotArtDepth, type Point } from '../src/game/play';
+import { PATCH_PAINTED_ALPHA } from '../src/game/patch';
 import { resolvePose } from '../src/game/rig';
 import { drawnParts, paintedAt } from '../src/game/shape';
 import {
@@ -24,6 +25,7 @@ import {
   asideRect,
   frontFurniture,
   frontProps,
+  placedPart,
   propRect,
   sillSpot,
   HIT_DRAWINGS,
@@ -91,8 +93,16 @@ function split(spot: PropSpot, box: Rect): { painted: Point[]; clear: Point[] } 
 /** Texture pixels per art unit, as the game rasterises the room on a tablet. */
 const SCALE = 1;
 
+/** Whether `point` is on the paint of a drawing whose top left corner is at `corner`. */
+function hitAt(masks: PartMasks, name: string, corner: Point, point: Point): boolean {
+  const parts = [placedPart(name, 0, masks, corner, { x: 0, y: 0 })];
+  return paintedAt(parts, masks, [point.x, point.y]);
+}
+
 test.describe('prop drawings are hit on their painted pixels only', () => {
   let masks: PartMasks = {};
+  /** Scene 5's patch and scene 6's bowl, read with the thresholds the game reads them with. */
+  let served: PartMasks = {};
   /** Mrs Helenka's exported part textures (PNG), rasterised the same way. */
   let helenkaMasks: PartMasks = {};
 
@@ -109,6 +119,7 @@ test.describe('prop drawings are hit on their painted pixels only', () => {
         ),
       },
       factor = SCALE,
+      threshold?: number,
     ): Promise<[string, AlphaMask]> => {
       const { width, height, alpha } = await page.evaluate(
         async ({ text, type, scale }) => {
@@ -132,9 +143,13 @@ test.describe('prop drawings are hit on their painted pixels only', () => {
         },
         { text: source.base64, type: source.type, scale: factor },
       );
-      return [name, alphaMask(width, height, alpha)];
+      return [name, alphaMask(width, height, alpha, 1, threshold)];
     };
     masks = Object.fromEntries(await Promise.all(HIT_DRAWINGS.map((name) => rasterise(name))));
+    served = Object.fromEntries([
+      await rasterise('bowl'),
+      await rasterise('sun-patch', undefined, SCALE, PATCH_PAINTED_ALPHA),
+    ]);
     const partsDir = new URL('parts/', HELENKA_DIR);
     helenkaMasks = Object.fromEntries(
       await Promise.all(
@@ -178,6 +193,18 @@ test.describe('prop drawings are hit on their painted pixels only', () => {
         expect(propArtDepth(spot, point)).toBeUndefined();
       }
     }
+  });
+
+  test('hits the sun patch and the bowl on their paint, not on their bare corners', () => {
+    // The patch at its first place: its middle and its faint edge are painted, the
+    // corner over a cat's margin (review case: a tap at 584, 764) is not.
+    const patch = { x: 780 - 393 / 2, y: 800 - 74 / 2 };
+    expect(hitAt(served, 'sun-patch', patch, { x: 780, y: 800 })).toBe(true);
+    expect(hitAt(served, 'sun-patch', patch, { x: patch.x + 360, y: patch.y + 15 })).toBe(true);
+    expect(hitAt(served, 'sun-patch', patch, { x: 584, y: 764 })).toBe(false);
+    const bowl = { x: 897, y: 708 };
+    expect(hitAt(served, 'bowl', bowl, { x: bowl.x + 63, y: bowl.y + 40 })).toBe(true);
+    expect(hitAt(served, 'bowl', bowl, { x: bowl.x + 1, y: bowl.y + 61 })).toBe(false);
   });
 
   test('hits the glasses only on the painted temple arm under the dresser', () => {

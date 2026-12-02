@@ -898,6 +898,15 @@ export const GAME_CUES = Object.freeze([
   'cat-purr-deep',
   'n-hint-scared-naval',
   'n-hint-scared-misia',
+  'obj-sun-catch',
+  'obj-bowl-down',
+  'obj-bowl-nudge',
+  'cat-lick',
+  'cat-eat',
+  'cat-eat-two',
+  'hum-pocket',
+  'obj-treat-drop',
+  'n-share',
 ]);
 
 /**
