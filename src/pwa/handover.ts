@@ -4,7 +4,8 @@
  * page (register.ts, main.ts), never by the worker (see register.ts).
  *
  * A new worker activates as soon as it has verified and stored its complete
- * build. A page it takes over keeps getting the files of its own build, so
+ * build (if the browser loses its own skipWaiting, the page asks it again:
+ * `SKIP_WAITING`). A page it takes over keeps getting the files of its own build, so
  * nothing breaks if the page stays. A page the child has not touched yet
  * reloads once on its own, right then, and opens in the new build. A page in
  * play never reloads: it takes the new build at its next reload or opening.
@@ -127,6 +128,18 @@ export const BUILD_QUESTION = 'naval-i-misia:build?';
 
 /** How long the page waits for that answer; without one it does nothing. */
 export const ANSWER_TIMEOUT = 2_000;
+
+/**
+ * Message the page sends a waiting worker of its deploy so that it activates
+ * now: the worker skips waiting at the end of its install, but Chromium
+ * sometimes loses that call under load, and the new build would then wait
+ * until every page of the older one has closed. `SKIP_WAITING` in ./precache
+ * (not imported, see `BUILD_QUESTION`).
+ */
+export const SKIP_WAITING = 'SKIP_WAITING';
+
+/** After this long, a worker that is still waiting is asked once more. */
+export const SKIP_WAITING_RETRY = 3_000;
 
 /**
  * Whether the controlling worker's answer to `BUILD_QUESTION` says this page

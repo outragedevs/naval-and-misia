@@ -5,7 +5,9 @@
  *   SHA-256 is injected by the build, see `pwaPlugin` in vite.config.ts) into
  *   a cache named after the registration scope and the deploy version. A file
  *   whose contents do not match its hash fails the install.
- * - Activate: always right after a successful install (skipWaiting). Takes
+ * - Activate: right after a successful install (skipWaiting, called again
+ *   while it still waits: `SKIP_WAITING_RETRIES`), and when a page of the
+ *   origin asks a waiting worker to (`SKIP_WAITING`). Takes
  *   control of uncontrolled pages and deletes old caches, always keeping the
  *   previous build and every cache an open page may use.
  * - Page (app shell): a navigation to the deploy's entry URL (the scope root
@@ -23,9 +25,10 @@
  *   requests are answered from the cache (Safari media).
  *
  * Updates: the browser's update check fetches a new sw.js; the new worker
- * precaches and verifies the complete new build, then always activates at
- * once. A running game keeps the files it was built with; a page that has
- * not been touched yet reloads into the new build (src/pwa/register.ts).
+ * precaches and verifies the complete new build, then activates at once. If
+ * the browser loses that skipWaiting, the page asks again (`SKIP_WAITING`).
+ * A running game keeps the files it was built with; a page that has not been
+ * touched yet reloads into the new build (src/pwa/register.ts).
  * Only precached files whose contents match their hash are ever stored, and
  * no request goes to another host.
  *
@@ -43,6 +46,7 @@ import {
   type ClientRecord,
   INSTALL_REGISTRY,
   installRecordUrl,
+  isSkipWaitingRequest,
   parseBuildQuestion,
   parsePageRecord,
   parseInstallRecord,
@@ -53,6 +57,8 @@ import {
   precacheFetchUrl,
   precacheUrl,
   type PrecacheManifest,
+  SKIP_WAITING_INSTALL_PAUSE,
+  SKIP_WAITING_RETRIES,
 } from './precache';
 import { isEntryPath, routeRequest, scopePath } from './route';
 import {
@@ -93,6 +99,8 @@ interface ClientsLike {
 interface WorkerScope {
   readonly registration: ServiceWorkerRegistration;
   readonly clients: ClientsLike;
+  /** This worker itself; not in every browser (Safari before 16.4, say). */
+  readonly serviceWorker?: { readonly state: string };
   skipWaiting(): Promise<void>;
   addEventListener(
     type: 'install' | 'activate',
@@ -426,8 +434,15 @@ function sendingPage(source: unknown): string | null {
 }
 
 // Learns a page's build from the page itself if it has no record, and tells it
-// whether its record names an older build (src/pwa/register.ts).
+// whether its record names an older build (src/pwa/register.ts). A waiting
+// worker activates when a page of the origin asks it to.
 worker.addEventListener('message', (event) => {
+  if (isSkipWaitingRequest(event.data, event.source, SCOPE)) {
+    // Only ever asked of a complete build: a worker is waiting only after
+    // its install succeeded. An active worker ignores it.
+    event.waitUntil(worker.skipWaiting().catch(() => undefined));
+    return;
+  }
   const [port] = event.ports;
   const question = parseBuildQuestion(event.data);
   if (!question || !port) {
@@ -450,10 +465,65 @@ worker.addEventListener('message', (event) => {
   );
 });
 
+/** Whether a registration slot holds a worker (the stub in tests may lack it). */
+function isWorker(slot: ServiceWorker | null | undefined): boolean {
+  return slot !== null && slot !== undefined;
+}
+
+/**
+ * Calls skipWaiting again at `SKIP_WAITING_RETRIES` while this worker still
+ * waits: Chromium sometimes loses the call at the end of the install, and a
+ * page of an older build may never send `SKIP_WAITING`. Plain timers, so the
+ * install is not held open; a waiting worker stays alive for a while. The
+ * timers start while the install event is still finishing (the browser
+ * stores the registration first), so a worker still `installing` keeps
+ * going; it stops only once it is activating, activated or redundant.
+ * Without `self.serviceWorker`, a waiting or installing worker of the
+ * registration stands for this one (one that is not this worker ignores the
+ * call, or only notes it for when it has installed).
+ */
+function retrySkipWaiting(): void {
+  // Taken now: these are this worker's own, whatever runs later.
+  const own = worker.serviceWorker;
+  const { registration } = worker;
+  const skip = worker.skipWaiting.bind(worker);
+  const waits = (): boolean =>
+    own
+      ? own.state === 'installing' || own.state === 'installed'
+      : isWorker(registration.waiting) || isWorker(registration.installing);
+  const run = (index: number, previous: number): void => {
+    const delay = SKIP_WAITING_RETRIES[index];
+    if (delay === undefined) {
+      return;
+    }
+    setTimeout(() => {
+      if (!waits()) {
+        return;
+      }
+      skip().catch(() => undefined);
+      run(index + 1, delay);
+    }, delay - previous);
+  };
+  run(0, 0);
+}
+
 worker.addEventListener('install', (event) => {
   // Takes over as soon as the complete build is verified and stored, always:
   // open pages keep finding their own build's files (see `contextFor`).
-  event.waitUntil(precache().then(() => worker.skipWaiting()));
+  // The browser sometimes loses the first skipWaiting: a second one follows
+  // within the install event (`SKIP_WAITING_INSTALL_PAUSE`), which does not
+  // depend on the worker staying alive afterwards; the timers of
+  // `retrySkipWaiting` are an extra.
+  event.waitUntil(
+    precache().then(async () => {
+      await worker.skipWaiting();
+      await new Promise((resolve) => {
+        setTimeout(resolve, SKIP_WAITING_INSTALL_PAUSE);
+      });
+      await worker.skipWaiting();
+      retrySkipWaiting();
+    }),
+  );
 });
 
 worker.addEventListener('activate', (event) => {

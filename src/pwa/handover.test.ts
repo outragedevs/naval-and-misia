@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { BUILD_QUESTION as WORKER_BUILD_QUESTION } from './precache';
+import {
+  BUILD_QUESTION as WORKER_BUILD_QUESTION,
+  SKIP_WAITING as WORKER_SKIP_WAITING,
+} from './precache';
 import {
   BUILD_QUESTION,
   HELD_EVENTS,
   PLAY_EVENTS,
   RELOAD_MARK,
+  SKIP_WAITING,
   reloadsForNewBuild,
   setReloadMark,
   startedOnOlderBuild,
@@ -98,6 +102,10 @@ describe('input events', () => {
 describe('start on an older build', () => {
   it('asks the worker the question it answers', () => {
     expect(BUILD_QUESTION).toBe(WORKER_BUILD_QUESTION);
+  });
+
+  it('asks a waiting worker with the message it accepts', () => {
+    expect(SKIP_WAITING).toBe(WORKER_SKIP_WAITING);
   });
 
   it('sees a page served from an older build as taken over before it ran', () => {

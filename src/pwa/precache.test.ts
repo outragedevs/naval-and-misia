@@ -15,7 +15,9 @@ import {
   parsePageRecord,
   RECORD_GRACE,
   BUILD_QUESTION,
+  isSkipWaitingRequest,
   parseBuildQuestion,
+  SKIP_WAITING,
   parseInstallRecord,
   recordedBuild,
   recordForRefill,
@@ -281,6 +283,42 @@ describe('build question', () => {
     }
     for (const data of [null, BUILD_QUESTION, {}, { type: 'other' }]) {
       expect(parseBuildQuestion(data)).toBeNull();
+    }
+  });
+});
+
+describe('skip-waiting request', () => {
+  const SCOPE = 'https://example.test/game/';
+  const page = { type: 'window', url: 'https://example.test/game/' };
+
+  it('is accepted from a page of the same origin', () => {
+    expect(isSkipWaitingRequest({ type: SKIP_WAITING }, page, SCOPE)).toBe(true);
+    // Any page of the origin, also outside the scope.
+    const other = { type: 'window', url: 'https://example.test/other/' };
+    expect(isSkipWaitingRequest({ type: SKIP_WAITING }, other, SCOPE)).toBe(true);
+  });
+
+  it('is ignored from another origin or a sender that is not a page', () => {
+    const data = { type: SKIP_WAITING };
+    for (const source of [
+      { type: 'window', url: 'https://elsewhere.test/game/' },
+      { type: 'window', url: 'http://example.test/game/' },
+      { type: 'worker', url: 'https://example.test/game/' },
+      { type: 'sharedworker', url: 'https://example.test/game/' },
+      { type: 'window', url: 'not a url' },
+      { type: 'window' },
+      { url: 'https://example.test/game/' },
+      null,
+      undefined,
+      'window',
+    ]) {
+      expect(isSkipWaitingRequest(data, source, SCOPE)).toBe(false);
+    }
+  });
+
+  it('ignores every other message', () => {
+    for (const data of [null, SKIP_WAITING, {}, { type: 'other' }, { type: BUILD_QUESTION }]) {
+      expect(isSkipWaitingRequest(data, page, SCOPE)).toBe(false);
     }
   });
 });

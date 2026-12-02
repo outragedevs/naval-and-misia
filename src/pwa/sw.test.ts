@@ -7,6 +7,9 @@ import {
   INSTALL_REGISTRY,
   installRecordUrl,
   sha256Hex,
+  SKIP_WAITING,
+  SKIP_WAITING_INSTALL_PAUSE,
+  SKIP_WAITING_RETRIES,
 } from './precache';
 
 /**
@@ -15,6 +18,8 @@ import {
  * run them: each `start` is a fresh worker instance with an empty memory.
  */
 const SCOPE = 'https://example.test/';
+/** Taken before any test fakes the timers. */
+const realSetTimeout = globalThis.setTimeout;
 const REGISTRIES = new Set([CLIENT_REGISTRY, INSTALL_REGISTRY]);
 
 type Operation = 'match' | 'put' | 'keys' | 'delete';
@@ -104,8 +109,12 @@ class Origin {
     return name;
   }
 
-  /** Starts a worker instance of a build. */
-  async start(version: string, files: Files) {
+  /**
+   * Starts a worker instance of a build. `own` is the worker as it sees
+   * itself (`self.serviceWorker`); without it, the registration has no
+   * waiting worker either, so the worker never retries skipWaiting.
+   */
+  async start(version: string, files: Files, own?: { state: string }) {
     const handlers = new Map<string, (event: unknown) => void>();
     let skipped = 0;
     const list = await Promise.all(
@@ -118,6 +127,7 @@ class Origin {
     vi.stubGlobal('NAVAL_PRECACHE_MANIFEST', { version, files: list });
     vi.stubGlobal('caches', this.storage);
     vi.stubGlobal('registration', { scope: SCOPE });
+    vi.stubGlobal('serviceWorker', own);
     vi.stubGlobal('skipWaiting', async () => {
       skipped += 1;
     });
@@ -160,10 +170,38 @@ class Origin {
       await Promise.all(waits);
       return response;
     };
+    /**
+     * Runs the install event, its pause before the second skipWaiting on
+     * fake timers (advanced exactly to each timer due within the event).
+     */
     const install = async (): Promise<void> => {
       this.clock += 1;
       vi.spyOn(Date, 'now').mockReturnValue(this.clock);
-      await dispatch('install');
+      const ownTimers = !vi.isFakeTimers();
+      if (ownTimers) {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      }
+      let settled = false;
+      const done = dispatch('install').finally(() => {
+        settled = true;
+      });
+      done.catch(() => undefined);
+      for (;;) {
+        // A real turn of the event loop: the fake storage and hashing go on.
+        // oxlint-disable-next-line no-await-in-loop -- in order
+        await new Promise((resolve) => {
+          realSetTimeout(resolve, 0);
+        });
+        if (settled) {
+          break;
+        }
+        // oxlint-disable-next-line no-await-in-loop -- in order
+        await vi.advanceTimersToNextTimerAsync();
+      }
+      if (ownTimers) {
+        vi.useRealTimers();
+      }
+      await done;
       vi.restoreAllMocks();
     };
     return {
@@ -190,6 +228,10 @@ class Origin {
           source: { id, url: `${SCOPE}${path}` },
         });
         return answers.length === 1 ? Reflect.get(Object(answers[0]), 'older') : 'no answer';
+      },
+      /** Sends a message as `source` does; the worker gives no answer. */
+      message: async (data: unknown, source: unknown): Promise<void> => {
+        await dispatch('message', { data, ports: [], source });
       },
       /**
        * Opens a new page through the worker and answers its HTML. `known`:
@@ -225,6 +267,9 @@ const build = (version: string): Files => ({
   [`audio/index-${version}.json`]: `index ${version}`,
   [`assets/index-${version}.js`]: `script ${version}`,
 });
+/** skipWaiting calls of a successful install: at its end, and after a pause. */
+const INSTALL_SKIPS = 2;
+
 const A = build('a');
 /** Build A as it was made before the sound index had a hash in its name. */
 const LEGACY_A = { ...A, 'audio/index.json': 'index a' };
@@ -260,7 +305,7 @@ describe('a new build', () => {
     const old = await origin.legacy('a', LEGACY_A);
     const page = origin.page('legacy');
     const b = await deploy(origin, 'b', B);
-    expect(b.skipped()).toBe(1);
+    expect(b.skipped()).toBe(INSTALL_SKIPS);
     origin.host = {};
     await expectBuildA(b, page);
     expect(await b.file(page, 'audio/index.json')).toBe('index a');
@@ -284,7 +329,7 @@ describe('a new build', () => {
     const page = origin.page('legacy');
     origin.storage.fails = (name, operation) => operation === 'put' && REGISTRIES.has(name);
     const b = await deploy(origin, 'b', B);
-    expect(b.skipped()).toBe(1);
+    expect(b.skipped()).toBe(INSTALL_SKIPS);
     expect(origin.names()).toHaveLength(3);
     origin.host = {};
     await expectBuildA(b, page);
@@ -309,7 +354,7 @@ describe('a new build', () => {
         REGISTRIES.has(name);
       await origin.storage.open(CLIENT_REGISTRY);
       const b = await deploy(origin, 'b', B);
-      expect(b.skipped()).toBe(1);
+      expect(b.skipped()).toBe(INSTALL_SKIPS);
       expect(origin.names()).toHaveLength(3);
       // The open game still finds its files, also offline.
       origin.host = {};
@@ -325,7 +370,7 @@ describe('a new build', () => {
     origin.storage.fails = (name, operation) => operation === 'put' && REGISTRIES.has(name);
     // Build B again: its install record still says it is older than A.
     const b = await deploy(origin, 'b', B);
-    expect(b.skipped()).toBe(1);
+    expect(b.skipped()).toBe(INSTALL_SKIPS);
     origin.host = {};
     expect(await b.file(page, 'assets/index-a.js')).toBe('script a');
   });
@@ -508,6 +553,126 @@ describe('a page the browser does not name at its navigation (Safari 15)', () =>
     origin.host = {};
     await expectBuildA(b, 'page');
     expect(origin.names()).toHaveLength(3);
+  });
+});
+
+describe('a waiting worker', () => {
+  it('skips waiting when a page of the origin asks it to, and for nobody else', async () => {
+    const origin = new Origin();
+    await deploy(origin, 'a', A);
+    origin.host = B;
+    const b = await origin.start('b', B);
+    await b.install();
+    // The install itself asks (twice); the browser may lose those calls.
+    expect(b.skipped()).toBe(INSTALL_SKIPS);
+    const ask = { type: SKIP_WAITING };
+    await b.message(ask, { id: 'p', type: 'window', url: SCOPE });
+    expect(b.skipped()).toBe(INSTALL_SKIPS + 1);
+    for (const source of [
+      { id: 'x', type: 'window', url: 'https://elsewhere.test/' },
+      { id: 'w', type: 'worker', url: `${SCOPE}worker.js` },
+      null,
+    ]) {
+      // oxlint-disable-next-line no-await-in-loop -- in order
+      await b.message(ask, source);
+    }
+    await b.message({ type: 'other' }, { id: 'p', type: 'window', url: SCOPE });
+    expect(b.skipped()).toBe(INSTALL_SKIPS + 1);
+    // Nothing else changed: no build question was answered, no cache added.
+    expect(origin.names()).toEqual([cacheName(SCOPE, 'a'), b.name]);
+  });
+});
+
+describe('a worker whose skipWaiting is lost', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('calls it again by itself while it waits, a few times at most', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const origin = new Origin();
+    origin.host = A;
+    const own = { state: 'installing' };
+    const a = await origin.start('a', A, own);
+    await a.install();
+    own.state = 'installed';
+    expect(a.skipped()).toBe(INSTALL_SKIPS);
+    const last = SKIP_WAITING_RETRIES.at(-1) ?? 0;
+    for (const [index, at] of SKIP_WAITING_RETRIES.entries()) {
+      // oxlint-disable-next-line no-await-in-loop -- in order
+      await vi.advanceTimersByTimeAsync(at - (SKIP_WAITING_RETRIES[index - 1] ?? 0) - 1);
+      expect(a.skipped()).toBe(INSTALL_SKIPS + index);
+      // oxlint-disable-next-line no-await-in-loop -- in order
+      await vi.advanceTimersByTimeAsync(1);
+      expect(a.skipped()).toBe(INSTALL_SKIPS + 1 + index);
+    }
+    await vi.advanceTimersByTimeAsync(10 * last);
+    expect(a.skipped()).toBe(INSTALL_SKIPS + SKIP_WAITING_RETRIES.length);
+  });
+
+  it('keeps going while the browser still finishes its install', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const origin = new Origin();
+    origin.host = A;
+    const own = { state: 'installing' };
+    const a = await origin.start('a', A, own);
+    await a.install();
+    // Still `installing` at the first retry: storing the registration took long.
+    await vi.advanceTimersByTimeAsync(SKIP_WAITING_RETRIES[0] ?? 0);
+    expect(a.skipped()).toBe(INSTALL_SKIPS + 1);
+    own.state = 'installed';
+    await vi.advanceTimersByTimeAsync(10 * (SKIP_WAITING_RETRIES.at(-1) ?? 0));
+    expect(a.skipped()).toBe(INSTALL_SKIPS + SKIP_WAITING_RETRIES.length);
+  });
+
+  it('stops once it is redundant', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const origin = new Origin();
+    origin.host = A;
+    const own = { state: 'installed' };
+    const a = await origin.start('a', A, own);
+    await a.install();
+    own.state = 'redundant';
+    await vi.advanceTimersByTimeAsync(10 * (SKIP_WAITING_RETRIES.at(-1) ?? 0));
+    expect(a.skipped()).toBe(INSTALL_SKIPS);
+  });
+
+  it('stops as soon as it has activated', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const origin = new Origin();
+    origin.host = A;
+    const own = { state: 'installing' };
+    const a = await origin.start('a', A, own);
+    await a.install();
+    own.state = 'installed';
+    await vi.advanceTimersByTimeAsync(SKIP_WAITING_RETRIES[0] ?? 0);
+    expect(a.skipped()).toBe(INSTALL_SKIPS + 1);
+    own.state = 'activating';
+    await vi.advanceTimersByTimeAsync(10 * (SKIP_WAITING_RETRIES.at(-1) ?? 0));
+    expect(a.skipped()).toBe(INSTALL_SKIPS + 1);
+  });
+
+  it('calls it a second time within its install, after a short pause', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const origin = new Origin();
+    origin.host = A;
+    const a = await origin.start('a', A, { state: 'installing' });
+    // install() returns once the install event is done: both calls are in.
+    await a.install();
+    expect(a.skipped()).toBe(2);
+    expect(SKIP_WAITING_INSTALL_PAUSE).toBeLessThan(1_000);
+  });
+
+  it('does not retry when it activated right after its install', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const origin = new Origin();
+    origin.host = A;
+    const own = { state: 'installing' };
+    const a = await origin.start('a', A, own);
+    await a.install();
+    own.state = 'activated';
+    await vi.advanceTimersByTimeAsync(10 * (SKIP_WAITING_RETRIES.at(-1) ?? 0));
+    expect(a.skipped()).toBe(INSTALL_SKIPS);
   });
 });
 

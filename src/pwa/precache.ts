@@ -237,6 +237,52 @@ export function parseBuildQuestion(data: unknown): { readonly script: string | n
 }
 
 /**
+ * Message a page sends a waiting worker of its deploy to make it activate
+ * now. The worker already skips waiting at the end of its install; Chromium
+ * sometimes loses that call under load, and the worker then waits until every
+ * page of the older build has closed. Must match `SKIP_WAITING` in
+ * ./handover.ts (the page side, which cannot import this module).
+ */
+export const SKIP_WAITING = 'SKIP_WAITING';
+
+/**
+ * When a worker that still waits after its install calls skipWaiting again by
+ * itself, in milliseconds after the install: Chromium sometimes loses the
+ * call at the end of the install, and a page of an older build may not send
+ * `SKIP_WAITING` (it may run code from before that message existed).
+ */
+export const SKIP_WAITING_RETRIES: readonly number[] = [1_000, 3_000, 10_000];
+
+/**
+ * Pause, in milliseconds, before the install calls skipWaiting a second time,
+ * still inside the install event: the browser may stop a waiting worker
+ * before its later retries (`SKIP_WAITING_RETRIES`) are due.
+ */
+export const SKIP_WAITING_INSTALL_PAUSE = 300;
+
+/**
+ * Whether a message is `SKIP_WAITING` from a page (a window client) of the
+ * origin of `scope`; `false` for any other message or sender.
+ */
+export function isSkipWaitingRequest(data: unknown, source: unknown, scope: string): boolean {
+  if (typeof data !== 'object' || data === null || Reflect.get(data, 'type') !== SKIP_WAITING) {
+    return false;
+  }
+  if (typeof source !== 'object' || source === null || Reflect.get(source, 'type') !== 'window') {
+    return false;
+  }
+  const url: unknown = Reflect.get(source, 'url');
+  if (typeof url !== 'string') {
+    return false;
+  }
+  try {
+    return new URL(url).origin === new URL(scope).origin;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Name of the cache that records, for each page, the version cache it was
  * served from (written by the worker that serves the page, before it answers
  * it), so its later requests get the files of that build (see

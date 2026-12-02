@@ -88,9 +88,11 @@ imports.
   worker's cache is ever touched; a failed install over an existing cache
   puts that cache's previous record back. A change in `sw.js` alone also gives a new
   version, so its install downloads every file again into a new cache. A
-  successful install always ends in `skipWaiting()`: the new worker takes
-  over at once. Bookkeeping (the records below) never fails an install: if a
-  record cannot be read or written, the install goes on without it.
+  successful install always ends in `skipWaiting()`, so the new worker
+  normally takes over at once; when the browser loses that call, the worker
+  calls it again by itself and the page asks it too (step 3 of Updates).
+  Bookkeeping (the records below) never fails an install: if a record
+  cannot be read or written, the install goes on without it.
 - **Install order**: at its start, each install writes when it started
   (time plus a random tie-breaker) into one registry cache,
   `naval-i-misia:installs`, also over an existing record: the record is the
@@ -263,10 +265,26 @@ safe by keeping and finding its files, never by making the new build wait.
    complete new build into a new cache. If any file is missing or different
    (a rollout still in progress), the install fails, nothing changes, the
    page is not reloaded, and the next start tries again.
-3. Once the new build is completely stored, the new worker activates at
-   once (`skipWaiting()`), always. From then on every navigation opens the
-   new build. Open pages keep getting the files of their own build (see
-   "Which build answers a request"), so nothing running breaks.
+3. Once the new build is completely stored, the new worker calls
+   `skipWaiting()` and normally activates at once. Chromium sometimes loses
+   that call under load: the worker then stays installed and waiting until
+   every page of the older build has closed, so an untouched page would not
+   get the new build in this visit. So the install calls `skipWaiting()` a
+   second time after a short pause, still within the install event
+   (`SKIP_WAITING_INSTALL_PAUSE`, 300 ms), which does not depend on the
+   worker staying alive afterwards. As an extra, a worker that still waits
+   calls `skipWaiting()` again by itself, 1, 3 and 10 seconds after its install
+   (`SKIP_WAITING_RETRIES`, plain timers that do not hold the install open),
+   and stops once it has activated; this also covers a page of an older build
+   that does not send the message below. And the page posts
+   `{ type: 'SKIP_WAITING' }` to a waiting worker of its registration, at
+   its start and when a new worker's install finishes, and once more after
+   3 seconds (`SKIP_WAITING_RETRY`) if it still waits. The worker accepts
+   that message only from a page of its own origin and then calls
+   `skipWaiting()`; it ignores every other sender. From then on every
+   navigation opens the new build. Open pages keep getting the files of
+   their own build (see "Which build answers a request"), so nothing running
+   breaks.
 4. A page in which play has not begun (no `pointerdown`, `touchstart` or
    `mousedown` since it loaded, and the cats still sleep: the story can also
    start by itself, after its hints) reloads once on its own when

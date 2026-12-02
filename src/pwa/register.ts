@@ -5,7 +5,8 @@
  *
  * Every start, and every time the page becomes visible again, asks the
  * browser to check for a new sw.js. A new build installs in the background
- * and activates as soon as it is complete. If play has not begun
+ * and activates as soon as it is complete (a waiting worker is asked to:
+ * `SKIP_WAITING`). If play has not begun
  * yet, the page then reloads once on its own into the new build; a game
  * in play is never reloaded and keeps the files of its own build until its
  * next reload or start (docs/pwa.md, see ./handover.ts).
@@ -23,6 +24,8 @@ import {
   PLAY_EVENTS,
   reloadsForNewBuild,
   setReloadMark,
+  SKIP_WAITING,
+  SKIP_WAITING_RETRY,
   startedOnOlderBuild,
   takeReloadMark,
 } from './handover';
@@ -124,8 +127,73 @@ function askBuild(worker: ServiceWorker): Promise<unknown> {
   });
 }
 
+/**
+ * Asks every worker of this registration that is waiting to activate: one
+ * waiting at the start, and each new one once its install has finished. The
+ * worker skips waiting by itself at the end of its install, but Chromium
+ * sometimes loses that call under load; the new build would then wait until
+ * every page of the older one has closed, and an untouched page would not
+ * reload into it in this visit. Asked once more after `SKIP_WAITING_RETRY`
+ * if it is still waiting. Harmless when the worker has activated already.
+ */
+function askWaitingToActivate(registration: ServiceWorkerRegistration): void {
+  const asked = new WeakSet<ServiceWorker>();
+  const ask = (): void => {
+    // `?? null`: a partial registration may lack the slot altogether.
+    const waiting = registration.waiting ?? null;
+    if (!waiting || asked.has(waiting)) {
+      return;
+    }
+    asked.add(waiting);
+    postSkipWaiting(waiting);
+    window.setTimeout(() => {
+      if (registration.waiting === waiting) {
+        postSkipWaiting(waiting);
+      }
+    }, SKIP_WAITING_RETRY);
+  };
+  const watch = (worker: ServiceWorker | null | undefined): void => {
+    if (typeof worker?.addEventListener !== 'function') {
+      return;
+    }
+    worker.addEventListener('statechange', () => {
+      if (worker.state === 'installed') {
+        ask();
+      }
+    });
+  };
+  watch(registration.installing);
+  registration.addEventListener('updatefound', () => {
+    watch(registration.installing);
+  });
+  ask();
+}
+
+function postSkipWaiting(worker: ServiceWorker): void {
+  try {
+    // A worker's postMessage takes a transfer list, not a target origin.
+    worker.postMessage({ type: SKIP_WAITING }, []);
+  } catch {
+    // A worker that has gone (redundant) needs nothing.
+  }
+}
+
+/**
+ * Whether `register()` gave a registration this module can use. A browser or
+ * a test harness that blocks workers may resolve it with nothing (Playwright's
+ * `serviceWorkers: 'block'` resolves `undefined`) or with a partial object.
+ */
+function isUsableRegistration(value: unknown): value is ServiceWorkerRegistration {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof Reflect.get(value, 'addEventListener') === 'function' &&
+    typeof Reflect.get(value, 'update') === 'function'
+  );
+}
+
 async function register(base: string): Promise<ServiceWorkerRegistration | null> {
-  let registration: ServiceWorkerRegistration;
+  let registration: unknown;
   try {
     registration = await navigator.serviceWorker.register(`${base}${SERVICE_WORKER_FILE}`, {
       scope: base,
@@ -135,6 +203,11 @@ async function register(base: string): Promise<ServiceWorkerRegistration | null>
     console.warn('Service worker registration failed', error);
     return null;
   }
+  if (!isUsableRegistration(registration)) {
+    // Nothing to watch or update: the game runs the same, only not offline.
+    return null;
+  }
+  askWaitingToActivate(registration);
   await checkForUpdate(registration);
   return registration;
 }

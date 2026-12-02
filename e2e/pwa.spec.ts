@@ -3,7 +3,14 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { expect, test, type BrowserContext, type Page, type Route } from '@playwright/test';
+import {
+  expect,
+  test,
+  type BrowserContext,
+  type Page,
+  type Route,
+  type TestInfo,
+} from '@playwright/test';
 import { exportedCueFiles } from './audio';
 import { captureGame, pauseClock, pickSleepingCat, runUntilWakeUpOver, wakeProgress } from './game';
 import { E2E_OUT_DIR, SUB_PATH } from '../playwright.config';
@@ -16,6 +23,7 @@ import {
   installRecordUrl,
 } from '../src/pwa/precache';
 import { longestWait } from '../src/game/wake';
+import { SKIP_WAITING } from '../src/pwa/handover';
 import { TEST_HOOK_PARAM } from '../src/test-hook';
 import { startHost, type TestHost } from './host';
 import { colorDistance, rgb, samplePixels } from './pixels';
@@ -860,6 +868,27 @@ test('a returning visitor online gets the new build in the same visit', async ({
     expect(await installRecords(page)).toHaveLength(2);
     expect(await pageFetch(page, './index.html')).toBe(third.page);
   });
+});
+
+test('a new build whose own skipWaiting is lost still reaches the untouched page', async ({
+  context,
+}, testInfo) => {
+  skipUnlessWebgl(testInfo.project.metadata);
+  // The untouched page asks the waiting worker to activate (SKIP_WAITING);
+  // the worker's own retries are lost too.
+  const calls = await handoverWithLostSkip(context, testInfo, { pageAsks: true });
+  expect(calls.asked).toBeGreaterThanOrEqual(1);
+});
+
+test('a new build whose own skipWaiting is lost reaches a page that never asks', async ({
+  context,
+}, testInfo) => {
+  skipUnlessWebgl(testInfo.project.metadata);
+  // The page runs code from before SKIP_WAITING existed: the worker calls
+  // skipWaiting again by itself.
+  const calls = await handoverWithLostSkip(context, testInfo, { pageAsks: false });
+  expect(calls.asked).toBe(0);
+  expect(calls.total).toBeGreaterThanOrEqual(2);
 });
 
 test('a new build takes over in the same cold start of the browser', async ({
@@ -1730,6 +1759,129 @@ function serveBuild(host: TestHost, build: HostBuild, base = ''): void {
   for (const [path, body] of Object.entries(build.files ?? {})) {
     host.replace(`/${base}${path}`, body);
   }
+}
+
+/** Global in the worker of `withLostInstallSkip`: its skipWaiting calls (`SkipCalls`). */
+const LOST_SKIP_CALLS = 'e2eSkipWaitingCalls';
+
+/** Calls of skipWaiting in all, and those made on a page's message. */
+interface SkipCalls {
+  readonly total: number;
+  readonly asked: number;
+}
+
+function isSkipCalls(value: unknown): value is SkipCalls {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof Reflect.get(value, 'total') === 'number' &&
+    typeof Reflect.get(value, 'asked') === 'number'
+  );
+}
+
+/**
+ * `build` with a worker that loses its first skipWaiting call (the one at the
+ * end of its install), as Chromium sometimes does under load; later calls
+ * work. `onlyAsked`: it loses every call not made on a page's message too
+ * (its own retries), so only the page can make it activate. It counts its
+ * calls (`LOST_SKIP_CALLS`). Only the test host serves this; no real build
+ * contains it.
+ */
+function withLostInstallSkip(build: HostBuild, onlyAsked: boolean): HostBuild {
+  const name = JSON.stringify(LOST_SKIP_CALLS);
+  const prelude = `(() => {
+  const skip = self.skipWaiting.bind(self);
+  const calls = { total: 0, asked: 0 };
+  let onMessage = false;
+  self[${name}] = calls;
+  self.skipWaiting = () => {
+    calls.total += 1;
+    if (onMessage) calls.asked += 1;
+    const lost = calls.total === 1 || (${JSON.stringify(onlyAsked)} && !onMessage);
+    return lost ? Promise.resolve() : skip();
+  };
+  const add = self.addEventListener.bind(self);
+  self.addEventListener = (type, listener, options) =>
+    add(type, type === 'message' ? (event) => {
+      onMessage = true;
+      try {
+        return listener(event);
+      } finally {
+        onMessage = false;
+      }
+    } : listener, options);
+})();
+`;
+  return { ...build, worker: `${prelude}${build.worker}` };
+}
+
+/**
+ * A returning visitor's untouched page while the next build's worker loses
+ * the skipWaiting at the end of its install: it installs, then waits. The
+ * page must still reload once on its own into the next build in this visit.
+ * `pageAsks: true`: the worker's own retries are lost as well, so only the
+ * page's SKIP_WAITING can make it activate. `pageAsks: false` keeps the page
+ * from sending SKIP_WAITING, as a page of a build from before that message.
+ * Returns the next worker's calls.
+ */
+async function handoverWithLostSkip(
+  context: BrowserContext,
+  testInfo: TestInfo,
+  { pageAsks }: { readonly pageAsks: boolean },
+): Promise<SkipCalls> {
+  // The install of the next build may take long on a loaded runner.
+  const handover = { timeout: 3 * SETTLE.timeout };
+  test.setTimeout(handover.timeout + testInfo.timeout);
+  let calls: SkipCalls | null = null;
+  await withHost(async (host) => {
+    const first = await openGame(context, host.url);
+    await expectControlledBy(first, host.url);
+    await first.close();
+
+    // With a page that asks, the worker's own retries are lost too, so it
+    // activates only through the page's message.
+    serveBuild(
+      host,
+      withLostInstallSkip(await nextBuild(host, { missingScript: false }), pageAsks),
+    );
+    const page = await context.newPage();
+    if (!pageAsks) {
+      await page.addInitScript((type) => {
+        // oxlint-disable-next-line typescript/unbound-method -- re-applied with the worker as `this`
+        const post = ServiceWorker.prototype.postMessage;
+        ServiceWorker.prototype.postMessage = function (this: ServiceWorker, ...args: unknown[]) {
+          const data: unknown = args[0];
+          if (typeof data === 'object' && data !== null && Reflect.get(data, 'type') === type) {
+            return;
+          }
+          Reflect.apply(post, this, args);
+        } as typeof ServiceWorker.prototype.postMessage;
+      }, SKIP_WAITING);
+    }
+    await page.setViewportSize(VIEWPORT);
+    const loads = countLoads(page);
+    await page.goto(host.url);
+    await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(1, handover);
+    await expectGameShown(page);
+    expect(loads()).toBe(2);
+    expect(await checkForUpdate(page)).toBe('none');
+    // The worker in charge is the next build's, whose install's call was lost.
+    const found = await Promise.all(
+      context.serviceWorkers().map(async (worker) =>
+        worker
+          .evaluate((key): unknown => Reflect.get(globalThis, key), LOST_SKIP_CALLS)
+          // The older build's worker may have stopped already.
+          .catch(() => undefined),
+      ),
+    );
+    const next = found.filter(isSkipCalls);
+    expect(next).toHaveLength(1);
+    calls = next[0] ?? null;
+  });
+  if (!calls) {
+    throw new Error('the next worker reported no calls');
+  }
+  return calls;
 }
 
 /** The build the host serves now. */
