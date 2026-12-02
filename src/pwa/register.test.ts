@@ -36,7 +36,9 @@ class FakeRegistration extends EventTarget {
  * only run when `runTimers` is called; the page's load event registers
  * `registration` (`load`).
  */
-async function startPage(registration = new FakeRegistration()) {
+async function startPage(...given: [registration?: unknown]) {
+  // Taken from the arguments, so an explicit `undefined` stays `undefined`.
+  const registration = given.length > 0 ? given[0] : new FakeRegistration();
   const container = new EventTarget();
   const worker = { scriptURL: 'https://example.test/sw.js', postMessage: () => undefined };
   Object.assign(container, {
@@ -74,9 +76,15 @@ async function startPage(registration = new FakeRegistration()) {
     load: async () => {
       page.dispatchEvent(new Event('load'));
       await vi.waitFor(() => {
-        expect(registration.watched).toBe(true);
+        expect(registration instanceof FakeRegistration && registration.watched).toBe(true);
       });
     },
+    /** Fires the page's load event only. */
+    fireLoad: () => {
+      page.dispatchEvent(new Event('load'));
+    },
+    /** The delays of the timers set and not run yet. */
+    timers: () => timers.map((timer) => timer.delay),
     /** Runs the timers set so far whose delay is `delay`. */
     runTimers: (delay: number) => {
       for (const timer of timers.splice(0).filter((each) => each.delay === delay)) {
@@ -164,5 +172,58 @@ describe('a worker that waits after its install', () => {
     next.becomes('activating');
     page.runTimers(SKIP_WAITING_RETRY);
     expect(next.messages).toEqual([]);
+  });
+});
+
+/** The part of Node's `process` used here (the test runs in Node). */
+interface RejectionEvents {
+  on(event: 'unhandledRejection', listener: (reason: unknown) => void): unknown;
+  off(event: 'unhandledRejection', listener: (reason: unknown) => void): unknown;
+}
+
+function isRejectionEvents(value: unknown): value is RejectionEvents {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof Reflect.get(value, 'on') === 'function' &&
+    typeof Reflect.get(value, 'off') === 'function'
+  );
+}
+
+function nodeProcess(): RejectionEvents {
+  const value: unknown = Reflect.get(globalThis, 'process');
+  if (!isRejectionEvents(value)) {
+    throw new Error('the unit tests run in Node');
+  }
+  return value;
+}
+
+describe('a registration that cannot be used', () => {
+  it.each([
+    ['nothing (workers blocked)', undefined],
+    ['null', null],
+    ['an object without its members', {}],
+    ['an object without addEventListener', { update: async () => undefined, waiting: null }],
+  ])('is left alone when register() gives %s', async (_name, registration) => {
+    const failures: unknown[] = [];
+    const onRejection = (reason: unknown): void => {
+      failures.push(reason);
+    };
+    nodeProcess().on('unhandledRejection', onRejection);
+    try {
+      const page = await startPage(registration);
+      expect(() => {
+        page.fireLoad();
+      }).not.toThrow();
+      // Lets register() finish, and any rejection surface.
+      await new Promise((resolve) => {
+        setTimeout(resolve, 10);
+      });
+      expect(failures).toEqual([]);
+      // No request to a worker to skip waiting is pending either.
+      expect(page.timers()).not.toContain(SKIP_WAITING_RETRY);
+    } finally {
+      nodeProcess().off('unhandledRejection', onRejection);
+    }
   });
 });

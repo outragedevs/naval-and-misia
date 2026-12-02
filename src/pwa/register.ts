@@ -139,7 +139,8 @@ function askBuild(worker: ServiceWorker): Promise<unknown> {
 function askWaitingToActivate(registration: ServiceWorkerRegistration): void {
   const asked = new WeakSet<ServiceWorker>();
   const ask = (): void => {
-    const waiting = registration.waiting;
+    // `?? null`: a partial registration may lack the slot altogether.
+    const waiting = registration.waiting ?? null;
     if (!waiting || asked.has(waiting)) {
       return;
     }
@@ -151,8 +152,11 @@ function askWaitingToActivate(registration: ServiceWorkerRegistration): void {
       }
     }, SKIP_WAITING_RETRY);
   };
-  const watch = (worker: ServiceWorker | null): void => {
-    worker?.addEventListener('statechange', () => {
+  const watch = (worker: ServiceWorker | null | undefined): void => {
+    if (typeof worker?.addEventListener !== 'function') {
+      return;
+    }
+    worker.addEventListener('statechange', () => {
       if (worker.state === 'installed') {
         ask();
       }
@@ -174,8 +178,22 @@ function postSkipWaiting(worker: ServiceWorker): void {
   }
 }
 
+/**
+ * Whether `register()` gave a registration this module can use. A browser or
+ * a test harness that blocks workers may resolve it with nothing (Playwright's
+ * `serviceWorkers: 'block'` resolves `undefined`) or with a partial object.
+ */
+function isUsableRegistration(value: unknown): value is ServiceWorkerRegistration {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof Reflect.get(value, 'addEventListener') === 'function' &&
+    typeof Reflect.get(value, 'update') === 'function'
+  );
+}
+
 async function register(base: string): Promise<ServiceWorkerRegistration | null> {
-  let registration: ServiceWorkerRegistration;
+  let registration: unknown;
   try {
     registration = await navigator.serviceWorker.register(`${base}${SERVICE_WORKER_FILE}`, {
       scope: base,
@@ -183,6 +201,10 @@ async function register(base: string): Promise<ServiceWorkerRegistration | null>
     });
   } catch (error: unknown) {
     console.warn('Service worker registration failed', error);
+    return null;
+  }
+  if (!isUsableRegistration(registration)) {
+    // Nothing to watch or update: the game runs the same, only not offline.
     return null;
   }
   askWaitingToActivate(registration);
