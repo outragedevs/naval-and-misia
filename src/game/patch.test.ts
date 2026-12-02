@@ -31,6 +31,7 @@ import {
 import { insideRect, propRect } from './props';
 import { artSafeArea } from './room';
 import { planStep, StepEscalation, type StanceKind } from './step-walk';
+import { latestEnd, restAfterPatchWait } from './session';
 import { Story, type StoryEffect, type StoryTap } from './story';
 
 const AREAS: Readonly<Record<CatName, ReturnType<typeof walkArea>>> = {
@@ -352,6 +353,33 @@ function waiting(): { beat: SunPatchBeat; now: number } {
 }
 
 describe('SunPatchBeat', () => {
+  it('past the session gate a tap or a kept tap no longer makes it longer: the companion chases', () => {
+    const { beat } = waiting();
+    const gate = latestEnd(restAfterPatchWait(0, CATCHES, PatchTiming.selfAgain));
+    // However far its hints got (the room ran late, none reported shown),
+    // the wait ends at the gate, as with no tap.
+    const chases = (now: number) => beat.update(now).filter(({ kind }) => kind === 'chase');
+    expect(chases(gate - 16)).toEqual([]);
+    expect(chases(gate)).toEqual([{ kind: 'chase', lead: 'companion' }]);
+    // The chases by itself go on no later than the gate either (review case):
+    // after the first catch, a self wait that would run past the next gate.
+    beat.report({ kind: 'patch-caught' }, gate + 1_000);
+    beat.report({ kind: 'chase-over' }, gate + 1_500);
+    const nextGate = latestEnd(restAfterPatchWait(1, CATCHES, PatchTiming.selfAgain));
+    const settled = nextGate - 2_000;
+    beat.report({ kind: 'patch-settled' }, settled);
+    expect(beat.progress()).toEqual({ stage: 'waiting', catches: 1 });
+    expect(settled + PatchTiming.selfAgain).toBeGreaterThan(nextGate);
+    expect(chases(nextGate - 16)).toEqual([]);
+    expect(chases(nextGate)).toEqual([{ kind: 'chase', lead: 'companion' }]);
+    // A tap past the gate is only heard; the companion leads by itself.
+    const next = waiting().beat;
+    expect(next.tap(TAP, gate)).toEqual([{ kind: 'child-voice' }]);
+    expect(next.update(gate).filter(({ kind }) => kind === 'chase')).toEqual([
+      { kind: 'chase', lead: 'companion' },
+    ]);
+  });
+
   it('lies still for some seconds, glides off, and a tap sends both cats', () => {
     const { beat, now } = waiting();
     expect(beat.handlesTap(TAP)).toBe(true);

@@ -30,8 +30,10 @@ import type { PartMasks } from './mask';
 import { paintedAt, type DrawnPart } from './shape';
 import { insideRect, padded, placedPart, PROP_SIZE, type PropPart } from './props';
 import { resolvePose, transformPoint, worldMatrices, type Poses, type Rig } from './rig';
+import { NO_TAP_REST } from './session';
 import {
   helenkaAnswers,
+  keptTap,
   QuietBeat,
   type BowlHint,
   type StoryEffect,
@@ -432,11 +434,6 @@ export function clearEnd(
 // ---------------------------------------------------------------------------
 // The beat
 
-/** The child's cat will move for the tap being handled, later. */
-function keptTap(kept: boolean): StoryEffect[] {
-  return kept ? [{ kind: 'tap-kept', cats: 'child' }] : [];
-}
-
 /** Where Mrs Helenka goes in scene 6. */
 export interface BowlPlaces {
   /** Where she sets the bowl down ({@link setDownSpot}). */
@@ -494,7 +491,8 @@ export class ShareBeat extends QuietBeat {
   /** When the child's cat gives the bowl its first nudge (once); Infinity: not due. */
   private nudgeAt = Infinity;
   private nudged = false;
-  private readonly hints = new HintRounds(BOWL_HINTS);
+  /** Every wait, however often it starts again, obeys the session's gate. */
+  private readonly hints = new HintRounds(BOWL_HINTS, () => NO_TAP_REST.afterBowlWait);
   private readonly lines = new LineAsker();
 
   constructor(
@@ -655,6 +653,8 @@ export class ShareBeat extends QuietBeat {
       return this.share();
     }
     if (this.wantBite) {
+      // A kept bite was taken before the session's gate: it is carried out
+      // (NO_TAP_REST.afterBowlWait leaves room for one).
       return this.bite();
     }
     this.stage = 'waiting';
@@ -742,7 +742,7 @@ export class ShareBeat extends QuietBeat {
     );
   }
 
-  override tap(tap: StoryTap, _now: number): StoryEffect[] {
+  override tap(tap: StoryTap, now: number): StoryEffect[] {
     if (tap.kind === 'helenka') {
       return helenkaAnswers();
     }
@@ -754,19 +754,26 @@ export class ShareBeat extends QuietBeat {
       // Kept: it starts as soon as it can.
       const kept = this.keeps();
       this.wantShare ||= kept;
-      return [...keptTap(kept), { kind: 'cat-voice', cat: companion }];
+      return [...keptTap(kept, 'child'), { kind: 'cat-voice', cat: companion }];
     }
     if (tap.kind !== 'bowl') {
       return [];
     }
     if (this.stage === 'waiting') {
+      // Past the session's gate the tap is only heard: the cats share by
+      // themselves, as with no tap (keptTap's rule).
+      if (this.hints.pastGate(now)) {
+        return companion ? [{ kind: 'cat-voice', cat: otherCat(companion) }] : [];
+      }
       return this.bite();
     }
-    // With the sharing kept already the bowl is eaten empty anyway: no bite comes before it.
-    const kept = this.keeps() && !this.wantShare;
+    // With the sharing kept already the bowl is eaten empty anyway: no bite
+    // comes before it; past the session's gate no bite is taken any more.
+    // Refused, the tap is only heard and keeps nothing.
+    const kept = this.keeps() && !this.wantShare && !this.hints.pastGate(now);
     this.wantBite ||= kept;
     const heard: StoryEffect[] = companion ? [{ kind: 'cat-voice', cat: otherCat(companion) }] : [];
-    return [...keptTap(kept), ...heard];
+    return [...keptTap(kept, 'child'), ...heard];
   }
 
   /**

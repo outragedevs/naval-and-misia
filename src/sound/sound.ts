@@ -13,7 +13,7 @@ import { SOUND_INDEX } from 'virtual:sound-index';
 import type { CatName } from '../game/art';
 import { cueUrls, parseSoundIndex } from './catalog';
 import { RoomAmbience } from './ambience';
-import { SoundEngine } from './engine';
+import { SoundEngine, type VoiceState } from './engine';
 import {
   lineAvailability,
   NarratorRequests,
@@ -172,8 +172,12 @@ export const gameSound = {
     dispatch({ type: 'helenka-walk-stop' });
   },
 
-  helenkaHums(mood: 'enter' | 'puzzled' | 'tender' | 'delighted'): void {
-    dispatch({ type: 'helenka-hum', mood });
+  /** Her hum; `within` (ms): it must have ended by then, else it is not started. */
+  helenkaHums(
+    mood: 'enter' | 'puzzled' | 'tender' | 'delighted' | 'goodnight',
+    within?: number,
+  ): void {
+    dispatch({ type: 'helenka-hum', mood, ...(within === undefined ? {} : { within }) });
   },
 
   basketPushed(): void {
@@ -203,7 +207,7 @@ export const gameSound = {
 
   /**
    * The room's ambience: the morning while the window is closed, the day
-   * once scene 3 has opened it. Changes only when it is another one; before
+   * once scene 3 has opened it, the evening in scene 7. Changes only when it is another one; before
    * audio is ready it is only remembered, and starts with audio, once
    * (RoomAmbience).
    */
@@ -333,6 +337,51 @@ export const gameSound = {
   },
 
   /**
+   * Scene 7: whether Mrs Helenka's voice (a hum) is heard now, still on its
+   * way (its file loading, or waiting for audio to start and still in time)
+   * or quiet: nothing of the story cuts it or talks over it.
+   */
+  helenkaVoice(): VoiceState {
+    return started ? engine.voiceState(Channel.helenkaVoice) : 'idle';
+  },
+
+  /** Scene 7: the narrator's voice the same way (her leaving waits for the line's end). */
+  narratorVoice(): VoiceState {
+    return started ? engine.voiceState(Channel.narrator) : 'idle';
+  },
+
+  /**
+   * Scene 7: what Mrs Helenka's voice or the narrator's was asked to play and
+   * is not heard progressing is dropped (stopped); one heard playing plays on.
+   */
+  dropVoice(voice: 'helenka' | 'narrator'): void {
+    engine.dropUnheard(voice === 'helenka' ? Channel.helenkaVoice : Channel.narrator);
+  },
+
+  /** Scene 7: both cats purr as they fall asleep, until Mrs Helenka has gone. */
+  nightPurr(): void {
+    dispatch({ type: 'night-purr' });
+  },
+
+  nightPurrEnded(): void {
+    dispatch({ type: 'night-purr-end' });
+  },
+
+  /** Scene 7: the box with two holes stands on the windowsill; on a later day it is a toy. */
+  boxOnSill(): void {
+    dispatch({ type: 'box-sill' });
+  },
+
+  toyTapped(): void {
+    dispatch({ type: 'toy-tap' });
+  },
+
+  /** Scene 7: a sleeping cat answers a tap. */
+  catSleepy(cat: CatName): void {
+    dispatch({ type: 'sleepy', cat });
+  },
+
+  /**
    * One attempt of a narrator's line (the story asks again until it
    * gets an answer other than `later`): `played` once the line has really
    * started; `later` while it is requested and its file is on its way, or
@@ -342,11 +391,16 @@ export const gameSound = {
    * Audio, no index or no such cue). `confirmOnly`: the attempt's last ask
    * before it is given up, which asks for nothing new. See availability.ts.
    */
-  narratorHints(line: keyof typeof NARRATOR, attempt: number, confirmOnly = false): NarratorAnswer {
+  narratorHints(
+    line: keyof typeof NARRATOR,
+    attempt: number,
+    confirmOnly = false,
+    within?: number,
+  ): NarratorAnswer {
     const { availability, status } = narratorStatus(line);
     const result = narrator.attempt(status, availability, attempt, confirmOnly);
     if (result.play) {
-      dispatch({ type: 'narrator', line });
+      dispatch({ type: 'narrator', line, ...(within === undefined ? {} : { within }) });
     }
     return result.answer;
   },

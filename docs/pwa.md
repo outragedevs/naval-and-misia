@@ -177,7 +177,35 @@ imports.
   of a newer deploy, is served, because it is what the host has and the
   browser would get it without a worker too, but never stored, so this
   version's cache never mixes in files of another version. Range requests are
-  not refilled, since a part cannot be checked against the hash.
+  not refilled, since a part cannot be checked against the hash. A refill asks
+  as the page does, so the browser's HTTP cache may answer, offline too. Only
+  if that answer is not 2xx, or complete but not this build's file (a copy the
+  browser kept of an error page or of a 404, say), does it ask once more past
+  the HTTP cache, within a few seconds (`REFILL_RETRY_TIMEOUT` in
+  src/pwa/serve.ts: the request, reading its body and checking it). That
+  second answer is served only if it is this build's file, and stored without
+  holding up the answer, the fetch event kept alive until the write is done
+  (`waitUntil`); otherwise (an HTTP error, other contents, a network error, no
+  answer in time) the first one is, and neither is stored. A request that
+  skips the HTTP cache is never the first: one that fails can drop the
+  browser's good copy. No second request follows a network error, a
+  navigation, a file outside the build's list, or a request whose sender chose
+  a cache mode other than `default` (`reload`, `no-store`, `no-cache`,
+  `force-cache`, `only-if-cached`); a good answer to such a request is still
+  stored.
+  The game loads the evening light only once the sun dims (scene 5), so as
+  soon as the room starts it asks for that picture once in the background (and
+  once more past the HTTP cache if the answer is not 2xx, never after a
+  network error), without decoding it: an online visit that ends at once still
+  refills it, and a later offline session reaches dusk with it. A good answer
+  is also kept in page memory, and the picture's load decodes from it first,
+  so a session that loses the network before dusk has it even where neither a
+  worker nor the HTTP cache keeps it (an answer marked `no-store`). Without
+  that text, the load follows the same order as a refill (as the page asks,
+  then past the HTTP cache only if the answer is no SVG picture, with an `svg`
+  root in the SVG namespace, or not 2xx), so a copy the browser kept still
+  serves a session that has lost the network, or whose host no longer has the
+  picture.
 - **Storage errors** never break a request the network can answer: a cache
   that cannot be opened or read counts as a miss, an unreadable cached body
   falls back to the network, and a refill write that fails (for example over

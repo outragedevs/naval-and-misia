@@ -16,6 +16,7 @@
  * tap would have started (a missed choice gently leads onward).
  */
 import { NARRATOR_FILE_WAIT } from '../sound/narrator-wait';
+import { pastGate } from './session';
 import type { StoryEffect, StoryHint, StoryReport } from './story';
 
 /** The hints' timing, in milliseconds of game time. */
@@ -44,13 +45,15 @@ export interface HintTiming {
 }
 
 /**
- * The hint timing of scene 2, which scenes 4 to 6 share: 9 s to the first
- * hint, 9 s between hints, a quiet 24 s after a round's last, two rounds.
+ * The hint timing of scene 2, which scenes 4 to 6 share: 7 s to the first
+ * hint, 7 s between hints, a quiet 12 s after a round's last, two rounds.
+ * Short enough that the whole story with no tap at all stays within the
+ * session's budget (docs/scenario-preview-1.md, "How long it all takes").
  */
 export const HINT_TIMING: HintTiming = {
-  firstHint: 9_000,
-  nextHint: 9_000,
-  hintsAgain: 24_000,
+  firstHint: 7_000,
+  nextHint: 7_000,
+  hintsAgain: 12_000,
   hintRounds: 2,
   hintRetry: 500,
   hintGiveUp: 6_000,
@@ -109,8 +112,20 @@ export class HintRounds<H extends StoryHint> {
   private finalAsked = false;
   /** Full hint rounds over in this wait. */
   private rounds = 0;
+  constructor(
+    private readonly plan: HintPlan<H>,
+    /**
+     * The no-tap rest of the story after this wait, as it stands now: the
+     * session's gate (latestEnd in session.ts) ends the wait by itself,
+     * however far its hints got. None: no gate.
+     */
+    private readonly rest?: () => number,
+  ) {}
 
-  constructor(private readonly plan: HintPlan<H>) {}
+  /** Whether the session's gate for this wait has passed (always false without one). */
+  pastGate(now: number): boolean {
+    return this.rest !== undefined && pastGate(this.rest(), now);
+  }
 
   /** A wait begins at `now`: hints are due later. */
   begin(now: number): void {
@@ -131,10 +146,16 @@ export class HintRounds<H extends StoryHint> {
 
   /**
    * Game time passes. `over`: the last round's quiet pause has ended with
-   * no tap; the beat starts its step by itself then (and stops the wait).
+   * no tap, or the session's gate passed (checked every tick, so nothing
+   * that delays the hints, a slow line, a busy cat, a hint asked again,
+   * can hold the wait past it); the beat starts its step by itself then, as
+   * with no tap (and stops the wait, which drops a hint still asked for).
    */
   update(now: number): { readonly over: boolean; readonly effects: StoryEffect[] } {
     const effects: StoryEffect[] = [];
+    if (this.active && this.pastGate(now)) {
+      return { over: true, effects };
+    }
     if (!this.active || now < this.nextHint) {
       return { over: false, effects };
     }

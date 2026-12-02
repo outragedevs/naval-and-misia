@@ -4,6 +4,7 @@ import { startPosition, type Point, type TapResult } from './play';
 import {
   FreePlayBeat,
   HELENKA_AT_LATEST_MS,
+  FREE_PLAY_STRETCH,
   INTERACTIONS_BEFORE_HELENKA,
   Story,
   type StoryEffect,
@@ -22,6 +23,7 @@ import {
   stirrer,
   WakeTiming,
 } from './wake';
+import { latestEnd, NO_TAP_REST } from './session';
 import { NARRATOR_FILE_WAIT } from '../sound/narrator-wait';
 import { NarratorRequests, type LineAvailability } from '../sound/availability';
 
@@ -311,8 +313,9 @@ describe('the wake-up timing (WakeTiming)', () => {
       'every line and every answer given up as late as they may be',
       openedThenLate,
       never,
-      longestWait() - slack,
-      longestWait(),
+      // The session's gate comes first: slow lines never hold the scene past it.
+      Math.min(longestWait() - slack, latestEnd(NO_TAP_REST.afterWakeWait)),
+      Math.min(longestWait(), latestEnd(NO_TAP_REST.afterWakeWait) + FRAME),
     ],
   ] as const) {
     it(`starts by itself after the hint rounds: ${name}`, () => {
@@ -637,14 +640,16 @@ describe('the wake-up (WakeBeat)', () => {
     scene.run(WakeTiming.otherWakes + FRAME);
     expect(scene.story.current()).toBe(scene.freePlay);
     expect(scene.freePlay.done(scene.now)).toBe(false);
-    for (let i = 0; i < INTERACTIONS_BEFORE_HELENKA; i++) {
-      scene.story.notice('cup', scene.now + i * 5_000);
+    for (const thing of ['cup', 'box', 'sill'] as const) {
+      scene.story.notice(thing, scene.now);
     }
-    expect(scene.freePlay.done(scene.now)).toBe(true);
+    // Enough played: free play ends once the child has been quiet a moment.
+    expect(scene.freePlay.done(scene.now)).toBe(false);
+    expect(scene.freePlay.done(scene.now + FREE_PLAY_STRETCH.quiet)).toBe(true);
     // Free play is over: the pick line still asked for is dropped, so it
     // cannot meet a later scene's lines.
     const cancels = scene.of('hint-cancel').length;
-    scene.run(WakeTiming.otherWakes + FRAME * 3);
+    scene.run(FREE_PLAY_STRETCH.quiet + FRAME * 3);
     expect(scene.of('hint-cancel')).toHaveLength(cancels + 1);
     const asks = scene.of('narrator-line').length;
     scene.run(WakeTiming.otherWakes + 5_000);

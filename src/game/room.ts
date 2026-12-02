@@ -145,10 +145,11 @@ export function backgroundEdges(layout: RoomLayout): { top: EdgePaint; bottom: E
  * compose.py's "morning" (dim light, curtains and window closed), turns
  * "sunny" in scene 3, when Mrs Helenka opens the curtains and the window,
  * and "cloudy" at the end of scene 5, when the sun dims: the morning's dim
- * light again, with the curtains and the window open and no sun patch
+ * light again, with the curtains and the window open and no sun patch, and
+ * "evening" in scene 7, the curtains open and the window closed again
  * (docs/scenario-preview-1.md).
  */
-export type RoomLight = 'morning' | 'sunny' | 'cloudy';
+export type RoomLight = 'morning' | 'sunny' | 'cloudy' | 'evening';
 
 /** The light the room opens in. */
 export const START_LIGHT: RoomLight = 'morning';
@@ -158,6 +159,7 @@ export const LIGHT_FILES: Readonly<Record<RoomLight, string>> = {
   morning: 'dim',
   sunny: 'sunny',
   cloudy: 'dim',
+  evening: 'evening',
 };
 
 /** In which light states a room prop is shown. */
@@ -294,12 +296,16 @@ export const HELD_DRAWINGS = ['glasses-held'] as const;
  */
 export const SERVED_DRAWINGS = ['bowl', 'treat'] as const;
 
-/** Prop file names the room needs, state, held and served drawings included (each loaded once). */
+/** Scene 7's box with two holes (KeepsakeView): on the windowsill, later a toy on the dresser. */
+export const KEEPSAKE_DRAWINGS = ['box-two-holes'] as const;
+
+/** Prop file names the room needs, state, held, served and keepsake drawings included (each loaded once). */
 export function roomPropFiles(): string[] {
   return [
     ...ROOM_PROPS.map(({ name }) => name),
     ...STATE_DRAWINGS,
     ...HELD_DRAWINGS,
     ...SERVED_DRAWINGS,
+    ...KEEPSAKE_DRAWINGS,
   ];
 }

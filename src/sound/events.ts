@@ -5,13 +5,16 @@
  */
 import { CAT_NAMES, type CatName } from '../game/art';
 import { CAT_VOICE, Cue, HELENKA_HUM, NARRATOR, USED_CUES } from './cues';
-import { NARRATOR_FILE_WAIT } from './narrator-wait';
+import { GOODNIGHT_HUM_WAIT, NARRATOR_FILE_WAIT } from './narrator-wait';
 
 /** The pose a cat settles into after a walk. */
 export type RestPose = 'sit' | 'stand';
 
-/** The room's ambience: the quiet morning until scene 3 opens the window, then the sunny day. */
-export type Ambience = 'morning' | 'day';
+/**
+ * The room's ambience: the quiet morning until scene 3 opens the window, then
+ * the sunny day, and from scene 7 on the evening.
+ */
+export type Ambience = 'morning' | 'day' | 'evening';
 
 export type SoundEvent =
   /** The first tap: audio may start (with the room's ambience as it is now). */
@@ -46,6 +49,8 @@ export type SoundEvent =
       readonly mood: keyof typeof HELENKA_HUM;
       /** The action the hum belongs to, if it ends with it (her stroking: `STROKING`). */
       readonly tag?: string;
+      /** Milliseconds by which it must have ended, else it is not started (PlayAction.longest). */
+      readonly within?: number;
     }
   /** Scene 2: Naval pushes the heavy basket aside. */
   | { readonly type: 'basket-push' }
@@ -103,8 +108,22 @@ export type SoundEvent =
   | { readonly type: 'pocket' }
   /** Scene 6: a treat drops on the floor. */
   | { readonly type: 'treat-drop' }
+  /** Scene 7: both cats purr as they fall asleep, until `night-purr-end` (Mrs Helenka has gone). */
+  | { readonly type: 'night-purr' }
+  | { readonly type: 'night-purr-end' }
+  /** Scene 7: the box with two holes is set down on the windowsill. */
+  | { readonly type: 'box-sill' }
+  /** A later day: the box with two holes, a toy now, answers a tap. */
+  | { readonly type: 'toy-tap' }
+  /** Scene 7: a tapped cat answers in its sleep. */
+  | { readonly type: 'sleepy'; readonly cat: CatName }
   /** The narrator speaks a line. */
-  | { readonly type: 'narrator'; readonly line: keyof typeof NARRATOR }
+  | {
+      readonly type: 'narrator';
+      readonly line: keyof typeof NARRATOR;
+      /** Milliseconds by which it must have ended, else it is not started (PlayAction.longest). */
+      readonly within?: number;
+    }
   /** A narrator's line asked for and not started yet is dropped. */
   | { readonly type: 'narrator-cancel' }
   /** The room scene shuts down (a restart): its cats' reactions end with it. */
@@ -154,6 +173,13 @@ export interface PlayAction {
    * Ignored by loops.
    */
   readonly offset: number;
+  /**
+   * Seconds after it was due by which the sound must have ended, or null.
+   * When its file is there to start, a sound that would end later (its late
+   * start plus its heard length) is not started at all: never cut once
+   * audible, never heard past its time (scene 7's finale, src/game/night.ts).
+   */
+  readonly longest: number | null;
   /**
    * The action the sound belongs to, if it ends with that action (a
    * StopAction with the same tag ends only this request, never a later
@@ -207,6 +233,7 @@ export const AMBIENCE_LEVEL = 0.5;
 export const AMBIENCE_CUE: Readonly<Record<Ambience, string>> = {
   morning: Cue.ambienceMorning,
   day: Cue.ambienceDay,
+  evening: Cue.ambienceEvening,
 };
 
 /**
@@ -214,6 +241,15 @@ export const AMBIENCE_CUE: Readonly<Record<Ambience, string>> = {
  * that tapped the box stays down (`deep`), a little softer otherwise.
  */
 export const COMFORT_PURR_LEVEL = { deep: 1, calm: 0.7 } as const;
+
+/**
+ * The purr of both falling asleep (scene 7) against the others: under the
+ * good night hum and the narrator's line.
+ */
+export const NIGHT_PURR_LEVEL = 0.6;
+
+/** A sleeping cat's answer to a tap (scene 7) against the others: half asleep. */
+export const SLEEPY_LEVEL = 0.4;
 
 export const Timing = {
   ambienceFadeIn: 2,
@@ -271,6 +307,9 @@ export const Timing = {
   bowlDownOffset: 0.08,
   /** The crunching of both cats fades out over this long once the bowl is empty. */
   eatTwoEnd: 0.5,
+  /** The purr of both cats falling asleep sets in and fades out softly (scene 7). */
+  nightPurrIn: 1.5,
+  nightPurrEnd: 5,
 } as const;
 
 export const Channel = {
@@ -300,6 +339,7 @@ export const Channel = {
   treat: 'treat',
   eat: (cat: CatName) => `eat:${cat}`,
   lick: (cat: CatName) => `lick:${cat}`,
+  keepsake: 'keepsake',
 } as const;
 
 function play(
@@ -321,8 +361,14 @@ function play(
     handover: false,
     fileWait: null,
     offset: 0,
+    longest: null,
     ...options,
   };
+}
+
+/** A sound's `longest` from an event's `within` (ms), if it has one. */
+function longestOf(within: number | undefined): { readonly longest?: number } {
+  return within === undefined ? {} : { longest: Math.max(0, within) / 1000 };
 }
 
 function stop(channel: string, fadeOut: number, tag?: string): StopAction {
@@ -336,6 +382,9 @@ export const STROKING = 'stroking';
 
 /** The tag of the sound of both cats eating (scene 6): it ends with their eating, nothing else does. */
 export const SHARING = 'sharing';
+
+/** The tag of the purr of both cats falling asleep (scene 7): only its own end stops it. */
+export const GOOD_NIGHT = 'good-night';
 
 /**
  * The events of a cat setting off on one leg of a walk. A fresh walk stops
@@ -446,10 +495,13 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
       return [stop(Channel.helenkaSteps, Timing.stepsFadeOut)];
     case 'helenka-hum':
       // A new hum cuts the last one short: she mumbles one thing at a time.
+      // The good night hum may start as late as scene 7 waits for it.
       return [
         play(Channel.helenkaVoice, [HELENKA_HUM[event.mood]], {
           fadeOut: Timing.voiceCut,
           ...(event.tag === undefined ? {} : { tag: event.tag }),
+          ...(event.mood === 'goodnight' ? { fileWait: GOODNIGHT_HUM_WAIT } : {}),
+          ...longestOf(event.within),
         }),
       ];
     case 'basket-push':
@@ -539,12 +591,38 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
       return [play(Channel.helenkaHands, [Cue.pocket])];
     case 'treat-drop':
       return [play(Channel.treat, [Cue.treatDrop])];
+    case 'night-purr':
+      return [
+        ...CAT_NAMES.map((cat) => stop(Channel.yawn(cat), Timing.edge)),
+        play(Channel.purr, [Cue.purrTwo], {
+          // It lasts until `night-purr-end`: a late start of audio still starts it.
+          repeat: true,
+          fadeIn: Timing.nightPurrIn,
+          level: NIGHT_PURR_LEVEL,
+          tag: GOOD_NIGHT,
+        }),
+      ];
+    case 'night-purr-end':
+      return [stop(Channel.purr, Timing.nightPurrEnd, GOOD_NIGHT)];
+    case 'box-sill':
+      return [play(Channel.keepsake, [Cue.boxSill])];
+    case 'toy-tap':
+      return [play(Channel.keepsake, [Cue.boxTail])];
+    case 'sleepy':
+      // Its trill only, the first of its voices, far softer than awake.
+      return [
+        play(Channel.voice(event.cat), CAT_VOICE[event.cat].slice(0, 1), {
+          level: SLEEPY_LEVEL,
+          fadeOut: Timing.voiceCut,
+        }),
+      ];
     case 'narrator':
       // A line is never cut short by the next: it plays to its end.
       return [
         play(Channel.narrator, [NARRATOR[event.line]], {
           restart: false,
           fileWait: NARRATOR_FILE_WAIT,
+          ...longestOf(event.within),
         }),
       ];
     case 'narrator-cancel':
@@ -572,6 +650,7 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
         stop(Channel.bowl, Timing.leave),
         stop(Channel.eatTwo, Timing.leave),
         stop(Channel.treat, Timing.leave),
+        stop(Channel.keepsake, Timing.leave),
         ...CAT_NAMES.flatMap((cat) => [
           stop(Channel.voice(cat), Timing.leave),
           stop(Channel.yawn(cat), Timing.leave),

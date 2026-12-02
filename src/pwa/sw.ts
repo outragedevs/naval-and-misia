@@ -550,12 +550,21 @@ worker.addEventListener('fetch', (event) => {
   }
   if (route === 'page') {
     const clientId = event.resultingClientId;
+    const waitUntil = event.waitUntil.bind(event);
     event.respondWith(
-      servePage(SERVE, request, PAGE_URL, clientId ? () => recordPage(clientId) : undefined),
+      servePage(
+        { ...SERVE, waitUntil },
+        request,
+        PAGE_URL,
+        clientId ? () => recordPage(clientId) : undefined,
+      ),
     );
     // An older cache goes at a navigation after its last page has closed.
     event.waitUntil(cleanUp());
   } else {
-    event.respondWith(contextFor(event.clientId).then((context) => serveFile(context, request)));
+    const waitUntil = event.waitUntil.bind(event);
+    event.respondWith(
+      contextFor(event.clientId).then((context) => serveFile({ ...context, waitUntil }, request)),
+    );
   }
 });

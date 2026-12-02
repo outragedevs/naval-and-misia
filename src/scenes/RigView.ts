@@ -143,6 +143,12 @@ export class RigView {
     this.shadow.setVisible(visible);
   }
 
+  /** How opaque the whole character is with its shadow (1: fully). */
+  setAlpha(alpha: number): void {
+    this.root.setAlpha(alpha);
+    this.shadow.setAlpha(alpha);
+  }
+
   /** Shows or hides the ground shadow (hidden while the cat is in the air). */
   setShadowVisible(visible: boolean): void {
     this.shadow.setVisible(visible);

@@ -5,6 +5,8 @@ import {
   helenkaAnchor,
   helenkaRow,
   helenkaWalkDuration,
+  HELENKA_EXIT_FADE,
+  HELENKA_FADE_WALK,
   HELENKA_POSE_CHANGE,
   HELENKA_SHADOW,
   type HelenkaPose,
@@ -57,6 +59,7 @@ export class HelenkaActor {
   private position: Point = { x: 0, y: 0 };
   private shown = false;
   private poseTween: Phaser.Tweens.Tween | undefined;
+  private fadeTween: Phaser.Tweens.Tween | undefined;
   private gaitTween: Phaser.Tweens.Tween | undefined;
   private moveTween: Phaser.Tweens.Tween | undefined;
   private nodTween: Phaser.Tweens.Tween | undefined;
@@ -200,7 +203,35 @@ export class HelenkaActor {
     this.view.setFacing(facing);
     this.display(this.pose('stand'));
     this.place(at);
+    this.fadeTween?.stop();
+    this.view.setAlpha(1);
     this.view.setVisible(true);
+  }
+
+  /**
+   * She walks on a few steps to the right and fades out as she goes
+   * (helenkaExit: where the view reaches past the room art); `onGone` runs
+   * when she is no longer seen.
+   */
+  fadeOut(onGone: () => void): void {
+    this.fadeTween?.stop();
+    const fade = { alpha: 1 };
+    this.fadeTween = this.scene.tweens.add({
+      targets: fade,
+      alpha: 0,
+      duration: HELENKA_EXIT_FADE,
+      onUpdate: () => {
+        this.view.setAlpha(fade.alpha);
+      },
+    });
+    const { x, y } = this.position;
+    this.walkTo({ x: x + HELENKA_FADE_WALK, y }, onGone, this.behindCats);
+  }
+
+  /** She has left the room (scene 7): nothing of her is drawn or tapped any more. */
+  leave(): void {
+    this.shown = false;
+    this.view.setVisible(false);
   }
 
   face(facing: 1 | -1): void {
@@ -308,7 +339,8 @@ export class HelenkaActor {
   }
 
   destroy(): void {
-    for (const tween of [this.poseTween, this.gaitTween, this.moveTween, this.nodTween]) {
+    const tweens = [this.poseTween, this.gaitTween, this.moveTween, this.nodTween, this.fadeTween];
+    for (const tween of tweens) {
       tween?.stop();
     }
     gameSound.helenkaStopped();

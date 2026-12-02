@@ -9,6 +9,7 @@
  */
 import type { CatName, RoomLayout } from './art';
 import { HINT_TIMING, HintRounds, hintGiveUpOf, longestHintWait, type HintPlan } from './hints';
+import { NO_TAP_REST } from './session';
 import type { Rect } from './layout';
 import { clampToRect, FLOOR_TOP, type Point, type TapResult } from './play';
 import { asideRect, overlaps, propRect } from './props';
@@ -443,7 +444,10 @@ export class GlassesBeat extends QuietBeat {
   private searchStep = 0;
   private nextSearch = Infinity;
   /** The hints of the current wait (hints.ts). */
-  private readonly hints = new HintRounds(GLASSES_HINTS);
+  /** Both waits obey the session's gate, each with the no-tap rest after it. */
+  private readonly hints = new HintRounds(GLASSES_HINTS, () =>
+    this.stage === 'blocked' ? NO_TAP_REST.afterBasketWait : NO_TAP_REST.afterGlassesWait,
+  );
   private nextTake = Infinity;
   /** When she took the glasses (stage `taking`). */
   private takenAt = Infinity;

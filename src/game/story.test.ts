@@ -10,7 +10,9 @@ import {
   type TapResult,
 } from './play';
 import { windowsill, type PropId } from './props';
+import { latestEnd } from './session';
 import {
+  FREE_PLAY_STRETCH,
   FreePlayBeat,
   HELENKA_AT_LATEST_MS,
   HelenkaEntersBeat,
@@ -110,8 +112,36 @@ describe('the story', () => {
     expect(s.current().id).toBe('free-play');
     s.notice('headbump', 3_000);
     expect(INTERACTIONS_BEFORE_HELENKA).toBe(3);
-    expect(run(s, 3_000, 3_016)).toEqual([{ kind: 'sound', sound: 'door' }]);
+    // The child plays on: she comes once it has been quiet for a moment.
+    const quiet = 3_000 + FREE_PLAY_STRETCH.quiet;
+    expect(run(s, 3_000, quiet - 16)).toEqual([]);
+    expect(run(s, quiet, quiet + 16)).toEqual([{ kind: 'sound', sound: 'door' }]);
     expect(s.current().id).toBe('helenka-enters');
+  });
+
+  it('holds free play while the child plays, as long as the session budget leaves room', () => {
+    // Playing all the time: she comes when the rest of the story would no longer fit.
+    const latest = latestEnd(FREE_PLAY_STRETCH.rest);
+    const playing = story();
+    playing.start(0);
+    let door = Infinity;
+    for (let now = 0; now <= latest + 1_000 && door === Infinity; now += 16) {
+      if (now % 4_000 === 0) {
+        playing.notice(now % 8_000 === 0 ? 'yarn' : 'cup', now);
+      }
+      if (playing.update(now).some((effect) => effect.kind === 'sound')) {
+        door = now;
+      }
+    }
+    expect(door).toBeGreaterThanOrEqual(latest);
+    expect(door).toBeLessThan(latest + 32);
+    // Past its latest end it has no room to grow: it ends as soon as it is met.
+    const late = new FreePlayBeat();
+    late.enter(latest);
+    for (const [i, thing] of (['yarn', 'cup', 'box'] as const).entries()) {
+      late.notice(thing, latest + 1_000 * (i + 1));
+    }
+    expect(late.done(latest + 3_000)).toBe(true);
   });
 
   it('lets her in after a minute of game time at the latest, without any tap', () => {
@@ -236,7 +266,9 @@ describe('the story', () => {
     s.start(0);
     run(s, 0, HELENKA_AT_LATEST_MS + HelenkaTiming.afterDoor + 16);
     s.report({ kind: 'helenka-arrived' }, 70_000);
-    const effects = run(s, 70_000, 200_000);
+    // Up to just before the first wait could start its step by itself.
+    const wait = GlassesTiming.hintRounds * (2 * GlassesTiming.nextHint + GlassesTiming.hintsAgain);
+    const effects = run(s, 70_000, 70_000 + GlassesTiming.firstHint + wait - 1_000);
     const poses = effects.flatMap((effect) =>
       effect.kind === 'helenka-pose' ? [effect.pose] : [],
     );
@@ -383,6 +415,7 @@ const TABLE: readonly {
   { tap: ABOVE_MISIA, cats: NAVAL_ON_SILL, action: 'descend', thing: 'headbump' },
   { tap: ABOVE_MISIA, cats: NAVAL_IN_AIR, action: 'wait', thing: 'headbump' },
   { tap: { kind: 'helenka' }, cats: REST, action: 'none', thing: undefined },
+  { tap: { kind: 'toy' }, cats: REST, action: 'none', thing: undefined },
   { tap: { kind: 'none' }, cats: REST, action: 'none', thing: undefined },
 ];
 
@@ -391,6 +424,7 @@ const TABLE: readonly {
 const TAP_KINDS: Record<TapResult['kind'], true> = {
   cat: true,
   helenka: true,
+  toy: true,
   prop: true,
   floor: true,
   none: true,
@@ -446,7 +480,7 @@ describe('real interactions counted when they are over', () => {
     expect(falling.filter((effect) => effect.kind === 'sound')).toEqual([]);
     // It has landed and stopped rolling: now the door.
     s.notice('cup', 2_700, false, 1_500);
-    const after = run(s, 2_700, 2_800);
+    const after = run(s, 2_700, 2_800 + FREE_PLAY_STRETCH.quiet);
     expect(after).toContainEqual({ kind: 'sound', sound: 'door' });
   });
 });

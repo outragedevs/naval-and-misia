@@ -23,6 +23,7 @@ import { PendingCompletions } from '../game/completions';
 import { drawnUpright } from '../game/shape';
 import { behindRim, BOX_JUMP_LIFT, boxRim } from '../game/sun';
 import { companionLook, companionLooks } from '../game/glasses';
+import { NightShow, pawPose } from '../game/night';
 import { POUNCE_LIFT, POUNCE_TIME, runDuration } from '../game/patch';
 import type { Motion } from '../game/step-walk';
 import { RigView } from './RigView';
@@ -116,6 +117,8 @@ export class CatActor {
   private squashTween: Phaser.Tweens.Tween | undefined;
   /** The slow breathing of a sleeping cat (none under reduced motion). */
   private breathTween: Phaser.Tweens.Tween | undefined;
+  /** How it lies asleep: `sleep`, Naval's with a paw on Misia in scene 7. */
+  private sleepPose: PoseState;
   /** Twitching an ear, or answering the other cat, in its sleep. */
   private stirring = false;
   /**
@@ -158,6 +161,7 @@ export class CatActor {
       shadow: shadowOffset(name, rig),
     });
     this.current = this.pose('stand');
+    this.sleepPose = this.pose('sleep');
     this.position = start;
     this.view.place(start, this.depth());
     this.view.show(this.current);
@@ -188,9 +192,12 @@ export class CatActor {
 
   /**
    * A tap on a walking cat: it shows its happy face while it keeps walking to
-   * the end point it already has.
+   * the end point it already has. One lying down to sleep shows none.
    */
   cheer(): void {
+    if (this.activity === 'sleeping') {
+      return;
+    }
     this.cheering = true;
     this.view.show(this.shownPose());
     this.cheerTimer?.remove();
@@ -741,6 +748,11 @@ export class CatActor {
     this.activity = 'sleeping';
     this.drawnLow = true;
     this.display(this.pose('sleep'));
+    this.breathe();
+  }
+
+  /** The slow breathing of a sleeping cat; none under reduced motion. */
+  private breathe(): void {
     if (this.reducedMotion) {
       return;
     }
@@ -755,6 +767,86 @@ export class CatActor {
       onUpdate: () => {
         this.view.setSquash(1 + BREATH.x * breath.t, 1 + BREATH.y * breath.t);
       },
+    });
+  }
+
+  /**
+   * Scene 7: the cat lies down to sleep, sliding to `at` (against the other
+   * cat) as it does; `asleep` runs once it lies. From the first moment its
+   * touch target follows how low it is drawn, and no tap makes it look up.
+   */
+  lieDown(at: Point, asleep: () => void): void {
+    this.legEnding = false;
+    this.interrupt();
+    this.activity = 'sleeping';
+    this.drawnLow = true;
+    this.blinking = this.cheering = false;
+    this.sleepPose = this.pose('sleep');
+    this.face(1);
+    // It lies once it has both settled and slid, whichever ends last.
+    let left = 2;
+    const part = (): void => {
+      left -= 1;
+      if (left === 0) {
+        this.breathe();
+        asleep();
+      }
+    };
+    this.settleAsleep(this.sleepPose, NightShow.lie, part);
+    const from = this.position;
+    const slide = { t: 0 };
+    this.moveTween = this.scene.tweens.add({
+      targets: slide,
+      t: 1,
+      duration: NightShow.lie,
+      ease: 'Sine.easeInOut',
+      onUpdate: () => {
+        this.position = {
+          x: from.x + (at.x - from.x) * slide.t,
+          y: from.y + (at.y - from.y) * slide.t,
+        };
+        this.view.place(this.position, this.depth());
+      },
+      onComplete: () => {
+        this.moveTween = undefined;
+        part();
+      },
+    });
+  }
+
+  /**
+   * Scene 7: Naval, asleep, puts a paw on Misia (pawPose in night.ts) and
+   * keeps it there. Under reduced motion it lies there at once.
+   */
+  layPaw(): void {
+    if (this.activity !== 'sleeping') {
+      return;
+    }
+    const poses = {
+      sleep: this.pose('sleep'),
+      stand: this.pose('stand'),
+      push: this.pose('push'),
+      reach: this.pose('reach-under'),
+    };
+    this.sleepPose = pawPose(poses, 1);
+    if (this.reducedMotion) {
+      this.display(this.sleepPose);
+      return;
+    }
+    this.display(pawPose(poses, 0));
+    this.settleAsleep(this.sleepPose, NightShow.paw);
+  }
+
+  /** Eases into how it lies asleep; meanwhile it neither stirs nor answers. */
+  private settleAsleep(pose: PoseState, ms: number, done?: () => void): void {
+    this.actionTimer?.remove();
+    this.actionTimer = undefined;
+    this.stirring = true;
+    this.sleepMotionKind = 'answer';
+    this.animateTo(pose, ms, () => {
+      this.stirring = false;
+      this.sleepMotionKind = undefined;
+      done?.();
     });
   }
 
@@ -823,7 +915,7 @@ export class CatActor {
     if (this.activity !== 'sleeping' || this.stirring) {
       return false;
     }
-    const base = this.pose('sleep');
+    const base = this.sleepPose;
     const twitch = addPoseDelta(base, this.pose('stand'), this.pose('scared'), 0.4, [
       'ear-l',
       'ear-r',
@@ -853,7 +945,7 @@ export class CatActor {
       this.actionTimer?.remove();
       this.actionTimer = undefined;
     }
-    const base = this.pose('sleep');
+    const base = this.sleepPose;
     const head = base.parts.head;
     const lifted = addPoseDelta(
       addPoseDelta(base, base, this.pose('stand'), 0.35, ['head']),

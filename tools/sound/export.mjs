@@ -907,6 +907,10 @@ export const GAME_CUES = Object.freeze([
   'hum-pocket',
   'obj-treat-drop',
   'n-share',
+  'amb-evening',
+  'obj-box-windowsill',
+  'hum-helenka-goodnight',
+  'n-goodnight',
 ]);
 
 /**

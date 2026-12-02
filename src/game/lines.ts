@@ -21,6 +21,12 @@ export interface LineRequest {
    * pick line do; a hint is skipped.
    */
   readonly waitsForAudio: boolean;
+  /**
+   * When it must have ended at the latest, in play time: each ask carries
+   * the time left (`within`), and the sound engine does not start a line
+   * that would end later (scene 7's finale).
+   */
+  readonly endBy?: number;
   /** A report after which it is dropped if it has not started (a cat switch). */
   readonly dropOn?: (event: StoryReport) => boolean;
 }
@@ -113,11 +119,20 @@ export class LineAsker {
       // The last ask was never answered (no scene to answer it): dropped.
       return this.end('dropped', now);
     }
+    const within = asking.endBy === undefined ? {} : { within: asking.endBy - now };
     if (now - asking.due >= asking.giveUp) {
       asking.finalAsked = true;
-      return [{ kind: 'narrator-line', line: asking.line, attempt: asking.attempt, final: true }];
+      return [
+        {
+          kind: 'narrator-line',
+          line: asking.line,
+          attempt: asking.attempt,
+          final: true,
+          ...within,
+        },
+      ];
     }
-    return [{ kind: 'narrator-line', line: asking.line, attempt: asking.attempt }];
+    return [{ kind: 'narrator-line', line: asking.line, attempt: asking.attempt, ...within }];
   }
 
   /** A report from the scene: the answer to an ask, or one the line is dropped on. */
