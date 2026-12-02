@@ -76,6 +76,13 @@ function isManifest(value: unknown): value is Manifest {
  */
 const SETTLE = { timeout: 30_000 };
 
+/**
+ * Bound for a whole build's install in the background (every file fetched,
+ * hashed and stored), which a loaded software-GL runner slows down most;
+ * within the test's own 90 s.
+ */
+const INSTALL_BUDGET = { timeout: 60_000 };
+
 /** Waits until the room with Naval is drawn. */
 async function expectGameShown(page: Page): Promise<void> {
   const canvas = page.locator('#game canvas');
@@ -346,6 +353,21 @@ async function expectControlledBy(page: Page, scope: string): Promise<void> {
       SETTLE,
     )
     .toBe(new URL('sw.js', scope).href);
+}
+
+/** How many files a build's worker lists for its precache. */
+function precacheSize(build: HostBuild): number {
+  return (build.worker.match(/\{"path":"/g) ?? []).length;
+}
+
+/** How many files the app cache other than those in `except` holds (0 without one). */
+function installedFiles(page: Page, except: readonly (string | undefined)[]): Promise<number> {
+  return page.evaluate(async (known) => {
+    const name = (await caches.keys()).find(
+      (each) => each.startsWith('naval-i-misia-') && !known.includes(each),
+    );
+    return name ? (await (await caches.open(name)).keys()).length : 0;
+  }, except);
 }
 
 /** The keys in the install registry (see INSTALL_REGISTRY in src/pwa/precache.ts). */
@@ -780,6 +802,11 @@ test('a returning visitor online gets the new build in the same visit', async ({
   context,
 }, testInfo) => {
   skipUnlessWebgl(testInfo.project.metadata);
+  // Two builds install in the background here, each within INSTALL_BUDGET,
+  // and each page must then switch within SETTLE; the rest (the first
+  // visit, the page loads and the checks) gets the default test timeout on
+  // top, so two slow installs cannot use up the time the final checks need.
+  test.setTimeout(2 * INSTALL_BUDGET.timeout + 2 * SETTLE.timeout + testInfo.timeout);
   await withHost(async (host) => {
     // First visit: the current build installs.
     const first = await openGame(context, host.url);
@@ -788,7 +815,8 @@ test('a returning visitor online gets the new build in the same visit', async ({
     await first.close();
 
     // The next build is deployed while no page is open.
-    serveBuild(host, await nextBuild(host, { missingScript: false }));
+    const next = await nextBuild(host, { missingScript: false });
+    serveBuild(host, next);
 
     // The next visit starts the cached build, which installs the next one;
     // the untouched page then reloads once on its own into the next build.
@@ -797,6 +825,14 @@ test('a returning visitor online gets the new build in the same visit', async ({
     await page.setViewportSize(VIEWPORT);
     const loads = countLoads(page);
     await page.goto(host.url);
+    // First the next build installs in the background: every file fetched,
+    // checked and stored, which on a loaded runner alone can take longer
+    // than SETTLE. Its cache holding every file of its list says it is
+    // complete (read while the page may be reloading). From then on the
+    // untouched page must be in the next build within SETTLE.
+    await expect
+      .poll(async () => installedFiles(page, [firstBuild]).catch(() => 0), INSTALL_BUDGET)
+      .toBeGreaterThanOrEqual(precacheSize(next));
     await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(1, SETTLE);
     await expectGameShown(page);
     expect(loads()).toBe(2);
@@ -808,10 +844,15 @@ test('a returning visitor online gets the new build in the same visit', async ({
     // Yet another build: once it is in charge (after a reload by hand, which
     // finds it, and one automatic reload), the oldest build goes and the one
     // before it stays.
+    const caught = await appCaches(page);
     const third = await nextBuild(host, { missingScript: false });
     serveBuild(host, third);
     await page.reload();
-    // The reload by hand and the automatic one.
+    // Its install in the background first (as above), then the reload by
+    // hand and the automatic one.
+    await expect
+      .poll(async () => installedFiles(page, caught).catch(() => 0), INSTALL_BUDGET)
+      .toBeGreaterThanOrEqual(precacheSize(third));
     await expect.poll(loads, SETTLE).toBe(4);
     await expectGameShown(page);
     await expect.poll(() => appCaches(page), SETTLE).not.toContain(firstBuild);
