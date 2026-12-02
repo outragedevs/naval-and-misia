@@ -674,13 +674,15 @@ describe('scene 2: the glasses', () => {
   it('searches once per wait under reduced motion; the steps and hints still come', () => {
     const beat = new GlassesBeat({ repeat: false });
     beat.enter(0);
-    const effects = run(beat, 0, 60_000);
+    // Up to just before the wait could start its step by itself.
+    const end = SHORTEST_SELF_START - 1_000;
+    const effects = run(beat, 0, end);
     const poses = effects.flatMap((effect) =>
       effect.kind === 'helenka-pose' ? [effect.pose] : [],
     );
     expect(poses).toEqual(SEARCH.map((step) => step.pose));
     expect(hints(effects).length).toBeGreaterThan(0);
-    expect(beat.tap(DRESSER, 60_000)).toContainEqual({ kind: 'push-basket' });
+    expect(beat.tap(DRESSER, end)).toContainEqual({ kind: 'push-basket' });
   });
 });
 

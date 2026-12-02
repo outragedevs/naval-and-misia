@@ -26,7 +26,9 @@ export type HelenkaPose =
   | 'delighted'
   | 'reach-up'
   | 'pocket'
-  | 'give';
+  | 'give'
+  | 'carry'
+  | 'place-high';
 
 /** Her exported rig and poses (art/helenka/export/helenka/). */
 export interface HelenkaArt {
@@ -170,6 +172,42 @@ export function helenkaStart(layout: RoomLayout, view: Rect): Point {
     y: helenkaRow(frontProps(layout)),
   };
 }
+
+/**
+ * How long she fades as she walks on out of the room where the view reaches
+ * past the room art (helenkaExit), in milliseconds.
+ */
+export const HELENKA_EXIT_FADE = 800;
+
+/**
+ * Where she leaves the room at the end (scene 7): out to the right as she
+ * came in, past the edge of the view, but never further than just past the
+ * right edge of the room art. Where the view reaches further (a very wide
+ * screen) she would still be seen there: she walks on a few steps and fades
+ * out as she goes (`fade`, {@link HELENKA_EXIT_FADE}). So her exit takes the
+ * same time at most on every screen ({@link helenkaExitLongest}).
+ */
+export function helenkaExit(layout: RoomLayout, view: Rect): { at: Point; fade: boolean } {
+  const viewEdge = view.x + view.width + HELENKA_REACH;
+  const artEdge = layout.canvas[0] + HELENKA_REACH;
+  return {
+    at: { x: Math.min(viewEdge, artEdge), y: helenkaRow(frontProps(layout)) },
+    fade: artEdge < viewEdge,
+  };
+}
+
+/**
+ * The longest her exit takes from `from`, whatever the view, in
+ * milliseconds: the walk to just past the room art's right edge, then the
+ * walk on as she fades.
+ */
+export function helenkaExitLongest(layout: RoomLayout, from: Point): number {
+  const out = { x: layout.canvas[0] + HELENKA_REACH, y: helenkaRow(frontProps(layout)) };
+  return helenkaWalkDuration(from, out) + HELENKA_EXIT_FADE;
+}
+
+/** How far she walks on while she fades out (helenkaExit), in art units. */
+export const HELENKA_FADE_WALK = (HELENKA_WALK_SPEED * HELENKA_EXIT_FADE) / 1000;
 
 /** The safe area minus her side gap: where her whole silhouette must end up. */
 export function helenkaStage(layout: RoomLayout): Rect {

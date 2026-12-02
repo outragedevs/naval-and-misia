@@ -15,10 +15,14 @@ import { HINT_TIMING, HintRounds, longestHintWait, type HintPlan } from './hints
 import type { Rect } from './layout';
 import { clearance, jumpPoint, MIN_CAT_GAP, otherCat, SAME_ROW, type Point } from './play';
 import { centre, insideRect, padded, propRect } from './props';
+import { NO_TAP_REST, restAfterPatchWait } from './session';
 import { walkClearance } from './step-walk';
 import {
   helenkaAnswers,
+  keptTap,
+  PlayStretch,
   QuietBeat,
+  type Interaction,
   type PatchHint,
   type StoryEffect,
   type StoryReport,
@@ -35,7 +39,10 @@ export const CATCHES = 4;
 export const PatchTiming = {
   /** The hints: the model and numbers of scene 2 (hints.ts); no narrator's line. */
   ...HINT_TIMING,
-  /** After scene 4: this long until the patch starts to wander. */
+  /**
+   * After scene 4: this long until the patch starts to wander, and this long
+   * after the child's last real interaction while it plays (PlayStretch).
+   */
   begin: 8_000,
   /**
    * Once the companion has started a chase by itself and nobody taps, it
@@ -363,15 +370,31 @@ export class SunPatchBeat extends QuietBeat {
   private over = true;
   /** The companion started the last chase by itself. */
   private bySelf = false;
-  private readonly hints = new HintRounds(PATCH_HINTS);
+  /** Each wait obeys the session's gate: the self-started catches to come and the rest after them. */
+  private readonly hints = new HintRounds(PATCH_HINTS, () =>
+    restAfterPatchWait(this.catches, CATCHES, PatchTiming.selfAgain),
+  );
+  /** The free play before the patch wanders, held while the child plays. */
+  private readonly stretch = new PlayStretch({
+    quiet: PatchTiming.begin,
+    rest: NO_TAP_REST.afterPatchRest,
+  });
 
   constructor(private readonly stops: readonly Point[] = PATCH_STOPS) {
     super();
   }
 
+  /** A real interaction of free play: while the patch still lies still, it holds the stretch. */
+  override notice(_thing: Interaction, now: number): void {
+    if (this.stage === 'resting') {
+      this.stretch.notice(now);
+    }
+  }
+
   override enter(now: number): StoryEffect[] {
     this.stage = 'resting';
     this.next = now + PatchTiming.begin;
+    this.stretch.begin(now);
     this.catches = 0;
     this.stop = 0;
     this.kept = false;
@@ -384,15 +407,16 @@ export class SunPatchBeat extends QuietBeat {
   override update(now: number): StoryEffect[] {
     switch (this.stage) {
       case 'resting':
-        if (now < this.next) {
+        if (!this.stretch.over(now)) {
           return [];
         }
         this.stage = 'gliding';
         return this.glide();
       case 'waiting': {
         if (this.bySelf) {
-          // It goes on by itself until the child taps.
-          return now < this.next ? [] : this.chase('companion');
+          // It goes on by itself until the child taps; at the latest at the
+          // session's gate, as every wait does.
+          return now < this.next && !this.hints.pastGate(now) ? [] : this.chase('companion');
         }
         const { over, effects } = this.hints.update(now);
         return over ? [...effects, ...this.chase('companion')] : effects;
@@ -454,6 +478,8 @@ export class SunPatchBeat extends QuietBeat {
       return [{ kind: 'light', light: 'cloudy' }];
     }
     if (this.kept) {
+      // A kept tap was taken before the session's gate: it is carried out
+      // (it is never later than the chase by itself would come).
       return this.chase('child');
     }
     this.stage = 'waiting';
@@ -492,7 +518,7 @@ export class SunPatchBeat extends QuietBeat {
     );
   }
 
-  override tap(tap: StoryTap, _now: number): StoryEffect[] {
+  override tap(tap: StoryTap, now: number): StoryEffect[] {
     if (tap.kind === 'helenka') {
       return helenkaAnswers();
     }
@@ -501,13 +527,17 @@ export class SunPatchBeat extends QuietBeat {
     }
     switch (this.stage) {
       case 'resting':
-      case 'waiting':
         return this.chase('child');
+      case 'waiting':
+        // Past the session's gate the tap is only heard: the companion
+        // chases by itself, as with no tap (keptTap's rule).
+        return this.hints.pastGate(now) ? [{ kind: 'child-voice' }] : this.chase('child');
       case 'gliding':
       case 'slipping':
-        // Late, the patch already on its way: still a chase, once it lies still.
-        this.kept = true;
-        return [{ kind: 'tap-kept', cats: 'both' }, { kind: 'child-voice' }];
+        // Late, the patch already on its way: still a chase, once it lies
+        // still; past the session's gate only heard (keptTap's rule).
+        this.kept ||= !this.hints.pastGate(now);
+        return [...keptTap(!this.hints.pastGate(now), 'both'), { kind: 'child-voice' }];
       case 'chasing':
       case 'last-catch':
         return [{ kind: 'child-voice' }];

@@ -6,6 +6,7 @@
  */
 import type { LineAvailability } from '../sound/availability';
 import { NARRATOR_FILE_WAIT } from '../sound/narrator-wait';
+import { NO_TAP_REST, pastGate } from './session';
 import type { CatName } from './art';
 import type { Point } from './play';
 import { LINE_RETRY, LineAsker, type LineOutcome } from './lines';
@@ -380,7 +381,11 @@ export class WakeBeat extends QuietBeat {
     if (this.stage === 'asleep' && this.heldOn !== undefined && this.soundMissing()) {
       effects.push(...this.releaseHold(now));
     }
-    if (this.stage === 'asleep' && now >= this.nextHint) {
+    if (this.stage === 'asleep' && pastGate(NO_TAP_REST.afterWakeWait, now)) {
+      // The session's gate: whatever held the hints (slow lines, a cat that
+      // never answered), the scene starts by itself, as after the last round.
+      effects.push(...this.pick(SELF_START_CAT, now));
+    } else if (this.stage === 'asleep' && now >= this.nextHint) {
       effects.push(...this.hint(now));
     }
     if (this.stage === 'waking' && now >= this.otherAt) {

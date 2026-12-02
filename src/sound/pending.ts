@@ -14,7 +14,8 @@
  *   start in time by `lateAllowance` (`late.ts`): one without a delay
  *   `PENDING_ONE_SHOT_MAX_AGE_MS` after it was asked for, since a meow long
  *   after the tap no longer belongs to it; a delayed one (a yawn, a purr)
- *   `LATE_LIMIT` after it was due. A repeating play (footsteps) is kept until
+ *   `LATE_LIMIT` after it was due; one with a `fileWait` (the narrator's line,
+ *   her good night hum) as long as it may wait. A repeating play (footsteps) is kept until
  *   a stop cancels it, because the walk is still going on.
  * - A play stays tied to the moment it was asked for. It leaves the queue
  *   with its original due time (asked-for time plus delay), so a yawn asked
@@ -23,7 +24,7 @@
  *   (`startPlan` in `late.ts`).
  */
 import type { PlayAction, SoundAction } from './events';
-import { lateAllowance, PENDING_ONE_SHOT_MAX_AGE_MS } from './late';
+import { PENDING_ONE_SHOT_MAX_AGE_MS, startLimit } from './late';
 
 export { PENDING_ONE_SHOT_MAX_AGE_MS };
 
@@ -47,8 +48,18 @@ function expired(entry: PendingPlay, now: number): boolean {
   if (entry.action.repeat) {
     return false;
   }
-  const overdue = (now - entry.at) / 1000 - entry.action.delay;
-  return overdue > lateAllowance(entry.action.delay);
+  const { delay, fileWait } = entry.action;
+  const overdue = (now - entry.at) / 1000 - delay;
+  // A play that may start late (its `fileWait`) stays as long.
+  const limit = startLimit({
+    repeat: false,
+    loop: false,
+    hold: false,
+    queued: true,
+    delay,
+    fileWait,
+  });
+  return overdue > limit;
 }
 
 /** The queue after `actions`, asked for at `now`, have been added. */

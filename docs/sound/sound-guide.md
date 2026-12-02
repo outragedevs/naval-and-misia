@@ -167,8 +167,8 @@ The export writes:
   variable bit rate quality 5. MP3 decodes in Web Audio on iOS Safari and
   Android Chrome alike. A stereo master is averaged to mono, which never makes
   a sample louder; the levels of the masters are otherwise kept. All 73 files
-  together are about 3 MB; the game downloads only the cues it uses
-  (about 1.2 MB for free play today).
+  together are about 3 MB; the game downloads the cues it uses, which since
+  scene 7 is all of them.
 - `index.json`, listing each cue with its kind, loop flag and files, and for
   each file the SHA-256 of its master (`source`) and of the encoded file
   itself (`fileSha256`). The game takes the file names from it and ignores
@@ -410,7 +410,27 @@ treat (`obj-treat-drop`) as it lands; `cat-lick` and `obj-bowl-nudge` with
 the motion they belong to. While both cats eat together `cat-eat-two` plays
 once, from their first bite until the last treat disappears (`eat-two-end`, tagged
 `sharing`, ends only it). The narrator counts with `n-share` once, at the
-first pair; a line that cannot start within 0.8 s is dropped. The comforting purr is louder while the finger that
+first pair; a line that cannot start within 0.8 s is dropped. Scene 7: the
+evening's loop (`amb-evening`) takes over from the day's as the light turns;
+the closing window plays `obj-window`; both cats purr with `cat-purr-two` from
+the moment they lie asleep until Mrs Helenka has left (`night-purr-end`,
+tagged `good-night`, ends only it; it lasts until then, so audio that starts
+late still starts it), below the hum and the narrator; the box is
+heard (`obj-box-windowsill`) as it meets the windowsill; `hum-helenka-goodnight`
+plays to its end before the narrator's `n-goodnight`, also when its file
+only started late (the story looks whether her voice is still heard or on its way: one heard is
+never talked over or cut, one still not started 5 s after its turn, or one that stands still or has
+outlived its file, is dropped and stopped), and she leaves after
+that. The sound engine lets that hum start up to the same 5 s late (its
+`fileWait`, `GOODNIGHT_HUM_WAIT` in `src/sound/narrator-wait.ts`, honoured both
+when its file arrives and while it waits in the queue before audio is ready),
+her other hums keep the usual limits of a one-shot. Scene 7's voices (her
+tender and good night hums, `n-goodnight`) carry a `longest`: the seconds
+after they were due by which they must have ended, so the finale fits its
+budget. The engine starts such a sound only if its late start plus its
+decoded, heard length ends within it (`endsInTime` in `src/sound/late.ts`);
+otherwise it is not started at all, never cut once audible. A sleeping cat's answer is its trill at 0.4 of its level. The box as a
+toy on a later day plays `obj-box-tail` on a channel of its own. The comforting purr is louder while the finger that
 tapped the box stays down and settles to its softer level as that press
 is released or cancelled, keeping its timing (a `level` action, `levelPlan` in
 `src/sound/late.ts`). A cue with several

@@ -380,17 +380,17 @@ would start it (Naval pushes, or Misia fetches; same start rules and
 planner, no extra sound or line, nothing that reads as a timer). A tap near
 the dresser at any time still starts it at once, and the next wait counts
 its sequences afresh. Hints skipped or given up count, so the sequences end
-by time: a wait lasts at most 136 s of play time (`longestWait`: every hint
-given up as late as it may be), 93 s when every hint shows at once; play
+by time: a wait lasts at most 102 s of play time (`longestWait`: every hint
+given up as late as it may be), 59 s when every hint shows at once; play
 time does not run while the page is hidden. So with no tap at all the
-glasses reach Mrs Helenka within about five minutes of play. The hints: the temple arm (or the glasses, once in view)
-wiggles after 9 s, the companion cat (the one the child is not playing) looks
-at the dresser 9 s after that, and 9 s later again the
+glasses reach Mrs Helenka within about four minutes of play. The hints: the temple arm (or the glasses, once in view)
+wiggles after 7 s, the companion cat (the one the child is not playing) looks
+at the dresser 7 s after that, and 7 s later again the
 narrator speaks `n-hint-glasses` (it counts once the line has really
 started; while its file is on its way the hint is asked for again). Each
 hint attempt has its own number: when its wait ends (a tap near the dresser,
 a step, a skip) a line asked for and not started yet is dropped, and a late
-confirmation never counts for the next wait. After a quiet 24 s they start over. A hint
+confirmation never counts for the next wait. After a quiet 12 s they start over. A hint
 counts only once it was really given, and the next one is timed from then:
 the companion looks only while it rests (on the floor or on the windowsill),
 not while it walks, jumps, reacts or twitches; until then the look is asked
@@ -595,21 +595,21 @@ the child's cat, toys and Mrs Helenka stay theirs.
   change nothing.
 - Hints while the child does not tap the box, with the hint model and the
   numbers of scene 2 (`HintRounds` and `HINT_TIMING` in `src/game/hints.ts`,
-  which `GlassesBeat` uses too): 9 s after the companion is in the box the
+  which `GlassesBeat` uses too): 7 s after the companion is in the box the
   box trembles (`obj-box-tremble`, a small sideways shiver of the box and its
   front edge, as long as its rattle is heard: 0.36 s without audio, 1.8 s
   with it, at most 1.8 s; a small step held as long, half a second at least,
-  under reduced motion); 9 s
+  under reduced motion); 7 s
   later the child's cat looks at the box (only while it rests, as in scene
-  2); 9 s later the narrator says `n-hint-scared-<companion>` once: the
+  2); 7 s later the narrator says `n-hint-scared-<companion>` once: the
   suffix names the cat in the box ("Misiulka" or "Navalek" "seems a little
-  scared"), so the line is about the friend who hides. A quiet 24 s follows.
+  scared"), so the line is about the friend who hides. A quiet 12 s follows.
   Each hint counts only once it was really given and is given up after 6 s
   (the line after 8 s, its file's wait); the line is skipped when it cannot
   be heard (no audio, audio still locked). After two full rounds the child's
   cat goes to comfort its friend by itself, exactly as after a tap: no
-  failure, no dead end. That is 93 s with every hint shown at once, at most
-  136 s (`longestComfortWait()`), play time only.
+  failure, no dead end. That is 59 s with every hint shown at once, at most
+  102 s (`longestComfortWait()`), play time only.
 
 ## 5. Sun patch
 
@@ -663,16 +663,16 @@ land on either side of it, inside their walk areas.
   look) and changes nothing. A tap before the patch has set off starts a
   chase where it lies.
 - **Hints** while the child does not tap the patch, with the model and the
-  numbers of scene 2 (`HintRounds`): 9 s after the patch has come to rest it
+  numbers of scene 2 (`HintRounds`): 7 s after the patch has come to rest it
   shimmers (paler and brighter twice, sliding 26 units aside and back in
   1.5 s; its touch area with it; under reduced motion a small step aside,
-  paler, held for 0.6 s); 9 s later the companion looks at it (only while it
+  paler, held for 0.6 s); 7 s later the companion looks at it (only while it
   rests). There the escalation differs from scenes 2 and 4 on purpose: the
   owner decided that all audio for this preview is already recorded and that
   no new lines are made, and no line is recorded for scenes 5 and 6. So their
-  hints have no narrator step: a round ends with its quiet 24 s, and the
+  hints have no narrator step: a round ends with its quiet 12 s, and the
   escalation ends with the self-start instead. After two rounds both cats chase by themselves,
-  the companion first: 75 s with every hint shown at once, at most 101 s
+  the companion first: 45 s with every hint shown at once, at most 71 s
   (`longestPatchWait()`). From then on, as long as the child does not tap the
   patch, the next chase starts by itself 5 s after the last; a tap on the
   patch gives the next wait its full time again.
@@ -769,20 +769,20 @@ nobody goes hungry, and nobody comments.
    (`cat-eat`) and is happy. She straightens up and goes back to her place.
    No hum, no narrator.
 7. **Hints** while the child taps neither, with the model and the numbers of
-   scene 2: 9 s after the wait began the child's cat nudges the bowl again
-   (only while it rests at the bowl); 9 s later the companion licks its lips.
+   scene 2: 7 s after the wait began the child's cat nudges the bowl again
+   (only while it rests at the bowl); 7 s later the companion licks its lips.
    As in scene 5, and by the same decision of the owner, there is no
    narrator step: `n-share` is the only line of scenes 5 and 6, and no new
    ones are made; the escalation ends with the self-start. After two rounds
-   the cats share by themselves: 75 s with every hint shown at once, at most 101 s
+   the cats share by themselves: 45 s with every hint shown at once, at most 71 s
    (`longestBowlWait()`). Every bite starts the wait afresh.
 
 Both cats are the child's again as soon as they have eaten and been happy
 (after the sharing, or after the treat from Mrs Helenka's pocket), also while
 she is still on her way back; from then on the empty bowl stays on the floor
 and answers no taps, and cats may stand in front of it again. The scene is
-over once she is back at her place too. The room stays cloudy. Scene 7 will be
-the next beat in `RoomScene`'s list; until then free play goes on.
+over once she is back at her place too. The room stays cloudy, and scene 7
+begins.
 
 No step waits for a sound, every stance is a contact stance under the
 planner's escalation (scene 2), and the tests play both scenes' steps from
@@ -796,3 +796,211 @@ narrator says good night.
 
 On the next launch that box stands in the room as a new toy. There is no other
 memory across days in this preview.
+
+**In the game today** (`GoodNightBeat` in `src/game/night.ts`, the story's
+last beat, played out by `RoomScene` and `KeepsakeView`):
+
+1. **Free play** goes on for 20 s after scene 6, longer while the child goes
+   on playing, and never ends before 4:36 of play time, so that no session
+   ends before five minutes (the session budget, "How long it all takes");
+   nothing announces what comes.
+2. **Evening** comes by itself: the light cross-fades into `light-evening` in
+   6 s (at once under reduced motion), the ambience into `amb-evening`. 1.5 s
+   later Mrs Helenka walks below the window, reaches up (0.8 s) and closes it
+   (`window-sash-closed`, as `compose.py`'s evening has it; `obj-window`, the
+   cue of its opening, **stands in**), lowers her arms and walks to the spot
+   from which she will place the box, a step from her place by the dresser.
+   She walks behind the cats, also behind one on the windowsill.
+3. **The cats go to the rug** by themselves 10 s after the evening began, or
+   at once with a tap on a cat (its voice and a happy look) or on the rug
+   (`onRug`, its drawn ellipse; the child's cat answers). Until then every
+   other tap is free play's. It is a step of the story for both cats: the
+   child's cat first, which sits down at its place, then the other
+   (`REST_STANCES`, planned like scene 2's steps, from the windowsill, out of
+   a jump, round each other). From that moment the story has both for good
+   (`TapQueue` rule 5): what they were on their way to do is dropped, and a
+   tap that would move one is answered with its voice and a happy look, never
+   kept. The toys go on answering.
+4. **They lie down together**, sliding against each other as they do
+   (`SLEEP_SPOTS`, nearer than any walk may end; Naval's row in front, so he
+   hides nothing of Misia), and breathe as in scene 0. Then Naval's paw
+   reaches over onto her side: no exported pose shows it, so `sleep` with the
+   foreleg of `push` and half the paw bend of `reach-under` **stands in**
+   (`pawPose`). Both purr (`cat-purr-two`, softly, until she has gone).
+5. **The box.** 2 s later, both asleep and she at her spot (should the cats
+   not have settled 10 s after they were sent to the rug, she does not wait
+   longer), she reaches to
+   the dresser (`pat-spot`, 1 s), turns to the window and the box with two
+   holes (`box-two-holes`) is in her hands (`carry`): as with the bowl, no
+   drawing shows where it comes from, so this **stands in**. She lifts it
+   (`place-high`) and lowers it: the moment its bottom meets the windowsill at
+   its place (layout.json; `placeSpot` works out where she must stand) it
+   stands there and `obj-box-windowsill` is heard; should the scene never tell
+   that moment, it is put there once her hands are down, 0.9 s later at the
+   earliest. In her hands a tap on it is one on her; on the windowsill it is
+   nobody's. It stays in
+   front of her arms until her hand has left it.
+6. **Good night.** She lets go once the box is heard out (1 s, at most 2.4 s),
+   straightens up (0.9 s), nods and hums her two bars
+   (`hum-helenka-goodnight`, as long as it is heard: 3 s without audio, at
+   most 10.5 s); then the narrator says `n-goodnight`. Nothing in this scene cuts
+   her voice or talks over it: the hum waits for a tender hum still heard, and
+   the line for the hum as really played, also one that started late; a hum
+   still not started 5 s after its turn is dropped, never heard late, and so is
+   one that stands still (audio suspended while the page is shown) or has
+   outlived its file, once its stalls add up to 5 s however often it resumes
+   in between: it is stopped, so it cannot resume over the line. A voice that
+   plays on is never cut. While
+   a hum of hers is heard or on its way, a tap on her gets only the nod. A line that cannot be
+   heard (no audio, still locked) is skipped at once; one whose file does not
+   arrive within 8 s is dropped, never said late. 0.9 s after it has ended (4.2 s, at most 6 s; never before the line as
+   really heard is over, and a line that stands still is dropped after 5 s)
+   she walks out to the right, as she came in. When she is out of sight, past
+   the edge of the view as it is then (should it have grown as she went, she
+   walks on), she has left the room and the purring fades over 5 s. She never
+   walks further than just past the right edge of the room art: where a very
+   wide screen still shows her there, she walks on a few steps and fades out
+   as she goes (0.8 s), so her exit takes the same time at most on every
+   screen (`helenkaExit` in `src/game/helenka.ts`).
+7. **The end.** The room stays as it is: evening, both cats asleep, the box on
+   the windowsill, the quiet ambience. No text, no button, nothing asks for
+   anything. From the moment they sleep every tap is answered and none wakes
+   them: a tap on a cat gets a sleepy answer (it lifts its head with its eyes
+   half open and sinks back; its trill, at less than half its level), anything
+   else makes the nearest one twitch an ear, as in scene 0; toys stay quiet.
+   A tap on Mrs Helenka gets her tender hum and a nod until the box stands,
+   then only the nod, so nothing cuts her good night short (a tender hum still
+   heard plays out first). The beat is never done: the day starts anew only
+   with a new launch or a reload, so nobody is ever asked whether to play on.
+
+Each of her steps waits until the one before has been seen through (her
+change of pose, the closing sash, the box appearing), however late the frames
+come: with frames over half a second game time runs ahead of the animations,
+and the box would stand before she had lifted it.
+
+With no tap at all scene 7 takes about 50 s, its 20 s of free play included,
+and about a minute with sound. Nothing in it waits for a sound or a tap.
+
+**The next launch.** The moment the box stands on the windowsill the device
+remembers it: one value in local storage (`naval-i-misia:box`,
+`src/game/keepsake.ts`), nothing else, which never leaves the device. Where
+the storage cannot be used the game plays the same and remembers nothing. At
+the next start the box stands on the dresser, right of the geranium
+(`toyBox`): on the windowsill it would stand on the cats' perch, and the floor
+belongs to the cats and the story. It hides a little of the pear print behind
+it and is in no one's way. A tap on its drawing, or within 24 units of it on
+the bare wall (not on the dresser or the geranium, and not where the story
+takes the tap, as scene 2 does near the dresser), makes it rock (4 degrees, 1 under reduced motion) with the
+sound of a tail swishing inside (`obj-box-tail`), and the child's cat, if it
+rests and no step of the story needs it, looks up at it; while both cats sleep
+in scene 0 it stays quiet like every toy. It does not count towards scene 1's
+pacing. In the evening Mrs Helenka takes it from there and puts it back onto
+the windowsill.
+
+**Art still to come** (until then the stand-ins above): Naval asleep with a
+paw on Misia; a cat peeking out of the box with two holes, for the toy.
+
+**How long it all takes.** The session length aimed at is 5 to 10 minutes
+(design principle 7), on every path. One session budget sees to it (the
+lead's decision; `src/game/session.ts`), counted in play time since the room
+started, which stands still while the page is hidden like everything else.
+
+**Free play between scenes lasts while the child plays.** There are three
+stretches of it: scene 1 before Mrs Helenka comes, the moments after the
+comforting before the sun patch wanders, and those after the bowl before the
+evening (`PlayStretch` in `src/game/story.ts`). Each real interaction, a tap
+on a thing or a play that is over (the same ones scene 1 counts), moves the
+stretch's end to its quiet time after it (10 s, 8 s and 20 s). When the child
+stops tapping the story goes on after the quiet time, and with no tap at all
+each stretch lasts as it always did. Nothing blocks a tap, nothing shows that
+the story waits, and the hints and their escalation are as they were.
+
+**One time for everything.** The story's clock, the room's animations
+(tweens) and its timers all advance by the same step each frame: the frame
+time Phaser hands the room, at most 0.1 s (`frameStep` in
+`src/game/clock.ts`, wired in `src/scenes/frame-time.ts`). So every bound
+below holds in the time the child sees the animations in, whatever the frame
+rate: slow frames slow the whole room alike.
+
+**The upper bound: nothing ends after 9:45.** One gate, the same for every
+wait of the story (the wake-up's, both of the glasses, the box's, each wait
+at the sun patch and at the bowl) and every stretch of free play: each ends
+by itself at the latest when its end, plus what the rest of the story takes
+from there with no tap, would no longer fit in 9:45 (`latestEnd` in
+`src/game/session.ts`). The waits check it every moment (`HintRounds`), so
+nothing that delays their hints can hold them past it: a narrator's file that
+is slow or never arrives, a busy cat, a hint asked again while a file loads.
+When it passes, the scene goes on exactly as it does with no tap. A request
+the child made that would make a scene longer obeys the same gate: past it,
+a tap on the bowl or the sun patch, also one made while a bite or a glide is
+under way, is only answered (the cat's voice); it keeps nothing, starts
+nothing and drops none of the cat's walks, and the scene's step comes by
+itself, as with no tap. A request kept before the gate is carried out (the
+budget leaves room for one bite after it). One rule decides every kept tap
+(`keptTap` in `src/game/story.ts`): a tap is kept only when the story will
+really carry it out. Late answers to hints therefore eat the
+time left for play, and 20 s of the budget are kept for what sound adds, so
+even then a session stays under ten minutes. The no-tap path is not cut
+anywhere: every gate comes after the moment it reaches that point.
+
+**The finale fits its 50 s.** From the evening on scene 7 has the 50 s the
+budget gives it, whatever the screen and whatever the clips' lengths. Every
+voice in it (her tender hum at a tap, her good night hum, the narrator's
+line) is started only if it ends early enough that what must follow still
+fits: a voice still on its way waited for (5 s), her pause before she goes
+and her exit at its longest. The sound engine checks this the moment the
+file is there to start, with its real length (`longest` in
+`src/sound/events.ts`); a voice that would end later is not started at all,
+never cut once audible, and a hum that does not fit leaves only her nod.
+
+**The lower bound: nothing ends before 5:00.** The evening does not come
+before 4:36 of play time, 5:00 less scene 7 at its shortest (24 s); the last
+stretch of free play simply lasts until then, the cats playful, nothing
+shown, every tap answered. With it the earlier rule that held a stretch only
+after a scene the child had played is gone: the budget bounds every path, so
+it has nothing left to do.
+
+The rests the budget works with (`NO_TAP_REST`) are the no-tap per-scene
+table below plus 20 s for sound. Paths in play time (`src/game/session.test.ts`
+runs them through a pure model of the story built from the timings, from
+`PlayStretch` and from the gates themselves, and checks 5,000 random paths
+besides: slow or never-arriving narrator files, busy cats, late answers,
+constant play, kept bites, taps before, at and after each gate; the shortest
+and mixed paths were measured once in e2e on the stopped clock, without
+sound). Every path must end at 5:00 or later and leave the 20 s for sound
+within 9:45:
+
+| Path               | The child                                                                                                   |        Model | Measured |
+| ------------------ | ----------------------------------------------------------------------------------------------------------- | -----------: | -------: |
+| No tap             | taps nothing                                                                                                |        548 s |  545.3 s |
+| Shortest           | does every ask at once, three quick taps in scene 1, no play                                                |        300 s |  302.3 s |
+| Always playing     | does every ask at once and never stops playing                                                              |        559 s |        – |
+| Late, then playing | answers every ask just before it would go on by itself, plays all the time                                  |        564 s |  568.8 s |
+| Play, slow glasses | plays until the gate in scene 1, then ignores the glasses, whose hint lines never arrive; the rest at once  |        413 s |        – |
+| Around each gate   | hints never end; answers every wait just before, at or after its gate, keeps every bite, plays all the time |        564 s |        – |
+| 5,000 random paths | any mix of the above                                                                                        | 300 to 565 s |        – |
+
+With sound the finale takes some 12 s longer: her hum and the narrator's line
+are heard to their end.
+
+The no-tap path, scene by scene, in seconds of play time: the waits the story
+times by the clock (every hint shown or skipped at once), what walks and
+animations add to them, and what the stopped-clock run measured:
+
+| Scene                                                 | Waits by the clock | Walks and animations |  Measured |
+| ----------------------------------------------------- | -----------------: | -------------------: | --------: |
+| 0 Wake-up (two hint rounds, then it starts by itself) |               65.0 |                  0.0 |      64.5 |
+| 1 Free play (until Mrs Helenka comes at the latest)   |               60.0 |                  0.0 |      60.0 |
+| 1 Mrs Helenka enters                                  |                2.7 |                  6.0 |       8.5 |
+| 2 The glasses (two waits of two hint rounds)          |              118.0 |                 10.0 |     128.0 |
+| 3 Sun and gust                                        |               10.5 |                 14.0 |      24.0 |
+| 4 Comforting (one wait of two hint rounds)            |               63.4 |                  4.0 |      67.0 |
+| 5 The sun patch (two hint rounds, then four catches)  |               70.4 |                 12.0 |      81.5 |
+| 6 One bowl (two hint rounds, then the sharing)        |               50.2 |                 12.0 |      62.0 |
+| 7 Good night (until she has gone)                     |               40.4 |                  9.0 |      48.5 |
+| **All**                                               |          **480.6** |             **67.0** | **544.8** |
+
+The hints are what was shortened to fit (7 s to the first, 7 s between,
+12 s quiet after a round, where it was 9, 9 and 24 s); every hint step, the
+order they escalate in and both rounds stayed, and a child who taps meets
+the same timings as before.

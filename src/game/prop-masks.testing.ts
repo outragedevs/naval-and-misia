@@ -43,6 +43,7 @@ function standIn(name: (typeof HIT_DRAWINGS)[number]) {
     case 'basket':
     case 'glasses-peek':
     case 'glasses':
+    case 'box-two-holes':
       return mask(name, () => true);
   }
   throw new Error(`no stand-in for ${String(name)}`);

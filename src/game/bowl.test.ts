@@ -61,6 +61,7 @@ import { resolvePose } from './rig';
 import { alphaMask } from './mask';
 import { headEllipse, paintedAt } from './shape';
 import { planStep, StepEscalation } from './step-walk';
+import { latestEnd, NO_TAP_REST } from './session';
 import { Story, type StoryEffect, type StoryReport, type StoryTap } from './story';
 
 const ART = { rig: HELENKA_RIG, poses: HELENKA_POSES };
@@ -656,6 +657,30 @@ describe('ShareBeat', () => {
     play.run(10_000);
     expect(play.log.filter(({ kind }) => kind === 'bite')).toHaveLength(2);
     expect(play.beat.progress()).toMatchObject({ stage: 'waiting', left: 4 });
+  });
+
+  it('keeps a bite only before the session gate, and carries out what it kept (review case)', () => {
+    const gate = latestEnd(NO_TAP_REST.afterBowlWait);
+    const play = player().until('waiting');
+    // The room ran late: the wait is still on just before the gate.
+    play.now = gate - 200;
+    expect(play.beat.progress().stage).toBe('waiting');
+    expect(kinds(play.tap(BOWL))).toEqual(['bite']);
+    // Before the gate a tap during the bite is kept, and carried out.
+    expect(kinds(play.tap(BOWL))).toEqual(['tap-kept', 'cat-voice']);
+    while (play.log.filter(({ kind }) => kind === 'bite').length < 2) {
+      play.run(16);
+    }
+    // Past the gate a tap during the bite is only heard: nothing kept.
+    expect(kinds(play.tap(BOWL))).toEqual(['cat-voice']);
+    play.until('sharing');
+    expect(play.log.filter(({ kind }) => kind === 'bite')).toHaveLength(2);
+    // A tap on the bowl right at the gate is only heard; they share by themselves.
+    const late = player().until('waiting');
+    late.now = gate;
+    expect(kinds(late.tap(BOWL))).toEqual(['cat-voice']);
+    late.run(16);
+    expect(late.beat.progress().stage).toBe('sharing');
   });
 
   it('shares at once with a tap on the companion, and the narrator counts', () => {

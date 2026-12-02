@@ -504,6 +504,8 @@ export type TapResult =
   | { readonly kind: 'cat'; readonly cat: CatName }
   /** Mrs Helenka, hit on her drawing (the story answers it, see `story.ts`). */
   | { readonly kind: 'helenka' }
+  /** The box with two holes, a toy on a later day (the scene answers it, see `night.ts`). */
+  | { readonly kind: 'toy' }
   /** A prop that answers taps (see `props.ts`), hit at `point`. */
   | { readonly kind: 'prop'; readonly prop: PropId; readonly point: Point }
   | { readonly kind: 'floor'; readonly point: Point }
@@ -1010,7 +1012,9 @@ export function planTap(
       };
     }
     case 'helenka':
-    // The story answers taps on Mrs Helenka (see story.ts); free play does nothing.
+    // The story answers taps on Mrs Helenka (see story.ts), the scene those
+    // on the toy box; free play does nothing.
+    case 'toy':
     case 'none':
       break;
   }

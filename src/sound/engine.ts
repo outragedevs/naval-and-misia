@@ -39,6 +39,7 @@ import {
   chainedStart,
   arrivedFileStarts,
   dropsLateFile,
+  endsInTime,
   levelPlan,
   ongoing,
   shortenedFade,
@@ -145,6 +146,12 @@ function stopSource(source: AudioBufferSourceNode, when: number): void {
     // Already stopped; nothing to do.
   }
 }
+
+/** What a channel does now (SoundEngine.voiceState). */
+export type VoiceState = 'idle' | 'waiting' | 'playing' | 'stuck';
+
+/** How long past its file's end, in seconds, a voice still counts as playing (its end event on its way). */
+export const STUCK_MARGIN = 0.5;
 
 export class SoundEngine {
   private catalog: SoundCatalog = EMPTY_CATALOG;
@@ -281,6 +288,47 @@ export class SoundEngine {
     return action.hold === null
       ? heard
       : Math.min(heard, action.fadeIn + action.hold + action.fadeOut);
+  }
+
+  /**
+   * What a channel does now, for a story that follows a sound as it is
+   * really heard: `playing` (a voice of it is scheduled or heard, and the
+   * audio clock runs), `stuck` (a voice of it, but the audio clock stands
+   * still, or the voice has outlived its file by {@link STUCK_MARGIN}),
+   * `waiting` (its file loading, or queued until audio starts and still in
+   * time to start) or `idle`.
+   */
+  voiceState(channel: string): VoiceState {
+    const state = this.channels.get(channel);
+    const context = this.context;
+    if (state && state.voices.size > 0) {
+      const now = context?.currentTime ?? 0;
+      const over = (voice: Voice): boolean =>
+        !voice.source.loop &&
+        now > voice.start + voice.buffer.duration - voice.action.offset + STUCK_MARGIN;
+      const voices = [...state.voices];
+      return context?.state === 'running' && !voices.every(over) ? 'playing' : 'stuck';
+    }
+    const queued = duePending(this.pending, performance.now()).some(
+      ({ action }) => action.channel === channel,
+    );
+    return (state?.busy ?? false) || queued ? 'waiting' : 'idle';
+  }
+
+  /**
+   * Drops what a channel was asked to play and is not heard progressing: a
+   * file still loading, a play still queued, a voice stuck (stopped, so it
+   * cannot resume later over something else). One heard playing plays on.
+   */
+  dropUnheard(channel: string): void {
+    if (this.voiceState(channel) === 'playing') {
+      return;
+    }
+    this.pending = this.pending.filter(({ action }) => action.channel !== channel);
+    const state = this.channels.get(channel);
+    if (state && this.context) {
+      this.silence(this.context, state, 0);
+    }
   }
 
   run(actions: readonly SoundAction[]): void {
@@ -813,6 +861,15 @@ export class SoundEngine {
     });
     const plan = startPlan(moment);
     if (!starts || plan.action === 'drop') {
+      return null;
+    }
+    // A sound that must be over by its `longest` and would not be is not started.
+    const fileHeard = Math.max(0, buffer.duration - action.offset);
+    const heard =
+      action.hold === null
+        ? fileHeard
+        : Math.min(fileHeard, action.fadeIn + action.hold + action.fadeOut);
+    if (!endsInTime({ ...moment, delay: plan.delay, heard, longest: action.longest })) {
       return null;
     }
     return this.startVoice(

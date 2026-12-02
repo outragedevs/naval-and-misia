@@ -14,6 +14,7 @@ import type { LineAsker } from './lines';
 import type { CatName } from './art';
 import type { Rect } from './layout';
 import type { RoomLight } from './room';
+import { NO_TAP_REST, pastGate } from './session';
 import {
   canHeadbump,
   floorWalkTarget,
@@ -80,6 +81,7 @@ export function tappedThing(
     case 'floor':
       return endsInHeadbump(action, cats, areas) ? 'headbump' : undefined;
     case 'helenka':
+    case 'toy':
     case 'none':
       return undefined;
   }
@@ -204,15 +206,19 @@ export type StoryReport =
   /** Scene 6: the bowl is empty, both cats are happy. */
   | { readonly kind: 'shared' }
   /** Scene 6: the companion has eaten the treat from Mrs Helenka's pocket. */
-  | { readonly kind: 'companion-fed' };
+  | { readonly kind: 'companion-fed' }
+  /** Scene 7: both cats lie asleep on the rug. */
+  | { readonly kind: 'cats-asleep' }
+  /** Scene 7: the box stands on the windowsill, this very moment. */
+  | { readonly kind: 'keepsake-stands' };
 
 /**
  * The narrator's lines the story asks for line by line (NARRATOR in
- * src/sound/cues.ts): the wake-up's (scene 0) and the counting of the
- * sharing (scene 6). The hints' lines (scene 2's
+ * src/sound/cues.ts): the wake-up's (scene 0), the counting of the sharing
+ * (scene 6) and the good night (scene 7). The hints' lines (scene 2's
  * `glasses`, scene 4's `scared-<cat>`) go through the `hint` effect.
  */
-export type NarratorLine = 'wake' | 'pick-naval' | 'pick-misia' | 'share';
+export type NarratorLine = 'wake' | 'pick-naval' | 'pick-misia' | 'share' | 'goodnight';
 
 /** Sounds the story asks for (see `src/sound/events.ts`). */
 export type StorySound =
@@ -234,22 +240,28 @@ export type StorySound =
   | 'sun-catch'
   /** Scene 6: the bowl is set down; a hand rustles in the apron pocket. */
   | 'bowl-down'
-  | 'pocket';
+  | 'pocket'
+  /** Scene 7: both cats purr falling asleep; the box set down on the sill; her good night hum. */
+  | 'night-purr'
+  | 'box-sill'
+  | 'helenka-goodnight';
 
 /**
  * A tap as the story sees it: what the finger hit, or `dresser` for a tap
  * near the dresser where the glasses are (see `storyTap` in glasses.ts),
  * which free play would not answer otherwise, or `box` for a tap on or
  * around the cardboard box (see `boxTap` in sun.ts), `sun-patch` for one on
- * or near the patch of sunlight (see `patchTap` in patch.ts) and `bowl` for
- * one on or near the bowl (see `bowlTap` in bowl.ts).
+ * or near the patch of sunlight (see `patchTap` in patch.ts), `bowl` for
+ * one on or near the bowl (see `bowlTap` in bowl.ts) and `rug` for a floor tap
+ * on the rug (see `onRug` in night.ts).
  */
 export type StoryTap =
   | TapResult
   | { readonly kind: 'dresser' }
   | { readonly kind: 'box' }
   | { readonly kind: 'sun-patch' }
-  | { readonly kind: 'bowl' };
+  | { readonly kind: 'bowl' }
+  | { readonly kind: 'rug' };
 
 /** A hint that the glasses are there (design principle 11). */
 export type GlassesHint = 'wiggle' | 'look' | 'narrator';
@@ -275,12 +287,21 @@ export type StoryHint = GlassesHint | ComfortHint | PatchHint | BowlHint;
 
 /** What a beat asks the scene to do. */
 export type StoryEffect =
-  | { readonly kind: 'sound'; readonly sound: StorySound }
+  | {
+      readonly kind: 'sound';
+      readonly sound: StorySound;
+      /**
+       * Milliseconds from now by which a hum must have ended, else the sound
+       * engine does not start it (scene 7's finale; PlayAction.longest).
+       */
+      readonly within?: number;
+    }
   /**
    * A sound that belongs to an action fades out as the action ends (scene
-   * 3: her strokes when she straightens up, her tender hum as she sets off).
+   * 3: her strokes when she straightens up, her tender hum as she sets off;
+   * scene 7: the cats' purr as she leaves).
    */
-  | { readonly kind: 'sound-end'; readonly sound: 'stroke' | 'stroke-hum' }
+  | { readonly kind: 'sound-end'; readonly sound: 'stroke' | 'stroke-hum' | 'night-purr' }
   /** Mrs Helenka becomes visible at `at` (off screen), facing that way. */
   | { readonly kind: 'helenka-appear'; readonly at: Point; readonly facing: 1 | -1 }
   /**
@@ -288,7 +309,17 @@ export type StoryEffect =
    * there. `behindCats`: although she steps forward from her row, she is
    * drawn behind every cat, so she hides none (scene 6, a short step).
    */
-  | { readonly kind: 'helenka-walk'; readonly to: Point; readonly behindCats?: true }
+  | {
+      readonly kind: 'helenka-walk';
+      readonly to: Point;
+      readonly behindCats?: true;
+      /**
+       * She walks out of the room: she arrives only once past the edge of
+       * the view as it is then (it may have grown meanwhile), walking on if
+       * not.
+       */
+      readonly exit?: true;
+    }
   | { readonly kind: 'helenka-face'; readonly facing: 1 | -1 }
   /** She eases into a pose and holds it. */
   | { readonly kind: 'helenka-pose'; readonly pose: HelenkaPose }
@@ -328,6 +359,11 @@ export type StoryEffect =
    * narrator's line on its way) is dropped.
    */
   | { readonly kind: 'hint-cancel' }
+  /**
+   * Scene 7: what Mrs Helenka's voice (a hum) or the narrator's was asked to
+   * play and is not heard progressing is dropped (stopped); one heard plays on.
+   */
+  | { readonly kind: 'voice-drop'; readonly voice: 'helenka' | 'narrator' }
   /** A tap near the dresser while a step goes on: heard, but it changes nothing. */
   | { readonly kind: 'glasses-heard' }
   /** Both cats lie asleep on the rug (scene 0 begins). */
@@ -389,6 +425,27 @@ export type StoryEffect =
   | { readonly kind: 'share' }
   /** Scene 6: a treat falls from her hand; the companion eats it (`companion-fed`). */
   | { readonly kind: 'treat-drop' }
+  /** Scene 7: the window sash closes. */
+  | { readonly kind: 'window-close' }
+  /**
+   * Scene 7: both cats go to the rug and lie down together, Naval's paw on
+   * Misia. The scene reports `cats-asleep` once both lie.
+   */
+  | { readonly kind: 'night-rest' }
+  /** Scene 7: Mrs Helenka has the box with two holes in her hands. */
+  | { readonly kind: 'keepsake-take' }
+  /** Scene 7: she lowers it; the scene reports `keepsake-stands` as it meets the windowsill. */
+  | { readonly kind: 'keepsake-lower' }
+  /** Scene 7: it stands there at once (the report never came). */
+  | { readonly kind: 'keepsake-set' }
+  /** Scene 7: the device remembers it for the next start (src/game/keepsake.ts). */
+  | { readonly kind: 'keepsake-remember' }
+  /** Scene 7: Mrs Helenka, off screen, has left the room. */
+  | { readonly kind: 'helenka-leave' }
+  /** Scene 7: a tapped cat answers with its voice and a happy look, whatever it does. */
+  | { readonly kind: 'cat-heard'; readonly cat: CatName }
+  /** Scene 7: a sleeping cat answers a tap: it lifts its head a little, trills softly, sleeps on. */
+  | { readonly kind: 'cat-sleepy'; readonly cat: CatName }
   /** A tap the story hears without moving anyone: the cat answers with its voice. */
   | { readonly kind: 'cat-voice'; readonly cat: CatName }
   /** The same for the child's cat, whichever it is, with a happy look. */
@@ -422,6 +479,8 @@ export type StoryEffect =
       readonly line: NarratorLine;
       readonly attempt: number;
       readonly final?: boolean;
+      /** Milliseconds from its first ask by which it must have ended, else it is not started. */
+      readonly within?: number;
     };
 
 /**
@@ -543,6 +602,62 @@ export abstract class QuietBeat implements Beat {
 }
 
 // ---------------------------------------------------------------------------
+// Free play between scenes
+
+/** How a stretch of free play between two scenes lasts, in ms of play time. */
+export interface StretchTiming {
+  /**
+   * The quiet time: with no tap the story goes on this long after the
+   * stretch began, and this long after the child's last real interaction.
+   */
+  readonly quiet: number;
+  /** The no-tap rest of the story after it (NO_TAP_REST in session.ts): what its end must leave. */
+  readonly rest: number;
+  /** The earliest it may end, in play time since the room started (the evening's, EARLIEST_DUSK). */
+  readonly earliest?: number;
+}
+
+/**
+ * A stretch of free play between two scenes that lasts while the child is
+ * actively playing: each real interaction (InteractionCounter's taps and
+ * plays, through `notice`) moves its end to its quiet time after it, but only
+ * while that end still leaves the session's budget the no-tap rest of the
+ * story after it (latestEnd in session.ts). With no tap it ends after its
+ * quiet time, as it always did; it never ends before its `earliest`. Times
+ * are play time since the room started. Nothing blocks a tap and nothing
+ * shows that it waits.
+ */
+export class PlayStretch {
+  private start = 0;
+  private last = -Infinity;
+
+  constructor(private readonly timing: StretchTiming) {}
+
+  begin(now: number): void {
+    this.start = now;
+    this.last = -Infinity;
+  }
+
+  /** A real interaction (a tap on a thing, a play that is over). */
+  notice(now: number): void {
+    this.last = Math.max(this.last, now);
+  }
+
+  /**
+   * Whether it is over: not before its earliest; else at the session's gate
+   * (latestEnd: whatever came before it ran late, it then ends at once), or
+   * once `ready` (by default its quiet time since it began) and quiet for
+   * its quiet time since the last real interaction.
+   */
+  over(now: number, ready = now - this.start >= this.timing.quiet): boolean {
+    if (now < (this.timing.earliest ?? -Infinity)) {
+      return false;
+    }
+    return pastGate(this.timing.rest, now) || (ready && now >= this.last + this.timing.quiet);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Beat 1: free play
 
 /** Mrs Helenka comes in after this many interactions with the room... */
@@ -550,6 +665,16 @@ export const INTERACTIONS_BEFORE_HELENKA = 3;
 
 /** ...or after this much game time in free play, whichever comes first. */
 export const HELENKA_AT_LATEST_MS = 60_000;
+
+/**
+ * Scene 1 as a stretch of free play (PlayStretch): once one of the two above
+ * is met, a child who goes on playing keeps playing until it has been quiet
+ * this long, as long as the session's budget leaves room.
+ */
+export const FREE_PLAY_STRETCH: StretchTiming = {
+  quiet: 10_000,
+  rest: NO_TAP_REST.afterFreePlay,
+};
 
 /**
  * Repeated taps on the same thing count once while they follow each other
@@ -658,6 +783,7 @@ export class FreePlayBeat extends QuietBeat {
   readonly id = 'free-play';
   private start: number | undefined;
   private readonly counter = new InteractionCounter();
+  private readonly stretch = new PlayStretch(FREE_PLAY_STRETCH);
   /** A narrator's line the wake-up still asks for (its pick line), if any. */
   private lines: LineAsker | undefined;
 
@@ -688,7 +814,10 @@ export class FreePlayBeat extends QuietBeat {
 
   /** Free play begins (once; a later call keeps the first moment). */
   begin(now: number): void {
-    this.start ??= now;
+    if (this.start === undefined) {
+      this.start = now;
+      this.stretch.begin(now);
+    }
   }
 
   override enter(now: number): StoryEffect[] {
@@ -698,6 +827,7 @@ export class FreePlayBeat extends QuietBeat {
 
   override notice(thing: Interaction, now: number, busy = false, since = now): void {
     this.counter.notice(thing, now, busy, since);
+    this.stretch.notice(now);
   }
 
   override withdraw(thing: Interaction, at: number): void {
@@ -705,10 +835,11 @@ export class FreePlayBeat extends QuietBeat {
   }
 
   done(now: number): boolean {
-    return (
+    const ready =
       this.counter.total() >= INTERACTIONS_BEFORE_HELENKA ||
-      now - (this.start ?? now) >= HELENKA_AT_LATEST_MS
-    );
+      now - (this.start ?? now) >= HELENKA_AT_LATEST_MS;
+    // While the child goes on playing, she comes later (FREE_PLAY_STRETCH).
+    return this.stretch.over(now, ready);
   }
 }
 
@@ -804,6 +935,19 @@ export class HelenkaEntersBeat extends QuietBeat {
 }
 
 /** Her answer to a tap on her: a tender hum and a nod. */
+/**
+ * The one rule for a tap the story keeps for later (`tap-kept`, after which
+ * the scene drops the cat's older queued walks): only when the story will
+ * really carry out what the tap asked, every refusal checked first (the
+ * session's gate, nothing left to do, a newer request taking its place). A
+ * refused tap is only answered (a voice) and keeps nothing. Past the gate a
+ * tap never starts the scene's step either: the step starts by itself, as
+ * with no tap, so it drops nothing for the tap.
+ */
+export function keptTap(carriedOut: boolean, cats: 'both' | 'child'): StoryEffect[] {
+  return carriedOut ? [{ kind: 'tap-kept', cats }] : [];
+}
+
 export function helenkaAnswers(): StoryEffect[] {
   return [{ kind: 'sound', sound: 'helenka-tender' }, { kind: 'helenka-nod' }];
 }

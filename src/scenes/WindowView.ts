@@ -40,6 +40,8 @@ export class WindowView {
   private tweens: Phaser.Tweens.Tween[] = [];
   private timer: Phaser.Time.TimerEvent | undefined;
   private gusting = false;
+  /** The sash is still closing (scene 7). */
+  private closing = false;
 
   constructor(
     private readonly scene: Phaser.Scene,
@@ -84,6 +86,23 @@ export class WindowView {
     }
     this.sash = 'ajar';
     this.swap([this.images.sashClosed], [this.images.sashAjar], SunShow.window);
+  }
+
+  /** The window sash closes again (scene 7). */
+  closeWindow(): void {
+    if (this.sash === 'closed') {
+      return;
+    }
+    this.sash = 'closed';
+    this.closing = true;
+    this.swap([this.images.sashAjar], [this.images.sashClosed], SunShow.window, () => {
+      this.closing = false;
+    });
+  }
+
+  /** Whether the sash is still closing. */
+  isClosing(): boolean {
+    return this.closing;
   }
 
   /** The sun patch appears on the floor, as the light turns sunny. */
@@ -151,6 +170,7 @@ export class WindowView {
     from: readonly Phaser.GameObjects.Image[],
     to: readonly Phaser.GameObjects.Image[],
     ms: number,
+    done?: () => void,
   ): void {
     for (const image of to) {
       image.setVisible(true);
@@ -162,6 +182,7 @@ export class WindowView {
       for (const image of to) {
         image.setAlpha(1);
       }
+      done?.();
     };
     if (this.reducedMotion) {
       end();

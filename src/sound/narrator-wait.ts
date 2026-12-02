@@ -6,3 +6,10 @@
  * free of imports, so the story can use it without the sound tables.
  */
 export const NARRATOR_FILE_WAIT = 8_000;
+
+/**
+ * How late her good night hum may still start, in ms: scene 7 waits this
+ * long for it (`NightWaitMax.voice` in src/game/night.ts) before it drops it,
+ * so the sound engine lets it start as late (its `fileWait`).
+ */
+export const GOODNIGHT_HUM_WAIT = 5_000;

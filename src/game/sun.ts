@@ -20,6 +20,7 @@ import type { CatName, RoomLayout } from './art';
 import { GlassesTiming, STEP_ROW, type Stance } from './glasses';
 import { farHand, helenkaRow, HELENKA_POSE_CHANGE, type HelenkaArt } from './helenka';
 import { HINT_TIMING, HintRounds, longestHintWait, type HintPlan } from './hints';
+import { NO_TAP_REST } from './session';
 import type { Rect } from './layout';
 import {
   clampToRect,
@@ -1024,7 +1025,8 @@ type ComfortStage = 'waiting' | 'comforting' | 'done';
 export class ComfortBeat extends QuietBeat {
   readonly id = 'comforting';
   private stage: ComfortStage = 'waiting';
-  private readonly hints = new HintRounds(COMFORT_HINTS);
+  /** The wait obeys the session's gate. */
+  private readonly hints = new HintRounds(COMFORT_HINTS, () => NO_TAP_REST.afterComfortWait);
 
   constructor(
     /** The companion hiding in the box (scene 3 fixed it at the gust). */

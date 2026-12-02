@@ -535,12 +535,15 @@ test.describe('scene 6: one bowl', () => {
       // oxlint-disable-next-line no-await-in-loop -- one tap, one treat
       await untilSlowly(page, (state) => state.treats === left, 700);
     }
-    const over = await untilSlowly(page, (state) => state.stage === 'done', 700);
+    // Long frames bring Phaser's smoothed step (about 17 ms of play time a
+    // frame), which tweens, timers and the story now all share: with sound
+    // (her pocket, the bites as long as heard) the giving takes more frames.
+    const over = await untilSlowly(page, (state) => state.stage === 'done', 700, 3_000);
     expect(over.seated).toBe('');
     const events = await heard(page);
     expect(events.filter(({ type }) => type === 'treat-drop')).toHaveLength(1);
     expect(events.findLast(({ type }) => type === 'eat')?.cat).toBe('misia');
-    await untilSlowly(page, (state) => state.serving === 'home' && resting(state), 700);
+    await untilSlowly(page, (state) => state.serving === 'home' && resting(state), 700, 3_000);
     expect(game.problems).toEqual([]);
   });
 

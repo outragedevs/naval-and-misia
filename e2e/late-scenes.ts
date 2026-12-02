@@ -1,10 +1,12 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import { SAFE_HEIGHT, SAFE_WIDTH } from '../src/game/layout';
+import { NightTiming } from '../src/game/night';
+import { EARLIEST_DUSK } from '../src/game/session';
 import { TEST_HOOK_PARAM } from '../src/test-hook';
 import { captureGame, pauseClock } from './game';
 
 /**
- * Driving scenes 5 and 6 (e2e/scenes-5-6.spec.ts): the room is opened, the
+ * Driving scenes 5 to 7 (e2e/scenes-5-6.spec.ts, e2e/good-night.spec.ts): the room is opened, the
  * cats are woken and the story is put at the scene under test, as the scenes
  * before it leave the room (the basket pushed aside, the glasses gone from
  * under the dresser, the sunny light, Mrs Helenka at her place, her glasses
@@ -34,6 +36,7 @@ interface RoomBeat {
   readonly catches?: number;
   readonly left?: number;
   readonly serving?: string;
+  readonly errand?: string;
   enter(now: number): unknown;
 }
 
@@ -44,15 +47,17 @@ interface RoomView {
   readonly storyTurn: boolean;
   readonly light: string;
   readonly waiting: { readonly intents: ReadonlyMap<string, unknown> };
-  readonly playClock: { now(): number };
-  readonly story: { index: number; readonly beats: readonly RoomBeat[] };
+  readonly playClock: { now(): number; tick(delta: number): number };
+  readonly story: { index: number; readonly beats: RoomBeat[] };
   readonly patch?: { middle(): P; shown(): boolean; rect(): P };
   readonly bowl?: {
     place(): string;
     middle(): number;
     treats(): readonly number[];
     drawn(): (P & { readonly width: number; readonly height: number }) | undefined;
+    eat(treat: number): void;
   };
+  readonly keepsake?: { place(): string; rect(): P };
   readonly dresser?: {
     pushBasket(done: () => void): void;
     pickUp(holder: () => { at: P; facing: 1; depth: number }): void;
@@ -68,8 +73,9 @@ interface RoomView {
     } | null;
   };
   readonly events: { on(event: string, listener: () => void): void };
-  readonly helenka?: { readonly position: P; putOnGlasses(): void };
+  readonly helenka?: { readonly position: P; readonly shown: boolean; putOnGlasses(): void };
   readonly scene: { restart(): void };
+  readonly viewRect: { readonly x: number; readonly width: number };
   apply(effects: unknown): void;
 }
 
@@ -96,6 +102,7 @@ export async function roomState(page: Page) {
       stage: beat?.stage ?? '',
       catches: beat?.catches ?? -1,
       serving: beat?.serving ?? '',
+      errand: beat?.errand ?? '',
       active: room?.active ?? '',
       seated: room?.seated ?? '',
       turn: room?.storyTurn === true,
@@ -107,6 +114,9 @@ export async function roomState(page: Page) {
       bowlX: room?.bowl?.middle() ?? 0,
       bowlDrawn: room?.bowl?.drawn() ?? { x: 0, y: 0, width: 0, height: 0 },
       treats: room?.bowl?.treats().length ?? -1,
+      keepsake: room?.keepsake?.place() ?? '',
+      keepsakeAt: room?.keepsake?.rect() ?? { x: 0, y: 0 },
+      helenkaShown: room?.helenka?.shown === true,
       helenka: room?.helenka?.position ?? { x: 0, y: 0 },
       cats: (room?.cats ?? []).map((cat) => ({
         name: cat.name,
@@ -334,19 +344,23 @@ function tapper(page: Page, viewport: { width: number; height: number }) {
 
 /**
  * Opens the game on the stopped clock and puts the story at `beat`, the room
- * as scene 4 (or 5) leaves it and both cats awake at their start places.
+ * as scene 4 (5, 6) leaves it and both cats awake at their start places. The
+ * story ends with scene 6, as the tests of scenes 5 and 6 read it, unless it
+ * opens at scene 7 or goes `onward` to it.
  */
 export async function openAt(
   page: Page,
-  beat: 'sun-patch' | 'one-bowl',
+  beat: 'sun-patch' | 'one-bowl' | 'good-night',
   {
     viewport = { width: 1280, height: 800 },
     child = 'naval',
     reducedMotion = false,
+    onward = false,
   }: {
     viewport?: { width: number; height: number };
     child?: CatName;
     reducedMotion?: boolean;
+    onward?: boolean;
   } = {},
 ): Promise<Opened> {
   const problems: string[] = [];
@@ -395,7 +409,7 @@ export async function openAt(
   await until(page, resting, 5_000);
   await leaveSceneTwo(page);
   await page.evaluate(
-    ({ id, active, home }) => {
+    ({ id, active, home, goOn, dusk }) => {
       const room = window.e2eRoom;
       const index = room?.story.beats.findIndex((each) => each.id === id) ?? -1;
       const target = room?.story.beats[index];
@@ -408,13 +422,35 @@ export async function openAt(
         { kind: 'curtains-open' },
         { kind: 'window-open' },
         { kind: 'light', light: 'sunny' },
-        ...(id === 'one-bowl' ? [{ kind: 'light', light: 'cloudy' }] : []),
+        ...(id === 'sun-patch' ? [] : [{ kind: 'light', light: 'cloudy' }]),
+        // Scene 6 leaves the empty bowl on the floor.
+        ...(id === 'good-night' ? [{ kind: 'bowl-take' }, { kind: 'bowl-set' }] : []),
       ]);
+      if (id === 'good-night') {
+        for (const treat of room.bowl?.treats() ?? []) {
+          room.bowl?.eat(treat);
+        }
+      } else if (!goOn) {
+        room.story.beats.splice(room.story.beats.findIndex((each) => each.id === 'good-night'));
+      }
       room.helenka?.putOnGlasses();
+      if (id === 'good-night') {
+        // As far into the session as scenes 0 to 6 at their briskest: the
+        // evening then comes after its usual free play (EARLIEST_DUSK).
+        while (room.playClock.now() < dusk) {
+          room.playClock.tick(100);
+        }
+      }
       room.story.index = index;
       room.apply(target.enter(room.playClock.now()));
     },
-    { id: beat, active: child, home: HELENKA_HOME },
+    {
+      id: beat,
+      active: child,
+      home: HELENKA_HOME,
+      goOn: onward,
+      dusk: EARLIEST_DUSK - NightTiming.free,
+    },
   );
   // A long cross-fade in the light; nothing of the beat is due before it.
   await advance(page, 20);

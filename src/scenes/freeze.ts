@@ -22,11 +22,10 @@ export function pageShown(): boolean {
  * `SceneManager.update` steps only scenes whose status is at most RUNNING,
  * and `Systems.pause` sets PAUSED, so the scene's PRE_UPDATE and UPDATE
  * events stop; the time `Clock` and the `TweenManager` advance only from
- * those events. Timers add the frame delta, so they resume exactly. Tweens
- * measure time with `Date.now()` from `TweenManager.prevTime` (and would
- * skip a gap over 500 ms down to 33 ms, but take a shorter one in full; the
- * tween time is `prevTime - startTime`), so both are moved on by the hidden
- * span on resuming: it adds nothing.
+ * those events. Timers and tweens add the frame's step (frame-time.ts), so
+ * they resume exactly. Phaser's own tween time (`Date.now()` from
+ * `TweenManager.prevTime`) is still moved on by the hidden span on resuming,
+ * should anything read it.
  */
 export function freezeWhileHidden(scene: Phaser.Scene, shown: () => boolean = pageShown): void {
   let frozen = false;

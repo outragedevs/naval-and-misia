@@ -7,9 +7,10 @@
 import type { CatName } from '../game/art';
 
 export const Cue = {
-  /** The room's ambience: the quiet morning (closed window), then the sunny day (scene 3). */
+  /** The room's ambience: the quiet morning (closed window), the sunny day (scene 3), the evening (scene 7). */
   ambienceMorning: 'amb-morning',
   ambienceDay: 'amb-day',
+  ambienceEvening: 'amb-evening',
   steps: 'cat-steps',
   headbump: 'cat-headbump',
   purr: 'cat-purr',
@@ -42,6 +43,7 @@ export const Cue = {
   eatTwo: 'cat-eat-two',
   pocket: 'hum-pocket',
   treatDrop: 'obj-treat-drop',
+  boxSill: 'obj-box-windowsill',
 } as const;
 
 /** Mrs Helenka's hums by mood: no words, only mumbles. */
@@ -50,12 +52,14 @@ export const HELENKA_HUM = {
   puzzled: 'hum-helenka-puzzled',
   tender: 'hum-helenka-tender',
   delighted: 'hum-helenka-delighted',
+  goodnight: 'hum-helenka-goodnight',
 } as const;
 
 /**
  * The narrator's lines: the wake-up's (scene 0), the hint for the glasses
  * (scene 2), the hint that a cat hiding in the box is scared (scene 4; the
- * suffix names the cat in the box) and the counting of the sharing (scene 6).
+ * suffix names the cat in the box), the counting of the sharing (scene 6) and
+ * the good night (scene 7).
  */
 export const NARRATOR = {
   wake: 'n-wake',
@@ -65,6 +69,7 @@ export const NARRATOR = {
   'scared-naval': 'n-hint-scared-naval',
   'scared-misia': 'n-hint-scared-misia',
   share: 'n-share',
+  goodnight: 'n-goodnight',
 } as const;
 
 /** Each cat's voice when tapped: its trills and meows. */
@@ -122,4 +127,8 @@ export const USED_CUES: readonly string[] = [
   Cue.pocket,
   Cue.treatDrop,
   NARRATOR.share,
+  Cue.ambienceEvening,
+  Cue.boxSill,
+  HELENKA_HUM.goodnight,
+  NARRATOR.goodnight,
 ];

@@ -12,14 +12,23 @@
 /** The most one frame may add, in milliseconds (a few frames' worth). */
 export const MAX_FRAME_MS = 100;
 
+/**
+ * The room's one time step for a frame whose delta (Phaser's frame delta,
+ * after its own smoothing) is `delta` ms: at most {@link MAX_FRAME_MS}, never
+ * negative. The story's clock, the room's tweens and its timers all advance
+ * by exactly this (src/scenes/frame-time.ts), so every bound the story keeps
+ * is in the same time the animations live in, whatever the frame rate.
+ */
+export function frameStep(delta: number): number {
+  return Number.isFinite(delta) && delta > 0 ? Math.min(delta, MAX_FRAME_MS) : 0;
+}
+
 export class PlayClock {
   private elapsed = 0;
 
-  /** One frame of the room: `delta` milliseconds passed. */
+  /** One frame of the room: `delta` milliseconds passed ({@link frameStep}). */
   tick(delta: number): number {
-    if (Number.isFinite(delta) && delta > 0) {
-      this.elapsed += Math.min(delta, MAX_FRAME_MS);
-    }
+    this.elapsed += frameStep(delta);
     return this.elapsed;
   }
 

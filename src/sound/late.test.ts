@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   arrivedFileStarts,
   chainedStart,
+  endsInTime,
   lateAllowance,
   LATE_LIMIT,
   levelPlan,
@@ -188,5 +189,18 @@ describe("the narrator's line waits for its file as long as its request may wait
         }),
       ).toBe(false);
     }
+  });
+});
+
+describe('a sound that must be over by its longest', () => {
+  it('starts only when its late start, delay and heard length end within it', () => {
+    const at = { due: 100, delay: 0.5 };
+    // No limit: always.
+    expect(endsInTime({ ...at, now: 160, heard: 99, longest: null })).toBe(true);
+    // 1 s late, 0.5 s delay, 3 s heard: over 4.5 s after it was due.
+    expect(endsInTime({ ...at, now: 101, heard: 3, longest: 4.5 })).toBe(true);
+    expect(endsInTime({ ...at, now: 101, heard: 3, longest: 4.4 })).toBe(false);
+    // A 30 s hum never fits a 10 s room.
+    expect(endsInTime({ ...at, now: 100, heard: 30, longest: 10 })).toBe(false);
   });
 });

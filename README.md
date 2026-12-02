@@ -25,8 +25,8 @@ The full list is in [`docs/design-principles.md`](docs/design-principles.md).
 
 ## What the room does today
 
-Scenes 0 to 6 of the scenario, the wake-up, free cat play, the glasses, sun
-and gust, comforting, the sun patch and one bowl, are playable:
+All scenes of the scenario, 0 to 7, the wake-up, free cat play, the glasses,
+sun and gust, comforting, the sun patch, one bowl and good night, are playable:
 
 - The room opens with both cats asleep on the rug. A tap on a cat wakes it
   with a yawn and makes it the child's cat; the narrator names it, and the
@@ -79,6 +79,12 @@ and gust, comforting, the sun patch and one bowl, are playable:
   some bites, and the narrator counts. If the child's cat eats everything,
   Mrs Helenka gives the other cat a treat from her pocket. Without a tap, the
   cats share by themselves.
+- Evening comes by itself. The cats go to the rug (sooner at a tap on the rug
+  or a cat), lie down together, Naval puts a paw on Misia and both purr. Mrs
+  Helenka puts a cardboard box with two holes on the windowsill, hums, the
+  narrator says good night and she leaves. The room stays quiet; a tap on a
+  sleeping cat gets a sleepy answer. The device remembers the box: at the next
+  start it stands on the dresser as a toy.
 
 Where the finger lands on painted art, whatever is drawn in front answers, a
 cat or a prop; transparent parts of a drawing never count. Only off all art do
@@ -173,6 +179,8 @@ src/
     sun.ts           scenes 3 and 4 as beats: sun and gust, comforting
     patch.ts         scene 5 as a beat: the sun patch
     bowl.ts          scene 6 as a beat: one bowl
+    night.ts         scene 7 as a beat: good night, and the toy box
+    keepsake.ts      the one value the device remembers across days
     hints.ts         the escalating hints scenes 2 and 4 to 6 share
   scenes/            Phaser scenes (Boot, Room), the actors (cats, Helenka),
                      RigView (any rigged character) and the props' animations
