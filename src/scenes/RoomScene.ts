@@ -189,6 +189,13 @@ import type { DrawnPart } from '../game/shape';
 import { LAYOUT_KEY, readLayout } from '../game/responsive';
 import { fitTextureScale, textureColumn, textureLimit } from '../game/texture';
 import { partUrl, roomUrl } from './assets';
+import {
+  LATE_LIGHT_SETTLED,
+  LATE_LOAD_TIMEOUT,
+  loadSvgImage,
+  type LateLightSettled,
+  warmUp,
+} from './late-svg';
 import { CatActor } from './CatActor';
 import { RoomProps, TREMBLE_TIME } from './RoomProps';
 import { HelenkaActor } from './HelenkaActor';
@@ -259,6 +266,16 @@ const BOX_MIDDLE = (() => {
 
 /** The light states with a picture of their own, the one the room opens in first. */
 const LIGHTS: readonly RoomLight[] = ['morning', 'sunny', 'evening'];
+
+/**
+ * The lights loaded only once the story comes near them, not at the start:
+ * the evening's (scene 7) is a full-scene texture, and every page load (a
+ * start, a reload, a new build taking over) would pay for decoding and
+ * uploading it although most sessions reach it minutes later, if at all.
+ * It is loaded in the background when the sun dims (scene 5), long before
+ * the evening can come (EARLIEST_DUSK).
+ */
+const LATE_LIGHTS: ReadonlySet<RoomLight> = new Set(['evening']);
 
 /** The middle of the toy box on the dresser, which the child's cat looks at. */
 const TOY_MIDDLE = (() => {
@@ -408,6 +425,14 @@ export class RoomScene extends Phaser.Scene {
   private reducedMotion = false;
   /** The light state the room shows (or cross-fades to) now. */
   private light: RoomLight = START_LIGHT;
+  /** The light whose picture shows now (it lags `light` while a late one loads). */
+  private lightShown: RoomLight = START_LIGHT;
+  /** A late light asked for before its picture had arrived. */
+  private lightWanted: RoomLight | undefined;
+  /** Late lights being loaded now (LATE_LIGHTS). */
+  private lightsLoading = new Set<RoomLight>();
+  /** Counts the room's runs, each ended at shutdown, so a load finished after one is ignored. */
+  private roomRun = 0;
   /** The lights' cross-fade while it runs. */
   private lightTween: Phaser.Tweens.Tween | undefined;
   /** Scene 3's window (curtains, sash, sun patch); set in create(). */
@@ -555,6 +580,9 @@ export class RoomScene extends Phaser.Scene {
     // registration order, so the display list has destroyed this scene's game
     // objects before their textures go.
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.releaseTextures);
+    // A late light still loading belongs to this run: whatever it brings
+    // after the shutdown is dropped, also while the next run still preloads.
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.endRun);
 
     const renderer = this.game.renderer;
     this.maxTextureSide = textureLimit(
@@ -568,9 +596,9 @@ export class RoomScene extends Phaser.Scene {
     const scale = this.textureScale;
     this.load.svg(Key.background, roomUrl('bg/room-bg.svg'), { scale });
     for (const light of LIGHTS) {
-      this.load.svg(Key.light(light), roomUrl(`light/light-${LIGHT_FILES[light]}.svg`), {
-        scale: this.lightScale(light),
-      });
+      if (!LATE_LIGHTS.has(light)) {
+        this.loadLight(light);
+      }
     }
     for (const name of roomPropFiles()) {
       this.load.svg(Key.prop(name), roomUrl(`props/${name}.svg`), { scale });
@@ -580,6 +608,113 @@ export class RoomScene extends Phaser.Scene {
         this.load.image(partTextureKey(name, part.id), partUrl(name, part.image));
       }
     }
+  }
+
+  /** Queues a light's picture on the scene's loader. */
+  private loadLight(light: RoomLight): void {
+    this.load.svg(Key.light(light), roomUrl(`light/light-${LIGHT_FILES[light]}.svg`), {
+      scale: this.lightScale(light),
+    });
+  }
+
+  /**
+   * Loads a late light (LATE_LIGHTS) in the background, once, and adds its
+   * layer when it is there; a change to it asked for meanwhile cross-fades
+   * as soon as it arrives. Its own loader (late-svg.ts) checks the answer is
+   * an SVG picture and fails in every other case. A failed load is
+   * forgotten, so the next ask (dusk, after the prefetch at the dimmed sun)
+   * tries again; an ask made while the prefetch was under way gets one more
+   * try. If that fails too, the room stays in the light it shows, and the
+   * story, which never waits for a picture, goes on. A room shut down
+   * meanwhile (a restart) neither writes the picture nor touches its state.
+   */
+  private prepareLight(light: RoomLight): void {
+    if (this.lightLayers[light] !== undefined || this.lightsLoading.has(light)) {
+      return;
+    }
+    const key = Key.light(light);
+    if (this.textures.exists(key)) {
+      this.addLightLayer(light);
+      return;
+    }
+    this.lightsLoading.add(light);
+    const room = this.roomRun;
+    // Whether the light was already asked for when this load began; if not
+    // (the prefetch), a failure leaves the ask its own try.
+    const askedBefore = this.lightWanted === light;
+    const url = roomUrl(`light/light-${LIGHT_FILES[light]}.svg`);
+    // Every load is bounded: one that hangs counts as failed.
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      controller.abort(new Error(`${url}: no picture within ${String(LATE_LOAD_TIMEOUT)} ms`));
+    }, LATE_LOAD_TIMEOUT);
+    const settled = (loaded: boolean, used: boolean): void => {
+      window.clearTimeout(timer);
+      const event: LateLightSettled = { light, run: room, loaded, used };
+      this.game.events.emit(LATE_LIGHT_SETTLED, event);
+    };
+    loadSvgImage(url, this.lightScale(light), controller.signal).then(
+      (image) => {
+        // Checked before anything is written: a restarted room loads its own.
+        if (room !== this.roomRun) {
+          settled(true, false);
+          return;
+        }
+        this.lightsLoading.delete(light);
+        if (!this.textures.exists(key)) {
+          this.textures.addImage(key, image);
+        }
+        this.addLightLayer(light);
+        settled(true, true);
+        if (this.light === light && this.lightWanted === light) {
+          // Asked for while it was loading: it comes now.
+          this.lightWanted = undefined;
+          this.light = this.lightShown;
+          this.changeLight(light);
+        }
+      },
+      () => {
+        settled(false, false);
+        if (room !== this.roomRun) {
+          return;
+        }
+        // Failed: nothing waits for it. An ask made meanwhile tries once
+        // more; otherwise the next ask loads it again.
+        this.lightsLoading.delete(light);
+        const asked = this.lightWanted === light;
+        if (asked && !askedBefore) {
+          this.prepareLight(light);
+        } else if (asked) {
+          this.lightWanted = undefined;
+        }
+      },
+    );
+  }
+
+  /** Adds a light's layer, hidden, with its edge fill for the view as it is now. */
+  private addLightLayer(light: RoomLight): void {
+    if (this.lightLayers[light] !== undefined) {
+      // One layer per light, however its picture came (create() or a late load).
+      return;
+    }
+    const edges = ROOM_LAYOUT.light.edge[LIGHT_FILES[light]];
+    if (!edges) {
+      throw new Error(`layout.json has no edges for the ${LIGHT_FILES[light]} light`);
+    }
+    const layer = this.addLayer(Key.light(light), ROOM_LAYOUT.light, edges, {
+      depth: Depth.light,
+      fillDepth: Depth.lightFill,
+      opaque: false,
+      scale: this.lightScale(light),
+    });
+    this.lightLayers[light] = layer;
+    if (LIGHT_FILES.cloudy === LIGHT_FILES[light]) {
+      // The dimmed sun (scene 5) is the same picture again.
+      this.lightLayers.cloudy = layer;
+    }
+    this.layers.push(layer);
+    this.drawEdgeFill(layer, edgeFill(layer.bounds, layer.edges, this.viewRect, layer.opaque));
+    this.setLayerAlpha(layer, light === this.lightShown ? 1 : 0);
   }
 
   /** Texture pixels per art unit a light's picture is rasterised at. */
@@ -601,25 +736,14 @@ export class RoomScene extends Phaser.Scene {
     // Every light, cross-faded in scenes 3, 5 and 7; the room opens in the morning's.
     this.light = START_LIGHT;
     this.lightTween = undefined;
+    this.lightShown = START_LIGHT;
+    this.lightWanted = undefined;
     this.lightLayers = {};
+    this.lightsLoading = new Set();
     for (const light of LIGHTS) {
-      const edges = ROOM_LAYOUT.light.edge[LIGHT_FILES[light]];
-      if (!edges) {
-        throw new Error(`layout.json has no edges for the ${LIGHT_FILES[light]} light`);
+      if (!LATE_LIGHTS.has(light) || this.textures.exists(Key.light(light))) {
+        this.addLightLayer(light);
       }
-      const layer = this.addLayer(Key.light(light), ROOM_LAYOUT.light, edges, {
-        depth: Depth.light,
-        fillDepth: Depth.lightFill,
-        opaque: false,
-        scale: this.lightScale(light),
-      });
-      this.setLayerAlpha(layer, light === START_LIGHT ? 1 : 0);
-      this.lightLayers[light] = layer;
-      if (LIGHT_FILES.cloudy === LIGHT_FILES[light]) {
-        // The dimmed sun (scene 5) is the same picture again.
-        this.lightLayers.cloudy = layer;
-      }
-      this.layers.push(layer);
     }
 
     // Read the parts' alpha while the part images still exist: packing them
@@ -920,6 +1044,15 @@ export class RoomScene extends Phaser.Scene {
     freezeWhileHidden(this);
     // One time for the story, the tweens and the timers (frame-time.ts).
     shareFrameTime(this);
+    // As the room starts, the late lights' pictures are asked for once in
+    // the background, unread and undecoded, so the worker keeps them for an
+    // offline session even if this visit ends at once (late-svg.ts, warmUp).
+    // Decoding waits until the story comes near them (prepareLight).
+    for (const light of LATE_LIGHTS) {
+      if (!this.textures.exists(Key.light(light)) && !this.lightsLoading.has(light)) {
+        void warmUp(roomUrl(`light/light-${LIGHT_FILES[light]}.svg`));
+      }
+    }
     this.registry.events.on(LAYOUT_EVENT, this.onLayoutChange);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.registry.events.off(LAYOUT_EVENT, this.onLayoutChange);
@@ -976,7 +1109,7 @@ export class RoomScene extends Phaser.Scene {
     if (light === this.light) {
       return;
     }
-    const from = this.lightLayers[this.light];
+    const from = this.lightLayers[this.lightShown];
     const to = this.lightLayers[light];
     this.light = light;
     if (light === 'sunny') {
@@ -987,14 +1120,29 @@ export class RoomScene extends Phaser.Scene {
       // The sun dims (scene 5): the patch fades with it; outside it is still day.
       this.patch?.settle();
       this.windowView?.sunOut();
+      // The evening's picture is loaded in the background from now on.
+      this.prepareLight('evening');
     }
-    if (light === 'evening') {
+    if (light === 'evening' && this.lightWanted !== light) {
       gameSound.setAmbience('evening');
+    }
+    if (!to && LATE_LIGHTS.has(light)) {
+      // Its picture is still on its way: the light changes as it arrives.
+      this.lightWanted = light;
+      this.prepareLight(light);
+      return;
     }
     this.lightTween?.stop();
     if (!from || !to) {
       return;
     }
+    // A cross-fade still under way ends where it was going.
+    for (const layer of new Set(Object.values(this.lightLayers))) {
+      if (layer !== from && layer !== to) {
+        this.setLayerAlpha(layer, 0);
+      }
+    }
+    this.lightShown = light;
     if (this.reducedMotion) {
       this.setLayerAlpha(from, 0);
       this.setLayerAlpha(to, 1);
@@ -1017,6 +1165,11 @@ export class RoomScene extends Phaser.Scene {
   }
 
   /** Shutdown handler; an arrow function so `this` stays bound. */
+  /** Ends this run of the room (see `roomRun`); an arrow function so `this` stays bound. */
+  private readonly endRun = (): void => {
+    this.roomRun += 1;
+  };
+
   private readonly releaseTextures = (): void => {
     for (const key of roomTextureKeys()) {
       if (this.textures.exists(key)) {

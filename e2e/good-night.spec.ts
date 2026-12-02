@@ -1,4 +1,16 @@
-import { expect, test, type Page } from '@playwright/test';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  expect,
+  test,
+  type BrowserContext,
+  type Page,
+  type Request,
+  type Route,
+} from '@playwright/test';
+import { E2E_OUT_DIR } from '../playwright.config';
+import { LATE_LIGHT_SETTLED, LATE_LOAD_TIMEOUT } from '../src/scenes/late-svg';
 import { BOWL_ROW, longestBowlWait } from '../src/game/bowl';
 import { KEEPSAKE_KEY } from '../src/game/keepsake';
 import { HELENKA_EXIT_FADE, HELENKA_REACH, helenkaWalkDuration } from '../src/game/helenka';
@@ -26,6 +38,8 @@ import {
   type Opened,
   type RoomState,
 } from './late-scenes';
+import { captureGame } from './game';
+import { startHost, type TestHost } from './host';
 
 /**
  * Game time until the evening at most: free play after scene 6 lasts while
@@ -94,6 +108,215 @@ async function freshRoom(page: Page): Promise<void> {
     )
     .toBe('wake-up sleeping,sleeping');
 }
+
+/** Whether the evening light's picture has been loaded into the game. */
+async function hasEveningLight(page: Page): Promise<boolean> {
+  return page.evaluate(() => {
+    const game: unknown = Reflect.get(window, 'capturedGame');
+    const textures: unknown = Reflect.get(Object(game), 'textures');
+    const exists: unknown = Reflect.get(Object(textures), 'exists');
+    return typeof exists === 'function'
+      ? Reflect.apply(exists, textures, ['room:light:evening']) === true
+      : false;
+  });
+}
+
+/** The root build the e2e web server made (in E2E_OUT_DIR), for a test host. */
+const DIST = fileURLToPath(new URL(`../${E2E_OUT_DIR}`, import.meta.url));
+
+/** Path of the evening light's picture in that build (read when a test runs, after the build). */
+function eveningPath(): string {
+  const name = readdirSync(join(DIST, 'assets')).find((file) =>
+    /^light-evening-[\w-]+\.svg$/.test(file),
+  );
+  if (!name) {
+    throw new Error(`no evening light in ${DIST}`);
+  }
+  return `/assets/${name}`;
+}
+
+/** Makes a test host answer the build's sound index, if any, as a host without one does. */
+function hideSoundOnHost(host: TestHost): void {
+  const folder = join(DIST, 'audio');
+  const index = existsSync(folder)
+    ? readdirSync(folder).find((file) => /^index-[0-9a-f]+\.json$/.test(file))
+    : undefined;
+  if (index) {
+    host.replace(`/audio/${index}`, '<!doctype html><title>Happy</title>');
+  }
+}
+
+/** Opens the game on `host` (no page clock), and waits until its worker controls the page. */
+async function firstVisit(page: Page, host: TestHost): Promise<void> {
+  await page.goto(host.url);
+  await expect
+    .poll(
+      async () => page.evaluate(() => navigator.serviceWorker.controller?.state === 'activated'),
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+}
+
+/**
+ * With the host gone and the browser offline, opens scene 7 on `host` and
+ * reaches dusk: the evening light comes from the worker's cache, and no
+ * request reaches the host.
+ */
+async function duskOffline(page: Page, context: BrowserContext, host: TestHost): Promise<void> {
+  const before = host.requests.length;
+  host.setReachable(false);
+  await context.setOffline(true);
+  const game = await openAt(page, 'good-night', { origin: host.url });
+  await expect.poll(async () => hasEveningLight(page), LOADED).toBe(true);
+  await until(page, dusk, DUSK_MAX);
+  await expect.poll(async () => lightShown(page), LOADED).toBe('evening');
+  expect(host.requests.slice(before)).toEqual([]);
+  expect(game.problems).toEqual([]);
+}
+
+/** Real time a picture takes to load, with the page clock stopped. */
+const LOADED = { timeout: 15_000 };
+
+/** The light whose picture the room shows now (not the one the story asked for). */
+async function lightShown(page: Page): Promise<unknown> {
+  return page.evaluate(() => Reflect.get(Object(window.e2eRoom), 'lightShown'));
+}
+
+/**
+ * Whether a request for a late picture is a load of it (loadSvgImage in
+ * src/scenes/late-svg.ts), not the room's unread request in the background
+ * at its start (warmUp), which sends no referrer.
+ */
+async function isLoad(request: Request): Promise<boolean> {
+  return (await request.allHeaders()).referer !== undefined;
+}
+
+/** How a request for the evening light's picture is answered. */
+type EveningAnswer = 'network error' | 'html' | 'hold' | 'real';
+
+/** Requests for the evening light's picture, answered as `answer` says at the time. */
+interface EveningRequests {
+  /** The loads (not the room's request in the background at its start). */
+  readonly urls: string[];
+  answer: EveningAnswer;
+  /**
+   * How the room's request in the background at its start is answered
+   * (warmUp, which keeps a good answer for the loads): as `answer` unless set.
+   */
+  warmUpAnswer?: EveningAnswer | 'no-store picture';
+  /** Answers the requests held so far with the real picture. */
+  release(): Promise<void>;
+}
+
+/** Routes requests for the evening light's picture (answered with a network error at first). */
+async function routeEveningLight(page: Page): Promise<EveningRequests> {
+  const held: Route[] = [];
+  const requests: EveningRequests = {
+    urls: [],
+    answer: 'network error',
+    async release() {
+      await Promise.all(held.splice(0).map(async (route) => route.fallback()));
+    },
+  };
+  await page.route('**/light-evening*.svg', async (route) => {
+    const load = await isLoad(route.request());
+    if (load) {
+      requests.urls.push(route.request().url());
+    }
+    const answer = load ? requests.answer : (requests.warmUpAnswer ?? requests.answer);
+    switch (answer) {
+      case 'no-store picture':
+        // The picture, which the browser may not keep.
+        await route.fulfill({
+          status: 200,
+          headers: { 'Content-Type': 'image/svg+xml', 'Cache-Control': 'no-store' },
+          body: readFileSync(join(DIST, new URL(route.request().url()).pathname), 'utf8'),
+        });
+        break;
+      case 'network error':
+        await route.abort('failed');
+        break;
+      case 'html':
+        // A host's error page, with status 200.
+        await route.fulfill({
+          status: 200,
+          contentType: 'text/html',
+          body: '<!doctype html><html><body><h1>Not here</h1></body></html>',
+        });
+        break;
+      case 'hold':
+        held.push(route);
+        break;
+      case 'real':
+        await route.fallback();
+        break;
+    }
+  });
+  return requests;
+}
+
+/** How many images in the room show the evening light's picture. */
+async function eveningLayers(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const children: unknown = Reflect.get(Object(window.e2eRoom), 'children');
+    const list: unknown = Reflect.get(Object(children), 'list');
+    return Array.isArray(list)
+      ? list.filter(
+          (child: unknown) =>
+            Reflect.get(Object(Reflect.get(Object(child), 'texture')), 'key') ===
+            'room:light:evening',
+        ).length
+      : -1;
+  });
+}
+
+/**
+ * Records the room's late light loads as they end (LATE_LIGHT_SETTLED in
+ * src/scenes/late-svg.ts), from now on, and returns the room's run now.
+ */
+async function watchSettled(page: Page): Promise<number> {
+  return page.evaluate((event) => {
+    const settled: unknown[] = [];
+    Reflect.set(window, 'e2eSettled', settled);
+    const game: unknown = Reflect.get(window, 'capturedGame');
+    const events: unknown = Reflect.get(Object(game), 'events');
+    const on: unknown = Reflect.get(Object(events), 'on');
+    if (typeof on !== 'function') {
+      throw new Error('no captured game');
+    }
+    Reflect.apply(on, events, [event, (detail: unknown) => settled.push(detail)]);
+    return Number(Reflect.get(Object(window.e2eRoom), 'roomRun'));
+  }, LATE_LIGHT_SETTLED);
+}
+
+/** The late light loads that ended since `watchSettled`. */
+async function settledLoads(page: Page): Promise<unknown[]> {
+  return page.evaluate(() => {
+    const settled: unknown = Reflect.get(window, 'e2eSettled');
+    return Array.isArray(settled) ? [...settled] : [];
+  });
+}
+
+/** Whether a load of a late light is under way in the room. */
+async function lightsLoading(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const loading: unknown = Reflect.get(Object(window.e2eRoom), 'lightsLoading');
+    return loading instanceof Set ? loading.size : -1;
+  });
+}
+
+/**
+ * Problems other than those a failing-light test brings about itself: the
+ * failed picture loads, and the page's worker registration finding no
+ * registration, which is how Playwright blocks service workers (production
+ * browsers resolve register() with one or reject).
+ */
+const withoutFailedLoads = (problems: readonly string[]): string[] =>
+  problems.filter(
+    (problem) =>
+      !problem.includes('Failed to load resource') &&
+      problem !== "page error: Cannot read properties of undefined (reading 'active')",
+  );
 
 test.describe('scene 7: good night', () => {
   // Real audio would make the story wait for Mrs Helenka's hum in real time
@@ -411,6 +634,379 @@ test.describe('scene 7: good night', () => {
     expect((await playTime(page)) - from).toBeLessThanOrEqual(exit + 150);
     await expectNight(page);
     expect(game.problems).toEqual([]);
+  });
+
+  test('does not load the evening light with the room while the sun is out', async ({ page }) => {
+    // Scene 5, the sun still out: the evening picture waits until the sun dims.
+    const sunny = await openAt(page, 'sun-patch');
+    expect(await hasEveningLight(page)).toBe(false);
+    expect(sunny.problems).toEqual([]);
+  });
+
+  test('loads the evening light in the background, and it is there by dusk', async ({ page }) => {
+    // Scene 7 opens after the sun has dimmed, which started the load: the
+    // picture arrives with the clock stopped, before dusk.
+    const game = await openAt(page, 'good-night');
+    await expect.poll(async () => hasEveningLight(page), LOADED).toBe(true);
+    expect((await roomState(page)).stage).not.toBe('dusk');
+    const evening = await until(page, dusk, DUSK_MAX);
+    expect(evening.light).toBe('evening');
+    await expect.poll(async () => lightShown(page), LOADED).toBe('evening');
+    expect(game.problems).toEqual([]);
+  });
+
+  test('asks for the evening light in the background as soon as the room starts', async ({
+    page,
+  }) => {
+    await captureGame(page);
+    // Notes every fetch with the room's play time when it is made.
+    await page.addInitScript(() => {
+      const calls: { url: string; at: number }[] = [];
+      Reflect.set(window, 'e2eFetches', calls);
+      const network = window.fetch.bind(window);
+      window.fetch = async (input, init) => {
+        const url = input instanceof Request ? input.url : String(input);
+        const game: unknown = Reflect.get(window, 'capturedGame');
+        const scenes: unknown = Reflect.get(Object(game), 'scene');
+        const getScene: unknown = Reflect.get(Object(scenes), 'getScene');
+        const room: unknown =
+          typeof getScene === 'function' ? Reflect.apply(getScene, scenes, ['Room']) : undefined;
+        const clock: unknown = Reflect.get(Object(room), 'playClock');
+        const now: unknown = Reflect.get(Object(clock), 'now');
+        calls.push({
+          url,
+          at: typeof now === 'function' ? Number(Reflect.apply(now, clock, [])) : Number.NaN,
+        });
+        return network(input, init);
+      };
+    });
+    await page.goto('./');
+    const evening = async (): Promise<{ url: string; at: number } | undefined> =>
+      page.evaluate(() => {
+        const calls: unknown = Reflect.get(window, 'e2eFetches');
+        return Array.isArray(calls)
+          ? calls.find((call: { url: string; at: number }) => call.url.includes('light-evening'))
+          : undefined;
+      });
+    await expect.poll(evening, { timeout: 30_000 }).toBeDefined();
+    // Made as the room started, long before its first 2 s were over.
+    expect((await evening())?.at).toBeLessThan(100);
+  });
+
+  test('loads the evening light from the worker cache when offline', async ({ page, context }) => {
+    const host = await startHost(DIST);
+    try {
+      await firstVisit(page, host);
+      await duskOffline(page, context, host);
+    } finally {
+      await context.setOffline(false);
+      await host.close();
+    }
+  });
+
+  test('an online visit that ends before scene 5 still leaves the evening light for offline', async ({
+    page,
+    context,
+  }) => {
+    const host = await startHost(DIST);
+    const eveningAt = eveningPath();
+    try {
+      // No route on the page, so the browser's HTTP cache is on (see the
+      // error-page test below). The sound export stays: the worker's install
+      // checks every file of the build, the sound index included, and this
+      // test goes only as far as dusk.
+      await page.unrouteAll();
+      await firstVisit(page, host);
+      // Cache Storage is cleared, the registration stays (docs/pwa.md, Refill).
+      const clearCaches = async (): Promise<void> => {
+        await page.evaluate(async () => {
+          await Promise.all((await caches.keys()).map(async (name) => caches.delete(name)));
+        });
+      };
+      await clearCaches();
+      // A visit meets an error page the host lets the browser keep for the
+      // picture: nothing is stored, and the browser keeps that answer.
+      host.replace(eveningAt, {
+        body: '<!doctype html><html><body><h1>Not here</h1></body></html>',
+        maxAge: 600,
+        contentType: 'text/html; charset=utf-8',
+      });
+      const answered = (): number => host.answered.filter(({ path }) => path === eveningAt).length;
+      const before = answered();
+      await page.reload();
+      // The visit's request in the background has settled: the worker's
+      // refill asked as the page does and once more past the HTTP cache, and
+      // the page's own second request (past the HTTP cache, never asked again
+      // by the worker) reached the host too; all three answered with the
+      // error page. Only then does the host get the picture back.
+      await expect.poll(answered, { timeout: 30_000 }).toBe(before + 3);
+      expect(
+        await page.evaluate(async (path) => (await caches.match(path)) !== undefined, eveningAt),
+      ).toBe(false);
+      // Now the host has the picture again. An online visit that ends in
+      // scene 0: the room's request in the background at its start has had
+      // the worker store the picture again, past the kept error page.
+      const picture = readFileSync(join(DIST, eveningAt), 'utf8');
+      host.replace(eveningAt, () => picture);
+      await page.reload();
+      await expect
+        .poll(
+          async () =>
+            page.evaluate(async (path) => (await caches.match(path)) !== undefined, eveningAt),
+          { timeout: 30_000 },
+        )
+        .toBe(true);
+      await duskOffline(page, context, host);
+    } finally {
+      await context.setOffline(false);
+      await host.close();
+    }
+  });
+
+  test("the worker refills the evening light from the browser's copy when the host no longer has it", async ({
+    page,
+    context,
+  }) => {
+    const host = await startHost(DIST);
+    const eveningAt = eveningPath();
+    const picture = readFileSync(join(DIST, eveningAt), 'utf8');
+    const dropPicture = async (): Promise<void> => {
+      await page.evaluate(async (path) => {
+        for (const name of await caches.keys()) {
+          // oxlint-disable-next-line no-await-in-loop -- one cache after another
+          await (await caches.open(name)).delete(path);
+        }
+      }, eveningAt);
+    };
+    const cached = async (): Promise<boolean> =>
+      page.evaluate(async (path) => (await caches.match(path)) !== undefined, eveningAt);
+    try {
+      // No route, so the HTTP cache is on; the sound export stays (the
+      // worker's install checks it).
+      await page.unrouteAll();
+      // The host lets the browser keep the picture.
+      host.replace(eveningAt, { body: picture, maxAge: 600, contentType: 'image/svg+xml' });
+      await firstVisit(page, host);
+      // Gone from the worker's cache: a visit refills it, and the browser
+      // keeps a copy of the answer.
+      await dropPicture();
+      await page.reload();
+      await expect.poll(cached, { timeout: 30_000 }).toBe(true);
+      // Gone again, and now the host answers it with 404: the browser's copy
+      // still refills the worker's cache, and the evening light comes.
+      await dropPicture();
+      host.replace(eveningAt, null);
+      const game = await openAt(page, 'good-night', { origin: host.url });
+      await until(page, dusk, DUSK_MAX);
+      await expect.poll(async () => lightShown(page), LOADED).toBe('evening');
+      expect(await cached()).toBe(true);
+      expect(game.problems).toEqual([]);
+    } finally {
+      await context.setOffline(false);
+      await host.close();
+    }
+  });
+
+  test.describe('with the evening light failing', () => {
+    // The worker would answer from its cache, past the failing route.
+    test.use({ serviceWorkers: 'block' });
+
+    for (const failure of ['network error', 'html'] as const) {
+      test(`tries the evening light again at dusk when its first load got a ${failure}`, async ({
+        page,
+      }) => {
+        const requests = await routeEveningLight(page);
+        requests.answer = failure;
+        const game = await openAt(page, 'good-night');
+        // The load the dimmed sun started has failed, and nothing waits for it.
+        await expect
+          .poll(async () => requests.urls.length > 0 && (await lightsLoading(page)) === 0, LOADED)
+          .toBe(true);
+        expect(await hasEveningLight(page)).toBe(false);
+        requests.answer = 'real';
+        const tried = requests.urls.length;
+        const evening = await until(page, dusk, DUSK_MAX);
+        expect(evening.light).toBe('evening');
+        // Dusk asks again; this time it comes, and the light changes to it.
+        await expect.poll(async () => lightShown(page), LOADED).toBe('evening');
+        expect(requests.urls).toHaveLength(tried + 1);
+        expect(withoutFailedLoads(game.problems)).toEqual([]);
+      });
+    }
+
+    test('goes on in the light it shows when the evening light never loads', async ({ page }) => {
+      const requests = await routeEveningLight(page);
+      const game = await openAt(page, 'good-night');
+      await expect
+        .poll(async () => requests.urls.length > 0 && (await lightsLoading(page)) === 0, LOADED)
+        .toBe(true);
+      // A network error: no second request past the HTTP cache.
+      expect(requests.urls).toHaveLength(1);
+      const evening = await until(page, dusk, DUSK_MAX);
+      expect(evening.light).toBe('evening');
+      // Dusk tries once more, and the story goes on without the picture.
+      await expect
+        .poll(async () => requests.urls.length === 2 && (await lightsLoading(page)) === 0, LOADED)
+        .toBe(true);
+      await until(page, asleep, ASLEEP_MAX);
+      await until(page, gone, GONE_MAX, 500);
+      await expectNight(page);
+      expect(await hasEveningLight(page)).toBe(false);
+      expect(await lightShown(page)).not.toBe('evening');
+      // No further try after the one at dusk.
+      expect(requests.urls).toHaveLength(2);
+      expect(withoutFailedLoads(game.problems)).toEqual([]);
+    });
+
+    test('a load of the evening light that hangs counts as failed, and dusk tries again', async ({
+      page,
+    }) => {
+      const requests = await routeEveningLight(page);
+      requests.answer = 'hold';
+      const game = await openAt(page, 'good-night');
+      await expect.poll(() => requests.urls.length, LOADED).toBe(1);
+      // The held request never answers; later ones do.
+      requests.answer = 'real';
+      const run = await watchSettled(page);
+      await advance(page, LATE_LOAD_TIMEOUT);
+      await expect
+        .poll(async () => settledLoads(page), LOADED)
+        .toEqual([{ light: 'evening', run, loaded: false, used: false }]);
+      expect(await lightsLoading(page)).toBe(0);
+      const evening = await until(page, dusk, DUSK_MAX);
+      expect(evening.light).toBe('evening');
+      await expect.poll(async () => lightShown(page), LOADED).toBe('evening');
+      expect(requests.urls).toHaveLength(2);
+      expect(withoutFailedLoads(game.problems)).toEqual([]);
+    });
+
+    test('a retry never reads an error page the browser kept in its cache', async ({ page }) => {
+      const host = await startHost(DIST);
+      const eveningAt = eveningPath();
+      try {
+        // No route on the page: Playwright turns the HTTP cache off while
+        // there is one. The host keeps the sound export from the story
+        // instead (see the beforeEach above).
+        await page.unrouteAll();
+        hideSoundOnHost(host);
+        // The host answers the picture with an error page it lets the browser keep.
+        host.replace(eveningAt, {
+          body: '<!doctype html><html><body><h1>Not here</h1></body></html>',
+          maxAge: 600,
+          contentType: 'text/html; charset=utf-8',
+        });
+        const asked = (): number =>
+          host.requests.filter(({ path, referer }) => path === eveningAt && referer !== '').length;
+        const game = await openAt(page, 'good-night', { origin: host.url });
+        await expect
+          .poll(async () => asked() > 0 && (await lightsLoading(page)) === 0, LOADED)
+          .toBe(true);
+        expect(await hasEveningLight(page)).toBe(false);
+        // Now the host has the picture; dusk asks the host again, not the cache.
+        const picture = readFileSync(join(DIST, eveningAt), 'utf8');
+        host.replace(eveningAt, () => picture);
+        const tried = asked();
+        await until(page, dusk, DUSK_MAX);
+        await expect.poll(async () => lightShown(page), LOADED).toBe('evening');
+        expect(asked()).toBe(tried + 1);
+        expect(withoutFailedLoads(game.problems)).toEqual([]);
+      } finally {
+        await host.close();
+      }
+    });
+
+    test("without a worker, the browser's copy serves when the host no longer has the picture", async ({
+      page,
+    }) => {
+      const host = await startHost(DIST);
+      const eveningAt = eveningPath();
+      try {
+        // No route, so the HTTP cache is on (see the error-page test).
+        await page.unrouteAll();
+        hideSoundOnHost(host);
+        // The host lets the browser keep the picture.
+        const picture = readFileSync(join(DIST, eveningAt), 'utf8');
+        host.replace(eveningAt, { body: picture, maxAge: 600, contentType: 'image/svg+xml' });
+        // A first visit: its request in the background leaves the browser a copy.
+        await page.goto(host.url);
+        await expect
+          .poll(() => host.requests.filter(({ path }) => path === eveningAt).length, LOADED)
+          .toBeGreaterThan(0);
+        // Now the host answers the picture with 404.
+        host.replace(eveningAt, null);
+        const game = await openAt(page, 'good-night', { origin: host.url });
+        await until(page, dusk, DUSK_MAX);
+        await expect.poll(async () => lightShown(page), LOADED).toBe('evening');
+        expect(withoutFailedLoads(game.problems)).toEqual([]);
+      } finally {
+        await host.close();
+      }
+    });
+
+    test('without a worker, the picture the room kept at its start serves when the network is gone', async ({
+      page,
+    }) => {
+      const requests = await routeEveningLight(page);
+      // The room's request at its start gets the picture, marked no-store;
+      // every load after it meets a network that is gone.
+      requests.warmUpAnswer = 'no-store picture';
+      const game = await openAt(page, 'good-night');
+      await until(page, dusk, DUSK_MAX);
+      await expect.poll(async () => lightShown(page), LOADED).toBe('evening');
+      // The load decoded the kept text: it asked the network for nothing.
+      expect(requests.urls).toEqual([]);
+      expect(withoutFailedLoads(game.problems)).toEqual([]);
+    });
+
+    for (const moment of ['while the new room still loads', 'once the new room has started']) {
+      test(`a load from before a restart of the room, arriving ${moment}, writes nothing into it`, async ({
+        page,
+      }) => {
+        const requests = await routeEveningLight(page);
+        requests.answer = 'hold';
+        const game = await openAt(page, 'good-night');
+        await expect.poll(() => requests.urls.length, LOADED).toBe(1);
+        const run = await watchSettled(page);
+        // The new room's loading is held at its background picture.
+        const backgrounds: Route[] = [];
+        let holdBackground = moment === 'while the new room still loads';
+        await page.route('**/room-bg*.svg', async (route) => {
+          await (holdBackground ? backgrounds.push(route) : route.fallback());
+        });
+        // The room starts over while the evening picture is on its way.
+        await page.evaluate(() => {
+          window.e2eRoom?.scene.restart();
+        });
+        if (holdBackground) {
+          // The restart runs at the next steps of the game.
+          await expect
+            .poll(async () => {
+              await page.clock.runFor(50);
+              return backgrounds.length;
+            }, LOADED)
+            .toBe(1);
+        } else {
+          await freshRoom(page);
+        }
+        // The old load's picture arrives now, and is dropped: its load ends
+        // loaded, for the old run, unused.
+        await requests.release();
+        await expect
+          .poll(async () => settledLoads(page), LOADED)
+          .toEqual([{ light: 'evening', run, loaded: true, used: false }]);
+        if (holdBackground) {
+          holdBackground = false;
+          await Promise.all(backgrounds.map(async (route) => route.fallback()));
+          await freshRoom(page);
+        }
+        await page.clock.runFor(100);
+        expect(await hasEveningLight(page)).toBe(false);
+        expect(await eveningLayers(page)).toBe(0);
+        expect(await lightsLoading(page)).toBe(0);
+        expect(await lightShown(page)).toBe('morning');
+        expect(withoutFailedLoads(game.problems)).toEqual([]);
+      });
+    }
   });
 
   test('plays with the storage blocked, remembering nothing', async ({ page }) => {

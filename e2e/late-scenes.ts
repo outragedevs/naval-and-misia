@@ -356,11 +356,14 @@ export async function openAt(
     child = 'naval',
     reducedMotion = false,
     onward = false,
+    origin,
   }: {
     viewport?: { width: number; height: number };
     child?: CatName;
     reducedMotion?: boolean;
     onward?: boolean;
+    /** Where the game is served, if not at the e2e server (a test host). */
+    origin?: string;
   } = {},
 ): Promise<Opened> {
   const problems: string[] = [];
@@ -389,7 +392,7 @@ export async function openAt(
   }
   await page.clock.install();
   await page.setViewportSize(viewport);
-  await page.goto(`./?${TEST_HOOK_PARAM}`);
+  await page.goto(origin ? new URL(`./?${TEST_HOOK_PARAM}`, origin).href : `./?${TEST_HOOK_PARAM}`);
   const canvas = page.locator('#game canvas');
   await expect(canvas).toHaveCount(1, { timeout: 30_000 });
   // The art loads in real time; the cats then sleep.

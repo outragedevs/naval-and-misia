@@ -232,6 +232,14 @@ const FIRST_RENDER = { timeout: 30_000 };
 const SAMPLE_BUDGET = { timeout: 40_000 };
 
 /**
+ * A poll on the stopped clock whose every sample lets game time pass itself:
+ * the game waits for the next sample, not for the wall clock, so the poll
+ * keeps the 100 ms pause of its first retry for all of them. Playwright's
+ * default pauses grow to 1 s, which made a poll of 20 samples sleep 17 s.
+ */
+const STEPPED_POLL = { ...SAMPLE_BUDGET, intervals: [100] };
+
+/**
  * CPU slowdown factor for reproducing a slow CI runner locally, e.g.
  * `E2E_CPU_THROTTLE=6 npx playwright test`. Unset: full speed.
  */
@@ -337,7 +345,7 @@ async function pollOnStoppedClock(page: Page, check: () => Promise<boolean>): Pr
       }
       await advance(page, 200);
       return false;
-    }, SAMPLE_BUDGET)
+    }, STEPPED_POLL)
     .toBe(true);
 }
 
@@ -1915,6 +1923,32 @@ async function handState(page: Page) {
   });
 }
 
+/**
+ * In one read: whether Mrs Helenka wears her glasses, the glasses in her hand
+ * and Misia (see {@link handState}), and whether the story's turn holds.
+ */
+async function putOnStep(page: Page) {
+  return page.evaluate(() => {
+    const room = window.capturedGame?.scene.getScene('Room');
+    const held = room?.children.getByName('glasses-held');
+    const misia = room?.children.getByName('rig:misia');
+    if (!held || !misia) {
+      throw new Error('scene 2 objects missing');
+    }
+    const g = held.getBounds();
+    const m = misia.getBounds();
+    return {
+      wears: room?.helenka?.wearing === true,
+      storyTurn: room?.storyTurn === true,
+      hand: {
+        held: held.visible,
+        glasses: { x: g.x, y: g.y, width: g.width, height: g.height },
+        misia: { x: m.x, y: m.y, width: m.width, height: m.height },
+      },
+    };
+  });
+}
+
 /** A cat's ground point as drawn now (RigView names its container `rig:<name>`). */
 async function groundOf(page: Page, name: 'naval' | 'misia') {
   return page.evaluate((cat) => {
@@ -1940,6 +1974,17 @@ async function turnState(page: Page, name: 'naval' | 'misia') {
 }
 
 type TurnState = Awaited<ReturnType<typeof turnState>>;
+
+/** In one read: whether the story's turn holds, and how many sound events the game has dispatched. */
+async function turnStep(page: Page): Promise<{ storyTurn: boolean; events: number }> {
+  return page.evaluate(() => {
+    const events: unknown = Reflect.get(window, 'e2eSoundEvents');
+    return {
+      storyTurn: window.capturedGame?.scene.getScene('Room')?.storyTurn === true,
+      events: Array.isArray(events) ? events.length : 0,
+    };
+  });
+}
 
 /** Steps the stopped clock frame by frame until `check` passes (at most `frames` frames). */
 async function untilState(
@@ -2425,7 +2470,13 @@ test.describe('scene 0: the wake-up', () => {
 test('takes a host that answers the missing audio index with its page for a build without sound', async ({
   page,
 }) => {
-  await hideSoundExport(page);
+  // Hidden from the whole context, the worker included: a page route never
+  // sees a request the worker answers from its cache, and once the worker
+  // controls the page (its install may finish while the game opens), it
+  // would serve the real index the build precached. Through the context
+  // route the worker's install meets the host's page too, as on such a
+  // host, so it never installs.
+  await hideSoundExport(page.context());
   await openGame(page, viewports[2] ?? { width: 1280, height: 800 });
   expect(await exportedCueFiles(page, ['n-pick-naval'])).toBeNull();
 });
@@ -2879,7 +2930,7 @@ test.describe('scene 2: the glasses', () => {
           last = state;
           await advance(page, 50);
           return false;
-        }, SAMPLE_BUDGET)
+        }, STEPPED_POLL)
         .toBe(true);
       expect(last).toBeDefined();
       if (last) {
@@ -3406,17 +3457,23 @@ test.describe('scene 2: the glasses', () => {
     await advance(page, 300);
     await tapArt(page, canvas, view, NAVAL_SENT);
     await advance(page, 16);
-    let before = (await soundEvents(page)).length;
-    let state = await turnState(page, 'naval');
-    for (let frame = 0; frame < 2_000 && state.storyTurn; frame++) {
-      // oxlint-disable-next-line no-await-in-loop -- the record just before each frame
-      before = (await soundEvents(page)).length;
+    // Frame by frame with drawing off (each drawn frame costs about 0.3 s on
+    // a software-GL runner), one read per frame: the record and the turn.
+    let before = 0;
+    let step = await turnStep(page);
+    // His step is under way: the turn the tap waits for is running.
+    expect(step.storyTurn).toBe(true);
+    await drawing(page, false);
+    for (let frame = 0; frame < 4_000 && step.storyTurn; frame++) {
+      // The record just before this frame is the one read after the last.
+      before = step.events;
       // oxlint-disable-next-line no-await-in-loop -- frame by frame on the stopped clock
-      await advance(page, 16);
+      await page.clock.runFor(16);
       // oxlint-disable-next-line no-await-in-loop -- read after each frame
-      state = await turnState(page, 'naval');
+      step = await turnStep(page);
     }
-    expect(state.storyTurn).toBe(false);
+    await drawing(page, true);
+    expect(step.storyTurn).toBe(false);
     // In the frame the turn ended his walk started, with fresh footsteps.
     const fresh = (await soundEvents(page)).slice(before);
     expect(fresh).toContainEqual({ type: 'walk-start', cat: 'naval' });
@@ -3448,20 +3505,22 @@ test.describe('scene 2: the glasses', () => {
     expect(kept.queued).toBe(kept.tapSeq);
     // Frame by frame up to the put-on: the turn holds her tap all along, and
     // in the last frame before it the glasses in the hand are uncovered.
+    // Drawing is off for the frames (each drawn frame costs about 0.3 s on a
+    // software-GL runner), and each frame is read in one round trip.
     let last: Awaited<ReturnType<typeof handState>> | undefined;
     let lastTurn = false;
-    for (let frame = 0; frame < 2_000; frame++) {
-      // oxlint-disable-next-line no-await-in-loop -- checked frame by frame
-      if (await wears(page)) {
-        break;
-      }
-      // oxlint-disable-next-line no-await-in-loop -- the frame before the put-on
-      last = await handState(page);
-      // oxlint-disable-next-line no-await-in-loop -- read with the frame
-      lastTurn = (await turnState(page, 'misia')).storyTurn;
+    await drawing(page, false);
+    let step = await putOnStep(page);
+    for (let frame = 0; frame < 4_000 && !step.wears; frame++) {
+      last = step.hand;
+      lastTurn = step.storyTurn;
       // oxlint-disable-next-line no-await-in-loop -- frame by frame on the stopped clock
-      await advance(page, 16);
+      await page.clock.runFor(16);
+      // oxlint-disable-next-line no-await-in-loop -- read after each frame
+      step = await putOnStep(page);
     }
+    await drawing(page, true);
+    expect(step.wears).toBe(true);
     expect(await wears(page)).toBe(true);
     expect(lastTurn).toBe(true);
     expect(last?.held).toBe(true);
@@ -3838,7 +3897,7 @@ test.describe('scene 2: the glasses', () => {
       .poll(async () => {
         await advance(page, 1_000);
         return (await misiaEyesAt()) - before;
-      }, SAMPLE_BUDGET)
+      }, STEPPED_POLL)
       .toBeGreaterThan(15);
 
     expect(problems).toEqual([]);
