@@ -160,7 +160,7 @@ export class RoomProps {
     return boxOpeningAt(this.layout, this.masks, point, this.images.box.rotation, this.boxShift());
   }
 
-  /** At the start of a hop into the box, settle any earlier toy reaction. */
+  /** Settle the toy early as a cat jumps in or both cats fall asleep. */
   steadyBox(): void {
     if (this.boxTween) {
       this.boxTween.stop();
@@ -366,6 +366,7 @@ export class RoomProps {
     this.images.box.setAngle(0);
     this.images.boxFront.setAngle(0);
     this.images.boxTail.setVisible(false);
+    gameSound.boxTailEnded();
     this.over('box');
   }
 

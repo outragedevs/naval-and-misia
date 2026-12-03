@@ -4,7 +4,9 @@ import type { RendererMetadata } from '../playwright.config';
 import { GlassesTiming, longestWait } from '../src/game/glasses';
 import { FREE_PLAY_STRETCH } from '../src/game/story';
 import { longestBowlWait } from '../src/game/bowl';
+import { NightShow } from '../src/game/night';
 import { CATCHES, longestPatchWait, PatchTiming } from '../src/game/patch';
+import { latestEnd, NO_TAP_REST } from '../src/game/session';
 import { ComfortTiming, longestComfortWait } from '../src/game/sun';
 import {
   longestWait as longestWakeWait,
@@ -993,7 +995,10 @@ test.describe('free cat play: the room answers taps', () => {
       const look = framed(page, canvas, view);
       await expectRoomDrawn(page, canvas, view);
       const tapBox = () => tapArt(page, canvas, view, { x: 500, y: 560 });
-      const sounds = async () => (await soundEvents(page)).filter(({ type }) => type === 'box-tap');
+      const sounds = async () =>
+        (await soundEvents(page))
+          .map(({ type }) => type)
+          .filter((type) => type === 'box-tap' || type === 'box-tail-end');
       const felt = async () => {
         const [pixels = 0] = await look([
           {
@@ -1026,15 +1031,16 @@ test.describe('free cat play: the room answers taps', () => {
         expect(middle.swish).toBeLessThan(0);
       }
       expect(await felt()).toBeGreaterThan(30);
-      expect(await sounds()).toHaveLength(1);
+      expect(await sounds()).toEqual(['box-tap']);
       await advance(page, 400);
       expect((await boxTailState(page)).visible).toBe(false);
       expect(await felt()).toBe(0);
+      expect(await sounds()).toEqual(['box-tap', 'box-tail-end']);
 
       await tapBox();
       await advance(page, 120);
       expect((await boxTailState(page)).visible).toBe(true);
-      expect(await sounds()).toHaveLength(2);
+      expect(await sounds()).toEqual(['box-tap', 'box-tail-end', 'box-tap']);
       expect(problems).toEqual([]);
     });
   }
@@ -4515,6 +4521,41 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
     await advanceUntil(page, (state) => state.stage !== 'resting', PatchTiming.begin);
   });
 
+  test('a hop into the box ends its visible swish and cancels its cue at take-off', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    const { canvas, view } = await openAtSun(page, viewport);
+    await advanceUntil(page, (state) => state.beat === 'comforting', SCENE_3_MAX);
+    await tapArt(page, canvas, view, SunProbe.boxWall);
+    await advanceUntil(page, freePlayAgain, COMFORT_MAX);
+
+    await tapArt(page, canvas, view, SunProbe.boxOpeningTap);
+    await advance(page, 700);
+    expect(navalIn(await sunState(page))?.activity).toBe('walking');
+    const before = (await soundEvents(page)).length;
+    await tapArt(page, canvas, view, SunProbe.boxWall);
+    await advance(page, 100);
+    expect((await boxTailState(page)).visible).toBe(true);
+
+    await advanceUntil(
+      page,
+      (state) => navalIn(state)?.perch === 'box' && navalIn(state)?.activity === 'jumping',
+      1_000,
+      30,
+    );
+    expect((await boxTailState(page)).visible).toBe(false);
+    const cues = async () =>
+      (await soundEvents(page))
+        .slice(before)
+        .map(({ type }) => type)
+        .filter((type) => ['box-tap', 'box-tail-end', 'jump', 'box-in'].includes(type));
+    expect(await cues()).toEqual(['box-tap', 'box-tail-end', 'jump']);
+    await advanceUntil(page, (state) => navalIn(state)?.rest === 'sit', 2_000);
+    expect(await cues()).toEqual(['box-tap', 'box-tail-end', 'jump', 'box-in']);
+    expect(problems).toEqual([]);
+  });
+
   test('a companion jumping down at the gust lands, startles and stays in the box (review case)', async ({
     page,
   }) => {
@@ -4686,6 +4727,115 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
     const { gap, behindBasket } = await glassesState(look);
     expect({ gap, behindBasket }).toEqual({ gap: 0, behindBasket: 0 });
     expect(await wears(page)).toBe(true);
+    expect(problems).toEqual([]);
+  });
+
+  test('an empty box opening still plays the tail while the cats go to bed', async ({ page }) => {
+    const problems = watchErrors(page);
+    const { canvas, view } = await openAtSun(page, viewport);
+    await advanceUntil(page, (state) => state.beat === 'comforting', SCENE_3_MAX);
+    await tapArt(page, canvas, view, SunProbe.boxWall);
+    await advanceUntil(page, freePlayAgain, COMFORT_MAX);
+    await advanceUntil(
+      page,
+      (state) => state.beat === 'good-night' && state.stage === 'dusk',
+      latestEnd(NO_TAP_REST.evening),
+      2_000,
+    );
+    await tapArt(page, canvas, view, { x: 720, y: 820 });
+    expect((await sunState(page)).stage).toBe('resting');
+    const before = (await soundEvents(page)).length;
+    await tapArt(page, canvas, view, SunProbe.boxOpeningTap);
+    await advance(page, 100);
+    expect((await boxTailState(page)).visible).toBe(true);
+    const answer = (await soundEvents(page)).slice(before).map(({ type }) => type);
+    expect(answer).toContain('box-tap');
+    expect(answer).not.toContain('cat-tap');
+    await advance(page, 600);
+    expect((await boxTailState(page)).visible).toBe(false);
+    const swishCues = async (after: number) =>
+      (await soundEvents(page))
+        .slice(after)
+        .map(({ type }) => type)
+        .filter((type) => ['box-tap', 'box-tail-end', 'night-purr'].includes(type));
+    expect(await swishCues(before)).toEqual(['box-tap', 'box-tail-end']);
+
+    // Both are lying down, but the story still takes toy taps until they
+    // sleep. Start a swish that would ordinarily outlast that transition.
+    await advanceUntil(
+      page,
+      (state) => state.cats.every(({ activity }) => activity === 'sleeping'),
+      35_000,
+      30,
+    );
+    await advance(page, NightShow.lie - 400);
+    expect((await sunState(page)).stage).toBe('resting');
+    const justBeforeSleep = (await soundEvents(page)).length;
+    await tapArt(page, canvas, view, SunProbe.boxOpeningTap);
+    await advance(page, 100);
+    expect((await boxTailState(page)).visible).toBe(true);
+    const night = await advanceUntil(page, (state) => state.stage === 'asleep', 500, 30);
+    expect((await boxTailState(page)).visible).toBe(false);
+    expect(await swishCues(justBeforeSleep)).toEqual(['box-tap', 'box-tail-end', 'night-purr']);
+    expect(night.cats.every(({ perch }) => perch === 'floor')).toBe(true);
+    await tapArt(page, canvas, view, SunProbe.boxOpeningTap);
+    await advance(page, 100);
+    expect(await swishCues(justBeforeSleep)).toEqual(['box-tap', 'box-tail-end', 'night-purr']);
+    expect(problems).toEqual([]);
+  });
+
+  test('the cat still in the box answers a wall tap during the other cat’s walk to bed', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    const { canvas, view } = await openAtSun(page, viewport);
+    await advanceUntil(page, (state) => state.beat === 'comforting', SCENE_3_MAX);
+    await tapArt(page, canvas, view, SunProbe.boxWall);
+    await advanceUntil(page, freePlayAgain, COMFORT_MAX);
+    await advanceUntil(
+      page,
+      (state) => state.beat === 'good-night' && state.stage === 'free',
+      240_000,
+    );
+    await tapArt(page, canvas, view, SunProbe.boxOpeningTap);
+    await advanceUntil(
+      page,
+      (state) => navalIn(state)?.perch === 'box' && navalIn(state)?.rest === 'sit',
+      WALK_DONE,
+    );
+    const misia = await groundOf(page, 'misia');
+    await tapArt(page, canvas, view, { x: misia.x, y: misia.y - 70 });
+    expect((await sunState(page)).active).toBe('misia');
+    await advanceUntil(
+      page,
+      (state) => state.stage === 'dusk',
+      latestEnd(NO_TAP_REST.evening),
+      2_000,
+    );
+    await tapArt(page, canvas, view, { x: 720, y: 820 });
+    await advanceUntil(
+      page,
+      (state) => state.cats.find(({ name }) => name === 'misia')?.activity === 'walking',
+      3_000,
+      30,
+    );
+    const before = (await soundEvents(page)).length;
+    const seat = await groundOf(page, 'naval');
+    await tapArt(page, canvas, view, SunProbe.boxWall);
+    const answer = (await soundEvents(page)).slice(before);
+    expect(answer).toContainEqual({ type: 'cat-tap', cat: 'naval' });
+    expect(answer.map(({ type }) => type)).not.toContain('box-tap');
+    expect(await groundOf(page, 'naval')).toEqual(seat);
+    expect(
+      await page.evaluate(() => window.capturedGame?.scene.getScene('Room')?.waiting?.intents.size),
+    ).toBe(0);
+    const asleep = await advanceUntil(page, (state) => state.stage === 'asleep', 35_000);
+    expect(asleep.cats.every(({ perch }) => perch === 'floor')).toBe(true);
+    expect(
+      (await soundEvents(page))
+        .slice(before)
+        .filter(({ type, cat }) => type === 'jump' && cat === 'naval'),
+    ).toHaveLength(1);
     expect(problems).toEqual([]);
   });
 

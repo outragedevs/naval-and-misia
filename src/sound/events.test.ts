@@ -357,6 +357,16 @@ describe('actionsFor', () => {
     }
   });
 
+  it('drops a queued cardboard swish without dropping the keepsake swish', () => {
+    const swishes = [
+      ...actionsFor({ type: 'box-tap' }, never),
+      ...actionsFor({ type: 'toy-tap' }, never),
+    ];
+    let queue = enqueuePending([], swishes, 0);
+    queue = enqueuePending(queue, actionsFor({ type: 'box-tail-end' }, never), 500);
+    expect(duePending(queue, 500).map(({ action }) => action.channel)).toEqual(['keepsake']);
+  });
+
   it("plays Mrs Helenka's door, steps and hums, one run of steps per walk", () => {
     expect(plays(actionsFor({ type: 'door' }, always))).toMatchObject([
       { channel: 'door', pool: ['obj-door'], repeat: false, delay: 0 },

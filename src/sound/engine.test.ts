@@ -105,6 +105,8 @@ const PURR = 'purr.ogg';
 const TENDER = 'tender.ogg';
 const WINDOW = 'window.ogg';
 const STARTLED = 'startled.ogg';
+const BOX_TAIL = 'box-tail.ogg';
+const BOX_IN = 'box-in.ogg';
 /** A third ambience, only for a second handover while one waits. */
 const OTHER = 'other.ogg';
 const OTHER_CUE = 'amb-other';
@@ -117,6 +119,8 @@ const CATALOG: SoundCatalog = new Map([
   [AMBIENCE_CUE.day, { kind: 'ambience', loop: true, variants: [{ url: DAY, loop: LOOP }] }],
   [OTHER_CUE, { kind: 'ambience', loop: true, variants: [{ url: OTHER, loop: LOOP }] }],
   [Cue.purrDeep, { kind: 'cat', loop: false, variants: [{ url: PURR, loop: null }] }],
+  [Cue.boxTail, { kind: 'object', loop: false, variants: [{ url: BOX_TAIL, loop: null }] }],
+  [Cue.boxIn, { kind: 'object', loop: false, variants: [{ url: BOX_IN, loop: null }] }],
   ['hum-helenka-tender', { kind: 'human', loop: false, variants: [{ url: TENDER, loop: null }] }],
 ]);
 
@@ -298,6 +302,38 @@ describe('how long a sound is heard, and where it starts', () => {
 });
 
 describe('a sound that ends with its action', () => {
+  it('cancels the cardboard tail while loading or playing and leaves other box sounds alone', async () => {
+    const engine = await unlocked();
+    const wobble = actionsFor({ type: 'box-tap' }, () => 0);
+    const settleBox = actionsFor({ type: 'box-tail-end' }, () => 0);
+    engine.run(wobble);
+    expect(engine.voiceState(Channel.box)).toBe('waiting');
+    engine.run(actionsFor({ type: 'toy-tap' }, () => 0));
+    engine.run(settleBox);
+    downloads.get(BOX_TAIL)?.arrive();
+    await settle();
+    expect(engine.voiceState(Channel.box)).toBe('idle');
+    expect(engine.voiceState(Channel.keepsake)).toBe('playing');
+    expect(context.sources.filter((source) => source.buffer?.name === BOX_TAIL)).toHaveLength(1);
+    const keepsake = voiceOf(BOX_TAIL).source;
+
+    engine.run(wobble);
+    await settle();
+    const tail = context.sources.findLast((source) => source.buffer?.name === BOX_TAIL);
+    expect(tail).not.toBe(keepsake);
+    context.currentTime = 1;
+    engine.run(settleBox);
+    expect(tail?.stoppedAt).toBeCloseTo(1 + Timing.edge + 0.01);
+    expect(keepsake.stoppedAt).toBeUndefined();
+
+    engine.run(actionsFor({ type: 'box-in', cat: 'naval' }, () => 0));
+    engine.run(settleBox);
+    downloads.get(BOX_IN)?.arrive();
+    await settle();
+    expect(engine.voiceState(Channel.box)).toBe('playing');
+    expect(voiceOf(BOX_IN).source.stoppedAt).toBeUndefined();
+  });
+
   it('fades her tender hum when the stroking ends, and leaves a tap answer that took over alone', async () => {
     const engine = await unlocked();
     downloads.get(TENDER)?.arrive();

@@ -455,7 +455,7 @@ export class RoomScene extends Phaser.Scene {
    * cat of the story's from then until the comforting is over.
    */
   private hiding: CatName | undefined;
-  /** Voluntary visits begin after the companion has been comforted. */
+  /** After comforting the box can be played in, as well as answering as a toy. */
   private boxPlayOpen = false;
   /** Scene 5's patch of sunlight, once the window has let it in; set in create(). */
   private patch: PatchView | undefined;
@@ -1877,7 +1877,9 @@ export class RoomScene extends Phaser.Scene {
       const onCat = result.kind === 'cat' && result.cat === occupant.name;
       return onBox || onCat ? { kind: 'leave', cat: occupant.name } : undefined;
     }
-    return onBox && this.props?.boxOpeningAt(point)
+    return onBox &&
+      this.cats.some((cat) => !this.waiting.isTaken(cat.name)) &&
+      this.props?.boxOpeningAt(point)
       ? { kind: 'enter', cat: this.active }
       : undefined;
   }
@@ -3246,6 +3248,7 @@ export class RoomScene extends Phaser.Scene {
         }
         this.actor('naval').layPaw();
         this.claimed.clear();
+        this.props?.steadyBox();
         this.apply(this.story.report({ kind: 'cats-asleep' }, this.playClock.now()));
         // Their turn is over; they stay the story's (scripted, taken over).
         for (const sleeper of both) {

@@ -38,6 +38,8 @@ export type SoundEvent =
    * tail swishing.
    */
   | { readonly type: 'box-tap' }
+  /** The box finished wobbling or came to rest early. */
+  | { readonly type: 'box-tail-end' }
   /** The room door opens: Mrs Helenka is coming. */
   | { readonly type: 'door' }
   /** Mrs Helenka sets off walking; her steps run until she stops. */
@@ -479,7 +481,9 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
     case 'cup-fall':
       return [play(Channel.cup, [Cue.cupFall])];
     case 'box-tap':
-      return [play(Channel.box, [Cue.boxTail])];
+      return [play(Channel.box, [Cue.boxTail], { tag: Cue.boxTail })];
+    case 'box-tail-end':
+      return [stop(Channel.box, Timing.edge, Cue.boxTail)];
     case 'door':
       return [play(Channel.door, [Cue.door])];
     case 'helenka-walk-start':
