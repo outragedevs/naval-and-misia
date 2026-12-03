@@ -44,6 +44,7 @@ cd "$stage/room"
 python3 "$room/draw.py"
 python3 "$room/compose.py"
 "$room/../../tools/art/render.sh" comp/comp-morning.svg comp/comp-sunny.svg comp/comp-evening.svg comp/*-safe.svg comp/*-wide.svg
+resvg --zoom 2 comp/box-tail.svg out/box-tail.png
 for spec in 'full 590x295' 'safe 460x288' 'wide 540x250'; do
   set -- $spec
   suffix="-$1"

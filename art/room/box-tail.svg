@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="148" viewBox="0 0 100 148">
+  <!-- Felt palette: dusty plum, rose, warm cream. -->
+  <defs>
+    <path id="shape" d="M24 146C29 128 24 115 24 101C23 77 41 63 58 51C74 39 80 25 70 21C62 18 57 29 49 25C41 21 47 10 54 6C68 -3 86 5 90 18C97 40 84 58 65 75C45 93 47 106 54 122C56 128 57 140 55 146Z"/>
+    <clipPath id="felt"><use href="#shape"/></clipPath>
+  </defs>
+  <g id="tail" data-pivot="39,139">
+    <use href="#shape" fill="#aa647b"/>
+    <g clip-path="url(#felt)" fill="#f3d9b7">
+      <path d="M40 1L70 -3Q67 11 76 21L59 32L40 28Z"/>
+      <path d="M69 40Q78 48 90 45Q80 57 65 50Q62 47 61 44Z"/>
+      <path d="M18 84Q29 92 43 92C43 98 32 102 20 100Z"/>
+    </g>
+    <path d="M37 110l3 5m0 7 3 6" fill="none" stroke="#dc9da9" stroke-width="2.5" stroke-linecap="round"/>
+  </g>
+</svg>

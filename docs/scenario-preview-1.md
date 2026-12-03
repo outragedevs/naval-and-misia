@@ -157,7 +157,7 @@ Everything reacts to a tap:
 - the yarn ball rolls;
 - the cat jumps onto the windowsill;
 - a cup falls off the shelf with a clink and rolls away — it never breaks;
-- a tail sticks out of a cardboard box and wags;
+- a felt toy tail peeks out of the cardboard box, swishes and slips back inside;
 - tapping the other cat gives a head bump and a purr.
 
 Mrs Helenka enters after any two or three interactions, or after about a
@@ -165,9 +165,9 @@ minute at the latest.
 
 **In the game today:** the yarn, the cup, the windowsill and the head bump
 work as described. The cup stays on the floor until the room starts again.
-The box answers with a wobble and the tail sound, because there is no art yet
-for a tail sticking out of it: the cats' own tails would show a third Naval or
-Misia while both stand in the room.
+The box rocks as the felt tail rises over the front edge, with the sound of
+the tail swishing. With reduced motion, the tail appears in a single pose
+and the box rocks a little.
 
 Mrs Helenka enters after three interactions (the yarn, the cup, the box, a
 jump onto the sill or a head bump; a burst of taps on one thing counts once)
@@ -544,8 +544,8 @@ time applies, so no stage ever waits on audio.
    (`boxSeat`). Both jumps, in and out (scene 4), go over the rim
    (`BOX_JUMP_LIFT`): the cat changes from in front of the front edge to
    behind it, or back, only while its paws are above the rim (`behindRim`).
-   No tail detail: whose tail sticks out of the box is the
-   owner's decision. Misia fits the box's opening; Naval is bigger than it,
+   The felt toy tail stays out of sight from the gust until the comforting
+   ends. Misia fits the box's opening; Naval is bigger than it,
    so his ears and back show over its top and left edge.
 
 From the gust on, a tap on the companion is answered with its voice only,
@@ -589,8 +589,8 @@ the child's cat, toys and Mrs Helenka stay theirs.
   bump), the child's cat gets up (0.3 s),
   and both bump heads (`headbump`, with the head bump's sound and purr),
   then both look happy (`happy`, 1.3 s). Then the room is free play's again,
-  in the sunny state: the box wobbles at a tap as in scene 1, and both cats
-  take taps again.
+  in the sunny state: the box wobbles and the toy tail peeks out at a tap as
+  in scene 1, and both cats take taps again.
 - Taps on the box while it plays are heard (the companion's voice) and
   change nothing.
 - Hints while the child does not tap the box, with the hint model and the

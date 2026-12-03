@@ -299,7 +299,10 @@ export const SERVED_DRAWINGS = ['bowl', 'treat'] as const;
 /** Scene 7's box with two holes (KeepsakeView): on the windowsill, later a toy on the dresser. */
 export const KEEPSAKE_DRAWINGS = ['box-two-holes'] as const;
 
-/** Prop file names the room needs, state, held, served and keepsake drawings included (each loaded once). */
+/** The felt tail drawn only during a tap reaction (RoomProps). */
+export const BOX_TAIL_DRAWING = 'box-tail';
+
+/** Prop file names the room needs, including drawings used only during play. */
 export function roomPropFiles(): string[] {
   return [
     ...ROOM_PROPS.map(({ name }) => name),
@@ -307,5 +310,6 @@ export function roomPropFiles(): string[] {
     ...HELD_DRAWINGS,
     ...SERVED_DRAWINGS,
     ...KEEPSAKE_DRAWINGS,
+    BOX_TAIL_DRAWING,
   ];
 }

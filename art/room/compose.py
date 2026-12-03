@@ -25,10 +25,12 @@ def placed(filename, x=0, y=0, prefix=''):
                 child.set('id',prefix+'-'+child.get('id'))
     return node
 
-def check_prop(name, directory):
+def check_prop(name, directory, expected_size=None):
     source = Path('props', name + '.svg')
     root = ET.parse(source).getroot()
     w, h = (int(root.get(k)) for k in ('width', 'height'))
+    if expected_size is not None and (w, h) != expected_size:
+        raise SystemExit(f'{name}: expected {expected_size[0]}×{expected_size[1]}, got {w}×{h}')
     margin = max(w, h)
     small, large = (directory / f'{size}.png' for size in ('small', 'large'))
     subprocess.run(['resvg', '--zoom', '2', source, small], check=True)
@@ -41,6 +43,8 @@ def check_prop(name, directory):
         value = subprocess.check_output(['magick', image, '-alpha', 'extract', '-threshold', '0',
                 '-bordercolor', 'black', '-border', '1', '-format', '%@', 'info:'], text=True)
         width, height, x, y = map(int, re.fullmatch(r'(\d+)x(\d+)\+(\d+)\+(\d+)', value).groups())
+        if width == 0 or height == 0:
+            raise SystemExit(f'{name}: prop has no painted pixels')
         return x-1, y-1, x-1+width, y-1+height
     clipped = bounds(small)
     expanded = tuple(v - 2*margin for v in bounds(large))
@@ -50,6 +54,7 @@ def check_prop(name, directory):
 with tempfile.TemporaryDirectory() as folder:
     for prop_name in props:
         check_prop(prop_name, Path(folder))
+    check_prop('box-tail', Path(folder), (100, 148))
 
 def scene_layer(filename, bounds, tall):
     node=placed(filename,bounds['x'],bounds['y'])
@@ -248,3 +253,19 @@ def compose(state):
         ET.ElementTree(root).write(f'comp/comp-{state}{suffix}.svg',encoding='utf-8')
 for state in ('morning','sunny','evening'):
     compose(state)
+
+def compose_box_tail():
+    box, front = props['box'], props['box-front']
+    x, y = box['x'], box['y']
+    view = (x - 20, y - 16, 272, 228)
+    root = ET.Element('{'+SVG+'}svg', dict(width=str(view[2]), height=str(view[3]),
+                      viewBox=' '.join(map(str, view))))
+    append_layer(root, 'bg/room-bg.svg', bg, bg['edge'], view, False)
+    root.append(placed('props/box.svg', x, y))
+    # Match RoomProps: the SVG's joint (39, 139) sits at (102, 175) on the box.
+    root.append(placed('props/box-tail.svg', x + 63, y + 36))
+    root.append(placed('props/box-front.svg', front['x'], front['y']))
+    append_layer(root, 'light/light-dim.svg', light, light['edge']['dim'], view, False)
+    ET.ElementTree(root).write('comp/box-tail.svg', encoding='utf-8')
+
+compose_box_tail()

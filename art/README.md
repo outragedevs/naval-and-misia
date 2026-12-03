@@ -45,6 +45,11 @@ renders.
 Run `./review.sh` in `room/` to rebuild the room and render the previews into
 `room/out/`.
 
+The hand-drawn master `box-tail.svg` marks the joint of the felt toy shown
+on a tap during free play. The export copies it into `props/`. The game
+places it inside the cardboard box, behind the front edge. The room review
+shows it fully extended in `room/out/box-tail.png`.
+
 ## App icon — `icon/`
 
 | Path       | Contents                                                                 |

@@ -44,8 +44,8 @@ sun and gust, comforting, the sun patch, one bowl and good night, are playable:
 - A tap on the windowsill sends the active cat below the window and up onto
   the sill, where it sits; the next floor tap makes it jump down and walk
   there. The sill holds one cat.
-- The cardboard box wobbles with the sound of a tail swishing inside. The
-  tail itself still needs art (see the scenario).
+- The cardboard box wobbles as a felt toy tail peeks out, swishes and slips
+  back inside.
 - After three different games with the room (the yarn, the cup, the box, a
   jump onto the sill, a head bump), or after about a minute of play at the
   latest (while the page is hidden the whole room waits),
