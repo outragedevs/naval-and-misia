@@ -25,6 +25,7 @@ import {
   type PropSpot,
 } from '../game/props';
 import { PendingCompletions } from '../game/completions';
+import { BOX_TAIL_DRAWING } from '../game/room';
 import { gameSound } from '../sound/sound';
 
 /** Timing of the props' motions; speeds in art units per second, times in milliseconds. */
@@ -50,6 +51,9 @@ const TREMBLE = { full: 2, reduced: 1 } as const;
 /** How far the upright cup turns while it falls: as far as the fallen cup's drawing is turned. */
 const CUP_TIP_DEGREES = -82;
 
+/** The toy's joint on its SVG, and where that joint sits on the box drawing. */
+const BOX_TAIL = { joint: { x: 39, y: 139 }, anchor: { x: 102, y: 175 } } as const;
+
 /** The props that move when tapped. */
 type MovingProp = Exclude<PropId, 'windowsill'>;
 
@@ -59,6 +63,7 @@ export interface PropImages {
   readonly cup: Phaser.GameObjects.Image;
   readonly box: Phaser.GameObjects.Image;
   readonly boxFront: Phaser.GameObjects.Image;
+  readonly boxTail: Phaser.GameObjects.Image;
   /** Never moved; its depth decides taps where a cat overlaps it. */
   readonly windowsill: Phaser.GameObjects.Image;
 }
@@ -90,6 +95,8 @@ export class RoomProps {
   private yarnTween: Phaser.Tweens.Tween | undefined;
   private cupTween: Phaser.Tweens.Tween | undefined;
   private boxTween: Phaser.Tweens.Tween | undefined;
+  /** The toy's joint relative to the box's wobble pivot. */
+  private readonly tailOffset: Point;
   /** The box's tremble (a hint, scene 4), while it runs. */
   private trembleTween: { stop(): void } | undefined;
   /**
@@ -107,6 +114,8 @@ export class RoomProps {
     /** Alpha masks of the tappable drawings (HIT_DRAWINGS in src/game/props.ts). */
     private readonly masks: PartMasks,
     private readonly reducedMotion: boolean,
+    /** The toy stays hidden while the story reserves the box for the companion. */
+    private readonly toyTailAvailable: () => boolean,
   ) {
     // The yarn turns around its ball, the cup around its middle, the box and
     // its front edge together around the middle of the box's bottom edge.
@@ -127,6 +136,17 @@ export class RoomProps {
       image.setOrigin((pivot.x - rect.x) / rect.width, (pivot.y - rect.y) / rect.height);
       image.setPosition(pivot.x, pivot.y);
     }
+
+    const box = propRect(layout, 'box');
+    this.tailOffset = {
+      x: box.x + BOX_TAIL.anchor.x - pivot.x,
+      y: box.y + BOX_TAIL.anchor.y - pivot.y,
+    };
+    const tail = size(BOX_TAIL_DRAWING);
+    images.boxTail
+      .setOrigin(BOX_TAIL.joint.x / tail.width, BOX_TAIL.joint.y / tail.height)
+      .setDepth(images.box.depth + 0.01)
+      .setVisible(false);
   }
 
   /** How far aside the box and its front edge are drawn now (they tremble for a hint, scene 4). */
@@ -310,10 +330,10 @@ export class RoomProps {
     );
   }
 
-  /** The box wobbles on its bottom edge, as if something stirred inside. */
+  /** The box wobbles on its bottom edge while the toy tail peeks over the rim. */
   private wobbleBox(): void {
     const amplitude = this.reducedMotion ? 1 : 3.5;
-    const { box, boxFront } = this.images;
+    const { box, boxFront, boxTail } = this.images;
     this.boxTween = this.counter(
       Timing.boxWobble,
       'Linear',
@@ -321,14 +341,37 @@ export class RoomProps {
         const angle = amplitude * Math.sin(Math.PI * 4 * t) * (1 - t);
         box.setAngle(angle);
         boxFront.setAngle(angle);
+        this.showBoxTail(t);
       },
       () => {
         this.boxTween = undefined;
         box.setAngle(0);
         boxFront.setAngle(0);
+        boxTail.setVisible(false);
         this.over('box');
       },
     );
+  }
+
+  private showBoxTail(t: number): void {
+    const { box, boxTail } = this.images;
+    if (!this.toyTailAvailable()) {
+      boxTail.setVisible(false);
+      return;
+    }
+
+    // Reveal from the joint behind the lip. Reduced motion shows one pose.
+    const rise = Math.min(t / 0.28, (1 - t) / 0.32, 1);
+    const extension = this.reducedMotion ? 0.8 : rise * rise * (3 - 2 * rise);
+    const swish = this.reducedMotion ? 0 : 10 * Math.sin(Math.PI * 4 * (t - 0.12)) * extension;
+    const cos = Math.cos(box.rotation);
+    const sin = Math.sin(box.rotation);
+    const { x, y } = this.tailOffset;
+    boxTail
+      .setPosition(box.x + x * cos - y * sin, box.y + x * sin + y * cos)
+      .setAngle(box.angle + swish)
+      .setVisible(extension > 0);
+    boxTail.scaleY = boxTail.scaleX * extension;
   }
 
   /**

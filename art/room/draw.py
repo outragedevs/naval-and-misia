@@ -1,5 +1,6 @@
 """Draw the room's original cut-paper shapes at scene scale."""
 from pathlib import Path
+from shutil import copyfile
 import json
 import subprocess
 from math import sin, cos, pi
@@ -193,6 +194,8 @@ box=path('M0 19L38 0L223 9L232 175L200 192L5 178Z','#bf9465')+path('M0 19L194 29
 lip=path('M0 0L185 10L215 26Q218 32 212 32L33 24Z','#e2c295')
 prop('box',232,192,390,470,20,box)
 prop('box-front',218,32,403,633,52,lip,False)
+# Hand-drawn layer positioned by the game when the box wobbles.
+copyfile(Path(__file__).with_name('box-tail.svg'), Path('props/box-tail.svg'))
 gift=path('M0 12L28 0L192 4L196 101L171 113L3 105Z','#b88e61')+path('M1 12L169 18L171 113L3 105Z','#d6af7f')+path('M1 12L28 0L192 4L169 18Z','#ecd2a6')
 for x in (48,122):
     gift+=oval(x,59,25,26,'#947552')+oval(x+2,61,22,23,'#705e4c')

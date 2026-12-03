@@ -34,8 +34,8 @@ export type SoundEvent =
   /** The cup tips off the shelf (its cue holds the clink and the roll that follow). */
   | { readonly type: 'cup-fall' }
   /**
-   * The cardboard box answers a tap. Its cue is the tail swishing inside the
-   * box; until there is art for the tail, the box itself wobbles to it.
+   * The cardboard box answers a tap with a wobble and the sound of the toy
+   * tail swishing.
    */
   | { readonly type: 'box-tap' }
   /** The room door opens: Mrs Helenka is coming. */

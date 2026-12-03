@@ -104,6 +104,7 @@ import {
 } from '../game/story';
 import {
   backgroundEdges,
+  BOX_TAIL_DRAWING,
   edgeFill,
   LIGHT_FILES,
   roomPropFiles,
@@ -805,6 +806,12 @@ export class RoomScene extends Phaser.Scene {
       }
       return found;
     };
+    const propImage = (name: string): Phaser.GameObjects.Image =>
+      this.add
+        .image(0, 0, Key.propAtlas, Key.prop(name))
+        .setOrigin(0, 0)
+        .setScale(1 / this.textureScale)
+        .setName(name);
 
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     this.reducedMotion = reducedMotion;
@@ -815,6 +822,7 @@ export class RoomScene extends Phaser.Scene {
         cup: image('cup'),
         box: image('box'),
         boxFront: image('box-front'),
+        boxTail: propImage(BOX_TAIL_DRAWING),
         windowsill: image('windowsill'),
       },
       ROOM_LAYOUT,
@@ -822,6 +830,7 @@ export class RoomScene extends Phaser.Scene {
       { key: Key.propAtlas, frame: Key.prop('cup-fallen') },
       propMasks,
       reducedMotion,
+      () => this.hiding === undefined,
     );
     this.cats = CAT_NAMES.map(
       (name) =>
@@ -873,18 +882,12 @@ export class RoomScene extends Phaser.Scene {
       reducedMotion,
     );
     this.patch = new PatchView(this, image('sun-patch'), reducedMotion);
-    const served = (name: string): Phaser.GameObjects.Image =>
-      this.add
-        .image(0, 0, Key.propAtlas, Key.prop(name))
-        .setOrigin(0, 0)
-        .setScale(1 / this.textureScale)
-        .setName(name);
     this.bowl = new BowlView(
       this,
       {
-        bowl: served('bowl'),
-        treats: Array.from({ length: TREATS }, (_, i) => served('treat').setName(`treat-${i}`)),
-        loose: served('treat'),
+        bowl: propImage('bowl'),
+        treats: Array.from({ length: TREATS }, (_, i) => propImage('treat').setName(`treat-${i}`)),
+        loose: propImage('treat'),
       },
       ROOM_LAYOUT,
       fronts,
@@ -893,7 +896,7 @@ export class RoomScene extends Phaser.Scene {
     // Scene 7's box: away, or the toy an earlier day has left (src/game/keepsake.ts).
     this.keepsake = new KeepsakeView(
       this,
-      served('box-two-holes'),
+      propImage('box-two-holes'),
       ROOM_LAYOUT,
       propMasks,
       reducedMotion,

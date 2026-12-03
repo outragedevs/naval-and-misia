@@ -70,7 +70,7 @@ function sequence(seed: number): () => number {
 
 describe('prop sizes', () => {
   it('match the width and height of every prop drawing', () => {
-    for (const name of Object.keys(layout.props)) {
+    for (const name of new Set([...Object.keys(layout.props), ...Object.keys(PROP_SIZE)])) {
       const svg = PROP_SVGS[`../../art/room/props/${name}.svg`] ?? '';
       const match = /<svg[^>]*\swidth="([\d.]+)"[^>]*\sheight="([\d.]+)"/.exec(svg);
       expect(match).not.toBeNull();

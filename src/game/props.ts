@@ -32,6 +32,7 @@ export const PROP_SIZE: Readonly<Record<string, Size>> = {
   basket: { width: 162, height: 125 },
   bowl: { width: 126, height: 62 },
   'box-front': { width: 218, height: 32 },
+  'box-tail': { width: 100, height: 148 },
   'box-two-holes': { width: 196, height: 113 },
   box: { width: 232, height: 192 },
   'cup-fallen': { width: 86, height: 98 },

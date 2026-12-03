@@ -167,6 +167,7 @@ const Color = {
   /** The yarn ball (art/room/props/yarn.svg) and the cup's body (cup.svg). */
   yarn: rgb(0xc98085),
   cup: rgb(0x7fa89f),
+  feltTail: rgb(0xaa647b),
 };
 
 /** The closed curtains' sage green, through the morning light: greener than red and blue. */
@@ -961,8 +962,82 @@ test('lets one cat walk at a time: the other takes its turn', async ({ page }) =
 const isYarn = (c: Rgb): boolean => colorDistance(c, Color.yarn) < NEAR && c.r - c.g > 45;
 const isCup = (c: Rgb): boolean => colorDistance(c, Color.cup) < NEAR;
 
+/** The felt tail as it is drawn between the box and its front edge. */
+async function boxTailState(page: Page) {
+  return page.evaluate(() => {
+    const children = window.capturedGame?.scene.getScene('Room')?.children;
+    const box = children?.getByName('box');
+    const front = children?.getByName('box-front');
+    const tail = children?.getByName('box-tail');
+    if (!box || !front || !tail) {
+      throw new Error('the cardboard box is missing a layer');
+    }
+    return {
+      visible: tail.visible,
+      extension: tail.scaleY / tail.scaleX,
+      swish: tail.angle - box.angle,
+      inside: box.depth < tail.depth && tail.depth < front.depth,
+    };
+  });
+}
+
 test.describe('free cat play: the room answers taps', () => {
   const viewport = viewports[2] ?? { width: 1280, height: 800 };
+
+  for (const reducedMotion of ['no-preference', 'reduce'] as const) {
+    test(`shows and hides the felt tail on box taps (${reducedMotion})`, async ({ page }) => {
+      const problems = watchErrors(page);
+      await page.emulateMedia({ reducedMotion });
+      const canvas = await openGame(page, viewport, { stepped: true });
+      const view = artView(viewport);
+      const look = framed(page, canvas, view);
+      await expectRoomDrawn(page, canvas, view);
+      const tapBox = () => tapArt(page, canvas, view, { x: 500, y: 560 });
+      const sounds = async () => (await soundEvents(page)).filter(({ type }) => type === 'box-tap');
+      const felt = async () => {
+        const [pixels = 0] = await look([
+          {
+            area: { x: 445, y: 500, width: 114, height: 139 },
+            matches: (c) => colorDistance(c, Color.feltTail) < NEAR && c.b - c.g > 10,
+          },
+        ]);
+        return pixels;
+      };
+
+      expect((await boxTailState(page)).visible).toBe(false);
+      expect(await felt()).toBe(0);
+      await tapBox();
+      await advance(page, 100);
+      const early = await boxTailState(page);
+      expect(early).toMatchObject({ visible: true, inside: true });
+
+      // The tap mid-wobble does not start a second reaction.
+      await tapBox();
+      await advance(page, 200);
+      const middle = await boxTailState(page);
+      expect(middle.visible).toBe(true);
+      if (reducedMotion === 'reduce') {
+        expect(early.extension).toBe(middle.extension);
+        expect(early.swish).toBe(0);
+        expect(middle.swish).toBe(0);
+      } else {
+        expect(middle.extension).toBeGreaterThan(early.extension);
+        expect(early.swish).toBeGreaterThan(0);
+        expect(middle.swish).toBeLessThan(0);
+      }
+      expect(await felt()).toBeGreaterThan(30);
+      expect(await sounds()).toHaveLength(1);
+      await advance(page, 400);
+      expect((await boxTailState(page)).visible).toBe(false);
+      expect(await felt()).toBe(0);
+
+      await tapBox();
+      await advance(page, 120);
+      expect((await boxTailState(page)).visible).toBe(true);
+      expect(await sounds()).toHaveLength(2);
+      expect(problems).toEqual([]);
+    });
+  }
 
   test('rolls the yarn ball when it is tapped', async ({ page }) => {
     const problems = watchErrors(page);
@@ -4216,6 +4291,16 @@ async function openAtSun(page: Page, viewport: { width: number; height: number }
   return opened;
 }
 
+/** Advances until Mrs Helenka is back by the dresser and the gust is due next. */
+async function timeUntilGust(page: Page): Promise<number> {
+  await advanceUntil(page, (state) => state.stage === 'gust-wait', SCENE_3_MAX);
+  return page.evaluate(() => {
+    const scene = window.capturedGame?.scene.getScene('Room');
+    const beat = scene?.story?.beats[scene.story.index];
+    return (beat?.next ?? Number.NaN) - (scene?.playClock?.now() ?? Number.NaN);
+  });
+}
+
 test.describe('scenes 3 and 4: sun and gust, comforting', () => {
   const viewport = viewports[2] ?? { width: 1280, height: 800 };
 
@@ -4242,6 +4327,15 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
     const problems = watchErrors(page);
     const { canvas, view, look } = await openAtSun(page, viewport);
     await recordBoxJumps(page);
+    const untilGust = await timeUntilGust(page);
+    expect(untilGust).toBeGreaterThan(300);
+    await advance(page, untilGust - 270);
+    await tapArt(page, canvas, view, SunProbe.boxWall);
+    await advance(page, 100);
+    expect((await boxTailState(page)).visible).toBe(true);
+    // The gust reserves the box for the companion during an ongoing wobble.
+    await advanceUntil(page, (state) => state.stage === 'hiding', 1_000, 40);
+    expect((await boxTailState(page)).visible).toBe(false);
     // Scene 3 plays by itself: the room turns sunny, Misia (the companion:
     // the child plays Naval) hides in the box: over its rim, drawn in front
     // of its front edge until then, behind it from then on.
@@ -4255,6 +4349,7 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
     expect(hidden.drawn.curtainsClosed).toBe(false);
     expect(hidden.hiding).toBe('misia');
     expect(hidden.cats.find((cat) => cat.name === 'misia')?.perch).toBe('box');
+    expect((await boxTailState(page)).visible).toBe(false);
     // Drawn: the sky shows through the open window, Misia's dark fur in the box.
     await advance(page, 1_000);
     const [sky] = await colorsAt(page, canvas, view, [Probe.windowSky]);
@@ -4285,6 +4380,8 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
     // room.
     await tapArt(page, canvas, view, SunProbe.boxWall);
     expect((await sunState(page)).stage).toBe('comforting');
+    await advance(page, 100);
+    expect((await boxTailState(page)).visible).toBe(false);
     const over = await advanceUntil(page, freePlayAgain, COMFORT_MAX);
     const jumpOut = await boxJump(page, false);
     expectOverRim(jumpOut, false);
@@ -4305,6 +4402,7 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
     const heard = (await soundEvents(page)).length;
     await tapArt(page, canvas, view, SunProbe.boxWall);
     await advance(page, 100);
+    expect((await boxTailState(page)).visible).toBe(true);
     const answer = (await soundEvents(page)).slice(heard).map(({ type }) => type);
     expect(answer).toContain('box-tap');
 
@@ -4324,12 +4422,7 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
     await advance(page, WALK_DONE);
     expect((await sunState(page)).cats.find((cat) => cat.name === 'misia')?.perch).toBe('sill');
     // Mrs Helenka is back by the dresser; the gust comes at the beat's `next`.
-    await advanceUntil(page, (state) => state.stage === 'gust-wait', SCENE_3_MAX);
-    const untilGust = await page.evaluate(() => {
-      const scene = window.capturedGame?.scene.getScene('Room');
-      const beat = scene?.story?.beats[scene.story.index];
-      return (beat?.next ?? Number.NaN) - (scene?.playClock?.now() ?? Number.NaN);
-    });
+    const untilGust = await timeUntilGust(page);
     expect(untilGust).toBeGreaterThan(400);
     // Half a jump down before the gust: a floor tap sends Misia down, then
     // the child picks Naval, so Misia, in the air, is the companion. Her
