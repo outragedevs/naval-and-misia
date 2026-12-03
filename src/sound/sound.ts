@@ -160,6 +160,11 @@ export const gameSound = {
     dispatch({ type: 'box-tap' });
   },
 
+  /** The cardboard toy's wobble is over. */
+  boxTailEnded(): void {
+    dispatch({ type: 'box-tail-end' });
+  },
+
   doorOpened(): void {
     dispatch({ type: 'door' });
   },
