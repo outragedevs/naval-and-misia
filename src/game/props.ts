@@ -7,7 +7,7 @@
  */
 import type { RoomLayout } from './art';
 import type { Rect, Size } from './layout';
-import type { PartMasks } from './mask';
+import { maskPainted, type PartMasks } from './mask';
 import {
   catDepth,
   FLOOR_BOTTOM_GAP,
@@ -538,6 +538,55 @@ export function boxSpot(
 export function boxPivot(layout: RoomLayout): Point {
   const box = propRect(layout, 'box');
   return { x: box.x + box.width / 2, y: box.y + box.height };
+}
+
+/** Clockwise corners of the dark opening in box.svg, including its border. */
+const BOX_OPENING = [
+  { x: 12, y: 30 },
+  { x: 182, y: 39 },
+  { x: 188, y: 176 },
+  { x: 16, y: 167 },
+] as const;
+
+/** Whether a tap lands on the opening, clear of the separate front lip. */
+export function boxOpeningAt(
+  layout: RoomLayout,
+  masks: PartMasks,
+  point: Point,
+  angle = 0,
+  shift = 0,
+): boolean {
+  const box = propRect(layout, 'box');
+  const pivot = boxPivot(layout);
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const x = point.x - pivot.x - shift;
+  const y = point.y - pivot.y;
+  const local = {
+    x: pivot.x - box.x + x * cos + y * sin,
+    y: pivot.y - box.y - x * sin + y * cos,
+  };
+  const [topLeft, topRight, bottomRight, bottomLeft] = BOX_OPENING;
+  const inside = (a: Point, b: Point): boolean =>
+    (b.x - a.x) * (local.y - a.y) >= (b.y - a.y) * (local.x - a.x);
+  if (
+    !inside(topLeft, topRight) ||
+    !inside(topRight, bottomRight) ||
+    !inside(bottomRight, bottomLeft) ||
+    !inside(bottomLeft, topLeft)
+  ) {
+    return false;
+  }
+  const lip = propRect(layout, 'box-front');
+  const mask = masks['box-front'];
+  return (
+    !mask ||
+    !maskPainted(
+      mask,
+      (local.x + box.x - lip.x) / lip.width,
+      (local.y + box.y - lip.y) / lip.height,
+    )
+  );
 }
 
 // ---------------------------------------------------------------------------

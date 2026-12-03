@@ -69,6 +69,9 @@ sun and gust, comforting, the sun patch, one bowl and good night, are playable:
   head bump, and free play goes on in the sunny room. Without a tap, the box
   trembles, the child's cat looks at it, the narrator says the friend seems
   scared, and later the child's cat goes to comfort it by itself.
+- After comforting, tap the cardboard box's opening to invite the active
+  cat to hop in and sit. Tap the occupied box or the floor to hop out. When
+  the box is empty, a tap on its cardboard wall still plays the felt tail.
 - Then the patch of sunlight wanders over the floor. A tap on it sends both
   cats running; they pounce on it and it slips away. After four catches the
   sun dims. Without a tap, the patch shimmers, the other cat looks at it, and

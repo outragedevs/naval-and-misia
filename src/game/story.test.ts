@@ -5,6 +5,7 @@ import {
   planTap,
   startPosition,
   walkArea,
+  type BoxPlay,
   type CatMotion,
   type TapAction,
   type TapResult,
@@ -350,6 +351,11 @@ const NAVAL_IN_AIR: Record<CatName, CatMotion> = {
   ...REST,
   naval: { ...NAVAL_ON_SILL.naval, airborne: true },
 };
+const BOX_SEAT = { x: 497, y: 647 };
+const NAVAL_IN_BOX: Record<CatName, CatMotion> = {
+  ...REST,
+  naval: { position: BOX_SEAT, destination: BOX_SEAT, walking: false, onBox: true },
+};
 
 const at = { x: 1000, y: 500 };
 /** A floor tap left of Misia, within head-bump reach of her (canHeadbump). */
@@ -363,8 +369,8 @@ const ABOVE_MISIA: TapResult = {
   point: { x: REST.misia.position.x - 200, y: AREAS.naval.y - 300 },
 };
 /** The thing a tap feeds the counter with, the action planned as the scene does. */
-const thingOf = (tap: TapResult, cats: Record<CatName, CatMotion>) =>
-  tappedThing(tap, 'naval', cats, planTap(tap, 'naval', cats, AREAS, SILL).action, AREAS);
+const thingOf = (tap: TapResult, cats: Record<CatName, CatMotion>, box?: BoxPlay) =>
+  tappedThing(tap, 'naval', cats, planTap(tap, 'naval', cats, AREAS, SILL, box).action, AREAS);
 const prop = (id: PropId): TapResult => ({ kind: 'prop', prop: id, point: at });
 
 /**
@@ -374,17 +380,32 @@ const prop = (id: PropId): TapResult => ({ kind: 'prop', prop: id, point: at });
 const TABLE: readonly {
   readonly tap: TapResult;
   readonly cats: Record<CatName, CatMotion>;
+  readonly box?: BoxPlay;
   readonly action: TapAction['kind'];
   readonly thing: Interaction | undefined;
 }[] = [
   { tap: prop('yarn'), cats: REST, action: 'prop', thing: 'yarn' },
   { tap: prop('cup'), cats: REST, action: 'prop', thing: 'cup' },
   { tap: prop('box'), cats: REST, action: 'prop', thing: 'box' },
+  {
+    tap: prop('box'),
+    cats: REST,
+    box: { request: 'enter', launch: { x: 506, y: 736 }, landing: undefined },
+    action: 'box-enter',
+    thing: 'box',
+  },
   { tap: prop('windowsill'), cats: REST, action: 'climb', thing: 'sill' },
   { tap: prop('windowsill'), cats: NAVAL_ON_SILL, action: 'react', thing: 'sill' },
   { tap: prop('windowsill'), cats: NAVAL_IN_AIR, action: 'wait', thing: 'sill' },
   { tap: { kind: 'cat', cat: 'naval' }, cats: NAVAL_ON_SILL, action: 'react', thing: 'sill' },
   { tap: { kind: 'cat', cat: 'naval' }, cats: NAVAL_IN_AIR, action: 'react', thing: 'sill' },
+  {
+    tap: { kind: 'cat', cat: 'naval' },
+    cats: NAVAL_IN_BOX,
+    box: { request: 'leave', launch: { x: 525, y: 736 }, landing: { x: 525, y: 736 } },
+    action: 'descend',
+    thing: 'box',
+  },
   { tap: { kind: 'cat', cat: 'misia' }, cats: REST, action: 'react', thing: 'headbump' },
   { tap: { kind: 'cat', cat: 'naval' }, cats: REST, action: 'react', thing: undefined },
   {
@@ -434,6 +455,7 @@ const ACTION_KINDS: Record<TapAction['kind'], true> = {
   react: true,
   walk: true,
   climb: true,
+  'box-enter': true,
   descend: true,
   prop: true,
   wait: true,
@@ -699,9 +721,9 @@ describe('the counter as a function of its data', () => {
 describe('what a tap feeds the counter with', () => {
   it('names the thing the tap went to: what it hit, or for the floor where it leads', () => {
     for (const row of TABLE) {
-      const { action } = planTap(row.tap, 'naval', row.cats, AREAS, SILL);
+      const { action } = planTap(row.tap, 'naval', row.cats, AREAS, SILL, row.box);
       expect({ tap: row.tap, action: action.kind }).toEqual({ tap: row.tap, action: row.action });
-      expect({ tap: row.tap, thing: thingOf(row.tap, row.cats) }).toEqual({
+      expect({ tap: row.tap, thing: thingOf(row.tap, row.cats, row.box) }).toEqual({
         tap: row.tap,
         thing: row.thing,
       });
@@ -712,7 +734,7 @@ describe('what a tap feeds the counter with', () => {
     const kinds = new Set(TABLE.map(({ tap }) => tap.kind));
     const props = new Set(TABLE.flatMap(({ tap }) => (tap.kind === 'prop' ? [tap.prop] : [])));
     const actions = new Set(
-      TABLE.map(({ tap, cats }) => planTap(tap, 'naval', cats, AREAS, SILL).action.kind),
+      TABLE.map(({ tap, cats, box }) => planTap(tap, 'naval', cats, AREAS, SILL, box).action.kind),
     );
     expect([...kinds].sort()).toEqual(Object.keys(TAP_KINDS).sort());
     expect([...props].sort()).toEqual(Object.keys(PROPS).sort());

@@ -18,6 +18,7 @@ import { NO_TAP_REST, pastGate } from './session';
 import {
   canHeadbump,
   floorWalkTarget,
+  offFloor,
   otherCat,
   type CatMotion,
   type Point,
@@ -40,7 +41,7 @@ export type Interaction = 'yarn' | 'cup' | 'box' | 'sill' | 'headbump';
  *   part included, which targets it) is `sill`.
  * - A cat sitting on the sill, hit on its own drawing, is `sill` too: for the
  *   child it is the same place, so tapping the cat up there keeps the sill
- *   run alive.
+ *   run alive. A cat sitting in the cardboard box is likewise `box`.
  * - The cat that is not the active one, on the floor, is the target of a head
  *   bump: `headbump`.
  * - A floor tap is no thing by what it hit, but where the hit target alone
@@ -77,6 +78,9 @@ export function tappedThing(
       if (cats[tap.cat].onSill === true) {
         return 'sill';
       }
+      if (cats[tap.cat].onBox === true) {
+        return 'box';
+      }
       return tap.cat === otherCat(active) ? 'headbump' : undefined;
     case 'floor':
       return endsInHeadbump(action, cats, areas) ? 'headbump' : undefined;
@@ -103,7 +107,7 @@ function endsInHeadbump(
 ): boolean {
   const greets = (cat: CatName, end: Point | undefined): boolean => {
     const other = cats[otherCat(cat)];
-    return end !== undefined && other.onSill !== true && canHeadbump(end, other.destination);
+    return end !== undefined && !offFloor(other) && canHeadbump(end, other.destination);
   };
   const later = (cat: CatName, point: Point, from: Point): Point | undefined =>
     floorWalkTarget(point, cat, from, cats, areas);
@@ -122,6 +126,7 @@ function endsInHeadbump(
       );
     case 'react':
     case 'climb':
+    case 'box-enter':
     case 'prop':
     case 'none':
       return false;

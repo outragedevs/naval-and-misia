@@ -588,11 +588,18 @@ the child's cat, toys and Mrs Helenka stay theirs.
   box in front of the box (its jump's cue ends as it lands, before the head
   bump), the child's cat gets up (0.3 s),
   and both bump heads (`headbump`, with the head bump's sound and purr),
-  then both look happy (`happy`, 1.3 s). Then the room is free play's again,
-  in the sunny state: the box wobbles and the toy tail peeks out at a tap as
-  in scene 1, and both cats take taps again.
+  then both look happy (`happy`, 1.3 s). Then the room is free play's again
+  and both cats take taps.
 - Taps on the box while it plays are heard (the companion's voice) and
   change nothing.
+- After comforting, a tap on the empty box's opening invites the child's
+  current cat to hop in and sit calmly. A tap on the empty box's cardboard
+  wall still plays the felt tail. The box holds one cat at a time. A tap on
+  the occupied box or the cat inside brings it out. A floor tap while it is
+  selected makes it hop out and keep walking to the tap. It can go back in
+  on another visit. If the other cat still stands right in front of the box,
+  the visitor can start its hop from a clear row farther forward. When the
+  story needs a cat, it hops out on its own and joins in.
 - Hints while the child does not tap the box, with the hint model and the
   numbers of scene 2 (`HintRounds` and `HINT_TIMING` in `src/game/hints.ts`,
   which `GlassesBeat` uses too): 7 s after the companion is in the box the

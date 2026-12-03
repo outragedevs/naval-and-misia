@@ -29,9 +29,13 @@ import {
   MIN_CAT_GAP,
   rigAnchor,
   SAME_ROW,
+  tooClose,
+  walkRoute,
+  walkTarget,
   type Point,
+  type WalkRoute,
 } from './play';
-import { frontProps, padded, propRect } from './props';
+import { frontProps, insideRect, padded, propRect } from './props';
 import {
   headLooks,
   IDENTITY,
@@ -614,6 +618,14 @@ export const BOX_LAUNCH_NEAR = 40;
  */
 export const BOX_JUMP_LIFT = 70;
 
+/** A hop from a deeper row needs more lift to clear the rim before crossing it. */
+export function boxJumpLift(start: Point, target: Point, rim: number): number {
+  const near = Math.min(start.y, target.y);
+  const far = Math.max(start.y, target.y);
+  // At a quarter of the arc measured from the box, jumpPoint raises the paws by ¾ of the lift.
+  return Math.max(BOX_JUMP_LIFT, (near + (far - near) / 4 - rim + 4) / 0.75);
+}
+
 /** The box's rim: the top of its front edge (`box-front`). */
 export function boxRim(layout: RoomLayout): number {
   return propRect(layout, 'box-front').y;
@@ -644,6 +656,59 @@ export function boxLaunch(layout: RoomLayout, area: Rect): Stance {
     facing: -1,
     allowed: (spot) => spot.y === at.y && Math.abs(spot.x - at.x) <= BOX_LAUNCH_NEAR,
   };
+}
+
+/** A little extra space beyond the cats' row separation for a hop around the companion. */
+const BOX_ROW_CLEARANCE = SAME_ROW + 6;
+
+/**
+ * An optional hop uses the same spot as the story, or a nearby spot that
+ * leaves the other cat where it is. If the companion is still standing
+ * in front of the box, check the clear rows on either side of it.
+ */
+export function boxApproach(
+  from: Point,
+  launch: Point,
+  other: Point | undefined,
+  area: Rect,
+): WalkRoute | undefined {
+  const obstacles = other ? [other] : [];
+  const rows = other
+    ? [
+        launch.y,
+        clampToRect({ x: launch.x, y: other.y + BOX_ROW_CLEARANCE }, area).y,
+        clampToRect({ x: launch.x, y: other.y - BOX_ROW_CLEARANCE }, area).y,
+      ]
+    : [launch.y];
+  for (const y of rows) {
+    for (const shift of [0, 20, -20, BOX_LAUNCH_NEAR, -BOX_LAUNCH_NEAR]) {
+      const target = { x: launch.x + shift, y };
+      if (insideRect(area, target) && (!other || !tooClose(target, other))) {
+        const route = walkRoute(from, target, obstacles, area);
+        if (route.reached) {
+          return route;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+/** A free-play hop out prefers landing directly in front, on a clear row. */
+export function boxLanding(
+  from: Point,
+  launch: Point,
+  other: Point | undefined,
+  area: Rect,
+): Point | undefined {
+  if (!other || !tooClose(launch, other)) {
+    return launch;
+  }
+  const nearer = { x: launch.x, y: other.y + BOX_ROW_CLEARANCE };
+  if (insideRect(area, nearer)) {
+    return nearer;
+  }
+  return walkTarget(launch, from, other, area);
 }
 
 /**

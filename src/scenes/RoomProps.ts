@@ -3,6 +3,7 @@ import type { RoomLayout } from '../game/art';
 import type { PartMasks } from '../game/mask';
 import type { FrontProp, Point } from '../game/play';
 import {
+  boxOpeningAt,
   boxPivot,
   boxSpot,
   cupContact,
@@ -152,6 +153,19 @@ export class RoomProps {
   /** How far aside the box and its front edge are drawn now (they tremble for a hint, scene 4). */
   boxShift(): number {
     return this.images.box.x - boxPivot(this.layout).x;
+  }
+
+  /** Whether a tap on the cardboard drawing lands inside its opening as drawn now. */
+  boxOpeningAt(point: Point): boolean {
+    return boxOpeningAt(this.layout, this.masks, point, this.images.box.rotation, this.boxShift());
+  }
+
+  /** At the start of a hop into the box, settle any earlier toy reaction. */
+  steadyBox(): void {
+    if (this.boxTween) {
+      this.boxTween.stop();
+      this.finishWobble();
+    }
   }
 
   /** The props that answer taps, as drawn now and at the depths drawn with, for the tap rules. */
@@ -333,7 +347,7 @@ export class RoomProps {
   /** The box wobbles on its bottom edge while the toy tail peeks over the rim. */
   private wobbleBox(): void {
     const amplitude = this.reducedMotion ? 1 : 3.5;
-    const { box, boxFront, boxTail } = this.images;
+    const { box, boxFront } = this.images;
     this.boxTween = this.counter(
       Timing.boxWobble,
       'Linear',
@@ -343,14 +357,16 @@ export class RoomProps {
         boxFront.setAngle(angle);
         this.showBoxTail(t);
       },
-      () => {
-        this.boxTween = undefined;
-        box.setAngle(0);
-        boxFront.setAngle(0);
-        boxTail.setVisible(false);
-        this.over('box');
-      },
+      () => this.finishWobble(),
     );
+  }
+
+  private finishWobble(): void {
+    this.boxTween = undefined;
+    this.images.box.setAngle(0);
+    this.images.boxFront.setAngle(0);
+    this.images.boxTail.setVisible(false);
+    this.over('box');
   }
 
   private showBoxTail(t: number): void {

@@ -23,6 +23,7 @@ import {
   headbumpSpot,
   headContact,
   MIN_CAT_GAP,
+  offFloor,
   planTap,
   resolveTap,
   startPosition,
@@ -118,6 +119,8 @@ import {
   type RoomLight,
 } from '../game/room';
 import {
+  boxApproach,
+  boxLanding,
   boxLaunch,
   clipWait,
   boxSeat,
@@ -231,6 +234,7 @@ function motion(cat: CatActor): CatMotion {
     walking: cat.isWalking(),
     airborne: cat.isJumping(),
     onSill: cat.getPerch() === 'sill',
+    onBox: cat.getPerch() === 'box',
   };
 }
 
@@ -242,6 +246,11 @@ const AREAS: Readonly<Record<CatName, ReturnType<typeof walkArea>>> = {
   naval: walkArea(ROOM_LAYOUT, 'naval', RIGS.naval),
   misia: walkArea(ROOM_LAYOUT, 'misia', RIGS.misia),
 };
+
+const BOX_LAUNCH = {
+  naval: boxLaunch(ROOM_LAYOUT, AREAS.naval),
+  misia: boxLaunch(ROOM_LAYOUT, AREAS.misia),
+} as const;
 
 /** Where a tap counts as a tap near the dresser (scene 2). */
 const DRESSER_ZONE = dresserZone(ROOM_LAYOUT);
@@ -332,6 +341,7 @@ function actionCat(action: TapAction): CatName | undefined {
     case 'react':
     case 'walk':
     case 'climb':
+    case 'box-enter':
     case 'descend':
     case 'wait':
       return action.cat;
@@ -445,6 +455,8 @@ export class RoomScene extends Phaser.Scene {
    * cat of the story's from then until the comforting is over.
    */
   private hiding: CatName | undefined;
+  /** Voluntary visits begin after the companion has been comforted. */
+  private boxPlayOpen = false;
   /** Scene 5's patch of sunlight, once the window has let it in; set in create(). */
   private patch: PatchView | undefined;
   /** Scene 6's bowl and treats; set in create(). */
@@ -830,7 +842,7 @@ export class RoomScene extends Phaser.Scene {
       { key: Key.propAtlas, frame: Key.prop('cup-fallen') },
       propMasks,
       reducedMotion,
-      () => this.hiding === undefined,
+      () => this.hiding === undefined && this.boxOccupant() === undefined,
     );
     this.cats = CAT_NAMES.map(
       (name) =>
@@ -907,6 +919,7 @@ export class RoomScene extends Phaser.Scene {
     this.carrier = undefined;
     this.awaitingClear = false;
     this.hiding = undefined;
+    this.boxPlayOpen = false;
     this.comfortFinger = undefined;
     this.comfortCalm = undefined;
     this.tapping = undefined;
@@ -1694,7 +1707,8 @@ export class RoomScene extends Phaser.Scene {
     const tapped = resolveTap(point, cats, props, others);
     const result = this.inView(tapped, this.active);
     const motions = this.motions();
-    const { active, action } = this.plan(result, this.active, motions);
+    const box = this.boxRequest(result, point);
+    const { active, action } = this.plan(result, box?.cat ?? this.active, motions, box?.kind);
     const thing = tappedThing(result, this.active, motions, action, AREAS);
     // A floor tap predicted to end in a head bump is not noticed now: its
     // walk records it when, and only if, it starts (BumpWalks).
@@ -1703,7 +1717,13 @@ export class RoomScene extends Phaser.Scene {
     // play it starts (see Tap in src/game/play.ts).
     this.tapSeq += 1;
     // Kept as it was made: where its walk may end is worked out when that starts.
-    const tap: Tap = { result: tapped, at: this.playClock.now(), predictsBump, seq: this.tapSeq };
+    const tap: Tap = {
+      result: tapped,
+      ...(box && { box: box.kind }),
+      at: this.playClock.now(),
+      predictsBump,
+      seq: this.tapSeq,
+    };
     // Every other tap keeps the run of the thing it went to going, whatever
     // it then does; only the end of a real interaction counts (tappedThing).
     if (thing && !predictsBump) {
@@ -1835,16 +1855,54 @@ export class RoomScene extends Phaser.Scene {
       : result;
   }
 
+  /** One cat has the box until its jump back to the floor lands. */
+  private boxOccupant(): CatActor | undefined {
+    return this.cats.find((cat) => cat.reservesBox());
+  }
+
+  /** A tap on the opening invites a visit; a tap on the occupied box ends it. */
+  private boxRequest(
+    result: TapResult,
+    point: Point,
+  ): { readonly kind: NonNullable<Tap['box']>; readonly cat: CatName } | undefined {
+    if (!this.boxPlayOpen) {
+      return undefined;
+    }
+    const onBox = result.kind === 'prop' && result.prop === 'box';
+    const occupant = this.boxOccupant();
+    if (occupant) {
+      if (occupant.getPerch() !== 'box') {
+        return undefined;
+      }
+      const onCat = result.kind === 'cat' && result.cat === occupant.name;
+      return onBox || onCat ? { kind: 'leave', cat: occupant.name } : undefined;
+    }
+    return onBox && this.props?.boxOpeningAt(point)
+      ? { kind: 'enter', cat: this.active }
+      : undefined;
+  }
+
   /** planTap, with every end it plans kept clear of what must stay in view (clearEnd). */
   private plan(
     result: TapResult,
     active: CatName,
     motions: Readonly<Record<CatName, CatMotion>>,
+    boxRequest?: Tap['box'],
   ): TapPlan {
-    const plan = planTap(result, active, motions, AREAS, SILL);
-    const { action } = plan;
+    const me = motions[active];
     const them = motions[otherName(active)];
-    const other = them.onSill === true ? undefined : them.destination;
+    const other = offFloor(them) ? undefined : them.destination;
+    const launch = BOX_LAUNCH[active].at;
+    const box =
+      this.boxPlayOpen && (boxRequest || me.onBox)
+        ? {
+            request: boxRequest,
+            launch,
+            landing: me.onBox ? boxLanding(me.position, launch, other, AREAS[active]) : undefined,
+          }
+        : undefined;
+    const plan = planTap(result, active, motions, AREAS, SILL, box);
+    const { action } = plan;
     const clear = (end: Point): Point | undefined =>
       clearEnd(end, this.view(), other, AREAS[active]);
     const none: TapPlan = { active: plan.active, action: { kind: 'none' } };
@@ -1882,6 +1940,11 @@ export class RoomScene extends Phaser.Scene {
         // A floor tap ends a way to the windowsill.
         this.climbing.delete(action.cat);
         return this.walk(this.actor(action.cat), action.target, tap);
+      case 'box-enter': {
+        const cat = this.actor(action.cat);
+        this.climbing.delete(cat.name);
+        return this.walk(cat, BOX_LAUNCH[cat.name].at, tap, true);
+      }
       case 'climb': {
         const cat = this.actor(action.cat);
         const here = cat.getPosition();
@@ -1904,15 +1967,20 @@ export class RoomScene extends Phaser.Scene {
       }
       case 'descend': {
         const cat = this.actor(action.cat);
-        // The floor tap it jumps down for is still this tap.
+        // A floor or prop tap can carry on from the landing; an explicit
+        // request to leave the box ends with the hop out.
         this.waiting.started(action.cat, tap);
-        cat.jumpTo(action.landing, 'floor', () => this.landed(cat, tap));
+        const after = action.after.kind === 'none' ? undefined : tap;
+        cat.jumpTo(action.landing, 'floor', () => this.landed(cat, after));
         return true;
       }
       case 'prop': {
         // The prop's answer counts once it is over (rolled, landed, wobbled),
         // for the run of this tap.
         const prop = action.prop;
+        if (prop === 'box' && this.boxOccupant()) {
+          return false;
+        }
         this.props?.tap(prop, action.point, () => {
           this.notice(prop, false, tap.at);
         });
@@ -1941,7 +2009,7 @@ export class RoomScene extends Phaser.Scene {
   private replay(cat: CatActor, tap: Tap): { action: TapAction; started: boolean } {
     // Worked out again: the bowl or the companion may have come since the tap.
     const result = this.inView(tap.result, cat.name);
-    const { action } = this.plan(result, cat.name, this.motions());
+    const { action } = this.plan(result, cat.name, this.motions(), tap.box);
     return { action, started: this.execute(action, tap) };
   }
 
@@ -2013,14 +2081,23 @@ export class RoomScene extends Phaser.Scene {
    * walkRoute), one leg after the other. A cat on the windowsill is out of
    * the way. Returns whether a walk started.
    */
-  private walk(walker: CatActor, target: Point, tap: Tap): boolean {
+  private walk(walker: CatActor, target: Point, tap: Tap, enterBox = false): boolean {
     const other = this.other(walker);
     if (!other) {
       return false;
     }
     // Off the floor (on the windowsill, in the box) the other cat is out of the way.
-    const obstacles = other.getPerch() !== 'floor' ? [] : [other.getPosition()];
-    const route = walkRoute(walker.getPosition(), target, obstacles, AREAS[walker.name]);
+    const obstacle = other.getPerch() === 'floor' ? other.getPosition() : undefined;
+    const from = walker.getPosition();
+    const area = AREAS[walker.name];
+    const route = enterBox
+      ? boxApproach(from, target, obstacle, area)
+      : walkRoute(from, target, obstacle ? [obstacle] : [], area);
+    if (!route) {
+      walker.cheer();
+      gameSound.catTapped(walker.name);
+      return false;
+    }
     const end = route.points[route.points.length - 1];
     // A walk cut short hides nothing either.
     if (!end || (!route.reached && hides(end, this.view()))) {
@@ -2034,8 +2111,11 @@ export class RoomScene extends Phaser.Scene {
     }
     // It moves for this tap now: an intent no newer than it is done with.
     this.waiting.started(walker.name, tap);
+    if (enterBox && Math.hypot(from.x - end.x, from.y - end.y) < 1) {
+      return this.jumpIntoBox(walker);
+    }
     this.walkTaps.set(walker.name, tap);
-    this.walkLegs(walker, other, route.points, route.reached, tap);
+    this.walkLegs(walker, other, route.points, route.reached, tap, enterBox);
     // The walk has started (any earlier one of this cat was cut short just
     // now): it owns its tap's head-bump prediction from here on.
     this.bumpWalks.started(walker.name, tap.at, tap.predictsBump === true);
@@ -2048,6 +2128,7 @@ export class RoomScene extends Phaser.Scene {
     [next, ...rest]: readonly Point[],
     reached: boolean,
     tap: Tap,
+    enterBox: boolean,
   ): void {
     if (!next) {
       return;
@@ -2056,10 +2137,10 @@ export class RoomScene extends Phaser.Scene {
       next,
       () => {
         if (rest.length > 0) {
-          this.walkLegs(walker, other, rest, reached, tap);
+          this.walkLegs(walker, other, rest, reached, tap, enterBox);
           return true;
         }
-        return this.arrived(walker, other, reached, tap);
+        return this.arrived(walker, other, reached, tap, enterBox);
       },
       undefined,
       // Cut short by another motion: no head bump from this walk.
@@ -2085,7 +2166,18 @@ export class RoomScene extends Phaser.Scene {
     }
   }
 
-  private arrived(walker: CatActor, other: CatActor, reached: boolean, tap: Tap): boolean {
+  private arrived(
+    walker: CatActor,
+    other: CatActor,
+    reached: boolean,
+    tap: Tap,
+    enterBox = false,
+  ): boolean {
+    if (enterBox && this.jumpIntoBox(walker)) {
+      this.forgetWalkTap(walker.name, tap);
+      this.bumpWalks.ended(walker.name, false, tap.at);
+      return true;
+    }
     const climb = this.climbing.get(walker.name);
     this.climbing.delete(walker.name);
     if (climb !== undefined && reached) {
@@ -2110,6 +2202,20 @@ export class RoomScene extends Phaser.Scene {
     return false;
   }
 
+  /** A voluntary hop uses the existing box depth change and the cardboard landing cue. */
+  private jumpIntoBox(cat: CatActor): boolean {
+    if (this.boxOccupant()) {
+      return false;
+    }
+    this.props?.steadyBox();
+    cat.jumpTo(boxSeat(ROOM_LAYOUT, cat.name), 'box', () => {
+      gameSound.boxEntered(cat.name);
+      cat.face(1);
+      return this.landed(cat);
+    });
+    return true;
+  }
+
   /**
    * At the end of a walk next to an idle cat: steps to where the heads touch
    * and starts the head bump. Returns false when there is no head bump.
@@ -2119,7 +2225,12 @@ export class RoomScene extends Phaser.Scene {
     const here = walker.getPosition();
     const there = other.getPosition();
     // A cat the story has seated (scene 6) stays as it sits: no greeting.
-    if (!other.isIdle() || this.scripted.has(other.name) || !canHeadbump(here, there)) {
+    if (
+      other.getPerch() !== 'floor' ||
+      !other.isIdle() ||
+      this.scripted.has(other.name) ||
+      !canHeadbump(here, there)
+    ) {
       return false;
     }
     const spot = headbumpSpot(
@@ -2520,8 +2631,6 @@ export class RoomScene extends Phaser.Scene {
   /** The companion hops out of the box; both cats bump heads, then are happy (scene 4). */
   private comeOut(child: CatActor, hider: CatActor, landing: Point): void {
     hider.jumpTo(landing, 'floor', () => {
-      // Landed: the jump's cue ends here, before the head bump.
-      gameSound.jumpEnded(hider.name);
       hider.hold('stand', ComfortTiming.getUp, () => {});
       child.hold('stand', ComfortTiming.getUp, () => {
         let moving = 2;
@@ -2546,6 +2655,7 @@ export class RoomScene extends Phaser.Scene {
     hider.react();
     this.time.delayedCall(ComfortTiming.happy, () => {
       this.hiding = undefined;
+      this.boxPlayOpen = true;
       this.comfortFinger = undefined;
       // The story lets both cats go: they are the child's to play with again.
       this.waiting.giveBack(hider.name);
@@ -3328,12 +3438,14 @@ export class RoomScene extends Phaser.Scene {
       motion: onFloor.motion(),
       onStep: this.scripted.has(onFloor.name),
     };
-    if (cat.getPerch() === 'sill') {
-      // Down from the sill onto a free spot of the floor below it.
+    const perch = cat.getPerch();
+    if (perch !== 'floor') {
+      // Down from the sill or out of the box onto a free spot of the floor.
+      const floor = perch === 'sill' ? SILL.floor : BOX_LAUNCH[cat.name].at;
       const now = this.playClock.now();
       const landing = planStep(
-        SILL.floor,
-        SILL.floor,
+        floor,
+        floor,
         AREAS[cat.name],
         otherCat,
         'free',
