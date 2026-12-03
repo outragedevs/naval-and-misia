@@ -1,0 +1,141 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, sans-serif;
+  color: #2b2924;
+  background: #f0e9dd;
+  --paper: #fcf8f0;
+  --border: #c9bdab;
+  --accent: #354d43;
+  --viewport-height: 100vh;
+}
+
+@supports (height: 100svh) {
+  :root {
+    --viewport-height: 100svh;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  display: grid;
+  grid-template-areas: 'title' 'stage' 'controls';
+  align-content: center;
+  gap: clamp(12px, 2.3vw, 22px);
+  width: min(100%, 57rem);
+  min-height: var(--viewport-height);
+  margin-inline: auto;
+  padding: clamp(12px, 3vw, 30px);
+}
+
+header {
+  grid-area: title;
+}
+
+h1 {
+  margin: 0;
+  font:
+    normal clamp(26px, 4vw, 39px) / 1.1 Georgia,
+    serif;
+  letter-spacing: -0.035em;
+}
+
+.stage {
+  grid-area: stage;
+  position: relative;
+  width: 100%;
+  aspect-ratio: 760 / 560;
+  overflow: hidden;
+  border-radius: 12px;
+  background: #d7bc94;
+  box-shadow: 0 0 0 1px var(--border);
+}
+
+.stage canvas {
+  display: block;
+}
+
+.controls {
+  grid-area: controls;
+}
+
+.variants {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+button {
+  min-block-size: 46px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--paper);
+  color: inherit;
+  font:
+    650 0.9rem/1.2 system-ui,
+    sans-serif;
+  text-align: center;
+  touch-action: manipulation;
+}
+
+button:not(:disabled) {
+  cursor: pointer;
+}
+
+button[aria-pressed='true'] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--paper);
+}
+
+button:focus-visible {
+  outline: 2px solid #6c472e;
+  outline-offset: 3px;
+}
+
+button:disabled {
+  opacity: 0.58;
+}
+
+.playback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-top: 8px;
+}
+
+.playback p {
+  margin: 0;
+  color: #5a5143;
+  font-size: 0.875rem;
+}
+
+#jump-replay {
+  background: transparent;
+}
+
+@media (orientation: landscape) and (max-height: 640px) {
+  main {
+    grid-template-columns: minmax(0, 1fr) clamp(200px, 32vw, 275px);
+    grid-template-areas: 'stage title' 'stage controls';
+    align-items: start;
+    column-gap: clamp(12px, 3vw, 30px);
+    width: min(100%, 72rem);
+    padding: 12px;
+  }
+
+  .stage {
+    align-self: center;
+    justify-self: center;
+    width: min(100%, calc((var(--viewport-height) - 24px) * 760 / 560));
+  }
+}

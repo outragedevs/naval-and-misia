@@ -1,0 +1,373 @@
+{
+  "frames": {
+    "jump-00": {
+      "frame": {
+        "x": 2,
+        "y": 2,
+        "w": 240,
+        "h": 239
+      },
+      "rotated": false,
+      "trimmed": true,
+      "spriteSourceSize": {
+        "x": 75,
+        "y": 47,
+        "w": 240,
+        "h": 239
+      },
+      "sourceSize": {
+        "w": 400,
+        "h": 320
+      }
+    },
+    "jump-01": {
+      "frame": {
+        "x": 246,
+        "y": 2,
+        "w": 243,
+        "h": 229
+      },
+      "rotated": false,
+      "trimmed": true,
+      "spriteSourceSize": {
+        "x": 72,
+        "y": 56,
+        "w": 243,
+        "h": 229
+      },
+      "sourceSize": {
+        "w": 400,
+        "h": 320
+      }
+    },
+    "jump-02": {
+      "frame": {
+        "x": 493,
+        "y": 2,
+        "w": 249,
+        "h": 210
+      },
+      "rotated": false,
+      "trimmed": true,
+      "spriteSourceSize": {
+        "x": 66,
+        "y": 74,
+        "w": 249,
+        "h": 210
+      },
+      "sourceSize": {
+        "w": 400,
+        "h": 320
+      }
+    },
+    "jump-03": {
+      "frame": {
+        "x": 746,
+        "y": 2,
+        "w": 260,
+        "h": 200
+      },
+      "rotated": false,
+      "trimmed": true,
+      "spriteSourceSize": {
+        "x": 56,
+        "y": 84,
+        "w": 260,
+        "h": 200
+      },
+      "sourceSize": {
+        "w": 400,
+        "h": 320
+      }
+    },
+    "jump-04": {
+      "frame": {
+        "x": 1010,
+        "y": 2,
+        "w": 268,
+        "h": 234
+      },
+      "rotated": false,
+      "trimmed": true,
+      "spriteSourceSize": {
+        "x": 41,
+        "y": 56,
+        "w": 268,
+        "h": 234
+      },
+      "sourceSize": {
+        "w": 400,
+        "h": 320
+      }
+    },
+    "jump-05": {
+      "frame": {
+        "x": 2,
+        "y": 245,
+        "w": 268,
+        "h": 268
+      },
+      "rotated": false,
+      "trimmed": true,
+      "spriteSourceSize": {
+        "x": 35,
+        "y": 28,
+        "w": 268,
+        "h": 268
+      },
+      "sourceSize": {
+        "w": 400,
+        "h": 320
+      }
+    },
+    "jump-06": {
+      "frame": {
+        "x": 274,
+        "y": 245,
+        "w": 261,
+        "h": 266
+      },
+      "rotated": false,
+      "trimmed": true,
+      "spriteSourceSize": {
+        "x": 39,
+        "y": 27,
+        "w": 261,
+        "h": 266
+      },
+      "sourceSize": {
+        "w": 400,
+        "h": 320
+      }
+    },
+    "jump-07": {
+      "frame": {
+        "x": 539,
+        "y": 245,
+        "w": 253,
+        "h": 253
+      },
+      "rotated": false,
+      "trimmed": true,
+      "spriteSourceSize": {
+        "x": 49,
+        "y": 28,
+        "w": 253,
+        "h": 253
+      },
+      "sourceSize": {
+        "w": 400,
+        "h": 320
+      }
+    },
+    "jump-08": {
+      "frame": {
+        "x": 796,
+        "y": 245,
+        "w": 240,
+        "h": 238
+      },
+      "rotated": false,
+      "trimmed": true,
+      "spriteSourceSize": {
+        "x": 63,
+        "y": 30,
+        "w": 240,
+        "h": 238
+      },
+      "sourceSize": {
+        "w": 400,
+        "h": 320
+      }
+    },
+    "jump-09": {
+      "frame": {
+        "x": 1040,
+        "y": 245,
+        "w": 233,
+        "h": 224
+      },
+      "rotated": false,
+      "trimmed": true,
+      "spriteSourceSize": {
+        "x": 74,
+        "y": 38,
+        "w": 233,
+        "h": 224
+      },
+      "sourceSize": {
+        "w": 400,
+        "h": 320
+      }
+    },
+    "jump-10": {
+      "frame": {
+        "x": 2,
+        "y": 517,
+        "w": 230,
+        "h": 210
+      },
+      "rotated": false,
+      "trimmed": true,
+      "spriteSourceSize": {
+        "x": 82,
+        "y": 47,
+        "w": 230,
+        "h": 210
+      },
+      "sourceSize": {
+        "w": 400,
+        "h": 320
+      }
+    },
+    "jump-11": {
+      "frame": {
+        "x": 236,
+        "y": 517,
+        "w": 228,
+        "h": 212
+      },
+      "rotated": false,
+      "trimmed": true,
+      "spriteSourceSize": {
+        "x": 88,
+        "y": 51,
+        "w": 228,
+        "h": 212
+      },
+      "sourceSize": {
+        "w": 400,
+        "h": 320
+      }
+    },
+    "jump-12": {
+      "frame": {
+        "x": 468,
+        "y": 517,
+        "w": 228,
+        "h": 226
+      },
+      "rotated": false,
+      "trimmed": true,
+      "spriteSourceSize": {
+        "x": 90,
+        "y": 51,
+        "w": 228,
+        "h": 226
+      },
+      "sourceSize": {
+        "w": 400,
+        "h": 320
+      }
+    },
+    "jump-13": {
+      "frame": {
+        "x": 700,
+        "y": 517,
+        "w": 232,
+        "h": 235
+      },
+      "rotated": false,
+      "trimmed": true,
+      "spriteSourceSize": {
+        "x": 87,
+        "y": 51,
+        "w": 232,
+        "h": 235
+      },
+      "sourceSize": {
+        "w": 400,
+        "h": 320
+      }
+    },
+    "jump-14": {
+      "frame": {
+        "x": 936,
+        "y": 517,
+        "w": 247,
+        "h": 220
+      },
+      "rotated": false,
+      "trimmed": true,
+      "spriteSourceSize": {
+        "x": 70,
+        "y": 64,
+        "w": 247,
+        "h": 220
+      },
+      "sourceSize": {
+        "w": 400,
+        "h": 320
+      }
+    },
+    "jump-15": {
+      "frame": {
+        "x": 2,
+        "y": 756,
+        "w": 244,
+        "h": 216
+      },
+      "rotated": false,
+      "trimmed": true,
+      "spriteSourceSize": {
+        "x": 64,
+        "y": 68,
+        "w": 244,
+        "h": 216
+      },
+      "sourceSize": {
+        "w": 400,
+        "h": 320
+      }
+    },
+    "jump-16": {
+      "frame": {
+        "x": 250,
+        "y": 756,
+        "w": 209,
+        "h": 232
+      },
+      "rotated": false,
+      "trimmed": true,
+      "spriteSourceSize": {
+        "x": 84,
+        "y": 51,
+        "w": 209,
+        "h": 232
+      },
+      "sourceSize": {
+        "w": 400,
+        "h": 320
+      }
+    },
+    "jump-17": {
+      "frame": {
+        "x": 463,
+        "y": 756,
+        "w": 186,
+        "h": 243
+      },
+      "rotated": false,
+      "trimmed": true,
+      "spriteSourceSize": {
+        "x": 99,
+        "y": 42,
+        "w": 186,
+        "h": 243
+      },
+      "sourceSize": {
+        "w": 400,
+        "h": 320
+      }
+    }
+  },
+  "meta": {
+    "image": "naval-box-jump.png",
+    "format": "RGBA8888",
+    "size": {
+      "w": 1280,
+      "h": 1001
+    },
+    "scale": "1"
+  }
+}

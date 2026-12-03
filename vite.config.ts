@@ -14,6 +14,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import type { Plugin, ResolvedConfig } from 'vite';
 import { defineConfig } from 'vitest/config';
 import { choosePublicDir } from './src/build/e2e-public-dir.ts';
+import { DEV_FS_DENY } from './src/build/vite-fs-deny.ts';
 import { buildManifest, type ManifestIcons } from './src/pwa/manifest.ts';
 import {
   MANIFEST_FILE,
@@ -45,19 +46,6 @@ function basePath(): string {
   const withLeading = raw.startsWith('/') ? raw : `/${raw}`;
   return withLeading.endsWith('/') ? withLeading : `${withLeading}/`;
 }
-
-/**
- * Vite's built-in `server.fs.deny` list (Vite 8.4.0). Setting `server.fs.deny`
- * replaces these defaults, so they are repeated here and extended explicitly.
- */
-const VITE_DEFAULT_FS_DENY = [
-  '.env',
-  '.env.*',
-  '*.{crt,pem,key,p12,pfx,cer,der}',
-  '.npmrc',
-  '.yarnrc.yml',
-  '**/.git/**',
-];
 
 /** Identifier in src/pwa/sw.ts that the build replaces with the precache list. */
 const PRECACHE_PLACEHOLDER = 'NAVAL_PRECACHE_MANIFEST';
@@ -411,18 +399,7 @@ export default defineConfig({
   ],
   server: {
     fs: {
-      // Deny patterns are matched against absolute paths, so directory
-      // patterns need a leading `**/`. `voice-samples/` holds untracked
-      // reference recordings and `sound/audio/` the private generated audio
-      // (see why/sound-audio-private.md); neither may be served by the dev
-      // server.
-      deny: [
-        ...VITE_DEFAULT_FS_DENY,
-        '**/voice-samples',
-        '**/voice-samples/**',
-        '**/sound/audio',
-        '**/sound/audio/**',
-      ],
+      deny: DEV_FS_DENY,
     },
   },
   build: {
