@@ -21,7 +21,7 @@ import {
 } from '../game/rig';
 import { PendingCompletions } from '../game/completions';
 import { drawnUpright } from '../game/shape';
-import { behindRim, BOX_JUMP_LIFT, boxRim } from '../game/sun';
+import { behindRim, boxJumpLift, boxRim } from '../game/sun';
 import { companionLook, companionLooks } from '../game/glasses';
 import { NightShow, pawPose } from '../game/night';
 import { POUNCE_LIFT, POUNCE_TIME, runDuration } from '../game/patch';
@@ -83,7 +83,7 @@ const Timing = {
 const BREATH = { x: 0.012, y: 0.028 } as const;
 
 /** How far a jump rises above the straight line between its ends, in art units. */
-const JUMP_LIFT = { up: 70, down: POUNCE_LIFT, box: BOX_JUMP_LIFT } as const;
+const JUMP_LIFT = { up: 70, down: POUNCE_LIFT } as const;
 
 /**
  * One cat's behaviour: shows poses through a {@link RigView} and animates
@@ -99,6 +99,8 @@ export class CatActor {
   /** The pose of the last hold, once it is in it (holds). */
   private held: string | undefined;
   private perch: Perch = 'floor';
+  /** After take-off the cat targets the floor, but the box is busy until it lands. */
+  private leavingBox = false;
   /** Drawn behind the box's front edge: in the box, or jumping in or out below its rim. */
   private behindRim = false;
   /**
@@ -233,6 +235,11 @@ export class CatActor {
     return this.perch;
   }
 
+  /** The box is occupied or one of its jumps is still in progress. */
+  reservesBox(): boolean {
+    return this.perch === 'box' || this.leavingBox;
+  }
+
   /** Resting (small idle motions included), so free for a head bump. */
   isIdle(): boolean {
     return this.activity === 'idle' || this.activity === 'fidgeting';
@@ -279,6 +286,7 @@ export class CatActor {
       tween?.stop();
     }
     this.poseTween = this.moveTween = this.gaitTween = this.squashTween = undefined;
+    this.leavingBox = false;
     this.target = undefined;
     this.actionTimer?.remove();
     this.actionTimer = undefined;
@@ -327,7 +335,7 @@ export class CatActor {
   react(): void {
     this.interrupt();
     this.activity = 'reacting';
-    this.rest = this.perch === 'sill' ? 'sit' : 'stand';
+    this.rest = this.perch === 'floor' ? 'stand' : 'sit';
     this.animateTo(this.pose('happy'), Timing.poseChange);
     if (!this.reducedMotion) {
       const squash = { t: 0 };
@@ -452,6 +460,8 @@ export class CatActor {
     this.interrupt();
     this.activity = 'jumping';
     const box = to === 'box' || this.perch === 'box';
+    const leavingBox = to === 'floor' && this.perch === 'box';
+    this.leavingBox = leavingBox;
     this.perch = to;
     this.target = target;
     gameSound.catJumped(this.name);
@@ -463,8 +473,8 @@ export class CatActor {
     this.animateTo(this.pose('walk-a'), Timing.jumpSquash);
     this.view.setShadowVisible(false);
     const up = to === 'sill';
-    const lift = box ? JUMP_LIFT.box : up ? JUMP_LIFT.up : JUMP_LIFT.down;
     const rim = boxRim(this.layout);
+    const lift = box ? boxJumpLift(start, target, rim) : up ? JUMP_LIFT.up : JUMP_LIFT.down;
     const travel = { t: 0 };
     this.moveTween = this.scene.tweens.add({
       targets: travel,
@@ -489,17 +499,21 @@ export class CatActor {
         this.position = target;
         this.target = undefined;
         this.behindRim = to === 'box';
+        this.leavingBox = false;
         this.view.place(target, this.depth());
         this.view.setSquash(1, 1);
         this.view.setShadowVisible(to !== 'box');
         this.landingSquash();
         this.activity = 'reacting';
+        if (leavingBox) {
+          gameSound.jumpEnded(this.name);
+        }
         // Not a leg of a walk: a walk started now is a fresh one, with its
         // own footsteps (the jump stopped the last ones).
         if (onLand?.()) {
           return;
         }
-        this.rest = up ? 'sit' : 'stand';
+        this.rest = to === 'floor' ? 'stand' : 'sit';
         gameSound.catArrived(this.name, this.rest);
         this.settle();
       },
@@ -697,7 +711,7 @@ export class CatActor {
     if (!companionLooks({ resting: this.activity === 'idle', scripted })) {
       return false;
     }
-    const perch = this.perch === 'sill' ? 'sill' : 'floor';
+    const perch = this.perch === 'floor' ? 'floor' : 'sill';
     const plan = companionLook(this.facing(), this.position.x, x, perch, this.reducedMotion);
     if (plan.turn !== undefined) {
       this.face(plan.turn);

@@ -18,6 +18,7 @@ import {
   jumpPoint,
   MIN_CAT_GAP,
   rigAnchor,
+  SAME_ROW,
   tooClose,
   walkArea,
   type Point,
@@ -31,6 +32,9 @@ import {
   behindRim,
   BOX_JUMP_LIFT,
   BOX_LAUNCH_NEAR,
+  boxApproach,
+  boxJumpLift,
+  boxLanding,
   boxLaunch,
   boxRim,
   boxSeat,
@@ -266,6 +270,44 @@ describe('scene 3: where things are', () => {
       // Never nearer than the spacing rule, however the heads would meet.
       const near = comfortStance(landing.at, 100, AREAS[child]);
       expect(near.at.x - landing.at.x).toBe(MIN_CAT_GAP);
+    }
+  });
+
+  it('can hop from and back to a clear row when the companion still stands by the box', () => {
+    const rim = boxRim(ROOM_LAYOUT);
+    for (const cat of ['naval', 'misia'] as const) {
+      const { at: front } = boxLaunch(ROOM_LAYOUT, AREAS[cat]);
+      const start = comfortStance(front, 230, AREAS[cat]).at;
+      const approach = boxApproach(start, front, front, AREAS[cat]);
+      const launch = approach?.points.at(-1);
+      const seat = boxSeat(ROOM_LAYOUT, cat);
+      const landing = boxLanding(seat, front, front, AREAS[cat]);
+      if (!launch || !landing) {
+        throw new Error(`no clear route for ${cat}`);
+      }
+      expect(launch.y).toBeGreaterThan(front.y);
+      expect(landing.y).toBeGreaterThan(front.y);
+      expect(tooClose(launch, front)).toBe(false);
+      expect(tooClose(landing, front)).toBe(false);
+      expect(jumpPoint(launch, seat, boxJumpLift(launch, seat, rim), 0.75).y).toBeLessThan(rim);
+      expect(jumpPoint(seat, landing, boxJumpLift(seat, landing, rim), 0.25).y).toBeLessThan(rim);
+    }
+  });
+
+  it('finds a clear take-off row when the companion stands partway forward', () => {
+    const rim = boxRim(ROOM_LAYOUT);
+    for (const cat of ['naval', 'misia'] as const) {
+      const { at: front } = boxLaunch(ROOM_LAYOUT, AREAS[cat]);
+      const from = comfortStance(front, 230, AREAS[cat]).at;
+      const other = { x: front.x, y: front.y + 45 };
+      const launch = boxApproach(from, front, other, AREAS[cat])?.points.at(-1);
+      if (!launch) {
+        throw new Error(`no clear route for ${cat}`);
+      }
+      expect(launch.y).toBeGreaterThanOrEqual(other.y + SAME_ROW);
+      expect(launch.y).toBeLessThanOrEqual(AREAS[cat].y + AREAS[cat].height);
+      const seat = boxSeat(ROOM_LAYOUT, cat);
+      expect(jumpPoint(launch, seat, boxJumpLift(launch, seat, rim), 0.75).y).toBeLessThan(rim);
     }
   });
 

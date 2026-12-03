@@ -6,7 +6,7 @@
  * clears such a tap goes through here, under these rules:
  *
  * 1. Per cat there is at most one pending movement intent: a floor target,
- *    a climb onto the windowsill, a jump down. The newest movement tap for
+ *    a climb onto the windowsill, a visit to the box or a jump down. The newest movement tap for
  *    the cat (by its `seq`, the order of the child's taps) replaces an older
  *    one, whether it waits, is carried out at once, or comes to nothing (a
  *    walk with nowhere to go); an older one never replaces a newer one.
@@ -49,6 +49,7 @@ export function movesCat(action: TapAction): boolean {
   switch (action.kind) {
     case 'walk':
     case 'climb':
+    case 'box-enter':
     case 'descend':
     case 'wait':
       return true;

@@ -244,7 +244,7 @@ export const gameSound = {
     dispatch({ type: 'box-in', cat });
   },
 
-  /** Scene 4: the companion has landed out of the box; its jump's cue ends. */
+  /** The cat landed out of the box or after a pounce, so its jump cue ends. */
   jumpEnded(cat: CatName): void {
     dispatch({ type: 'jump-end', cat });
   },

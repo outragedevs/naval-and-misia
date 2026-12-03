@@ -17,6 +17,8 @@ import { PATCH_PAINTED_ALPHA } from '../src/game/patch';
 import { resolvePose } from '../src/game/rig';
 import { drawnParts, paintedAt } from '../src/game/shape';
 import {
+  boxOpeningAt,
+  boxPivot,
   boxSpot,
   cupContact,
   cupFall,
@@ -180,6 +182,41 @@ test.describe('prop drawings are hit on their painted pixels only', () => {
     boxSpot(ROOM_LAYOUT, masks),
     sillSpot(ROOM_LAYOUT, masks),
   ];
+
+  test('matches the sloped opening and painted front lip when the box rocks', () => {
+    const box = propRect(ROOM_LAYOUT, 'box');
+    const pivot = boxPivot(ROOM_LAYOUT);
+    const probes = [
+      { x: 50, y: 37, opening: true },
+      { x: 50, y: 31, opening: false },
+      { x: 175, y: 41, opening: true },
+      { x: 175, y: 36, opening: false },
+      { x: 17, y: 130, opening: true },
+      { x: 13, y: 130, opening: false },
+      { x: 182, y: 70, opening: true },
+      { x: 185, y: 70, opening: false },
+      { x: 100, y: 165, opening: true },
+      { x: 100, y: 171, opening: false },
+    ];
+    for (const [angle, shift] of [
+      [0, 0],
+      [0.06, 2],
+      [-0.06, -2],
+    ] as const) {
+      for (const { x, y, opening } of probes) {
+        const dx = box.x + x - pivot.x;
+        const dy = box.y + y - pivot.y;
+        const point = {
+          x: pivot.x + shift + dx * Math.cos(angle) - dy * Math.sin(angle),
+          y: pivot.y + dx * Math.sin(angle) + dy * Math.cos(angle),
+        };
+        expect(
+          boxOpeningAt(ROOM_LAYOUT, masks, point, angle, shift),
+          `box pixel (${x}, ${y})`,
+        ).toBe(opening);
+      }
+    }
+  });
 
   test('hits each prop where it is painted, and not on transparent points inside its box', () => {
     for (const spot of spots()) {

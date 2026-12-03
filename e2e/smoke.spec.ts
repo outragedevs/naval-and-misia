@@ -4,7 +4,7 @@ import type { RendererMetadata } from '../playwright.config';
 import { GlassesTiming, longestWait } from '../src/game/glasses';
 import { FREE_PLAY_STRETCH } from '../src/game/story';
 import { longestBowlWait } from '../src/game/bowl';
-import { CATCHES, longestPatchWait } from '../src/game/patch';
+import { CATCHES, longestPatchWait, PatchTiming } from '../src/game/patch';
 import { ComfortTiming, longestComfortWait } from '../src/game/sun';
 import {
   longestWait as longestWakeWait,
@@ -4104,6 +4104,10 @@ const SunProbe = {
   boxWall: { x: 600, y: 560 },
   /** The box's opening, where the hiding companion shows. */
   boxOpening: { x: 400, y: 470, width: 200, height: 170 },
+  /** The opening's dark upper border, clear of the cats when comforting ends. */
+  boxOpeningTap: { x: 440, y: 507 },
+  /** Naval's head when he sits in the box in free play, above the cardboard. */
+  navalInBox: { x: 522, y: 450 },
   /** The middle of the sun patch on the floor (it lies over the rug). */
   sunPatch: { x: 1100, y: 770 },
 } as const;
@@ -4407,6 +4411,108 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
     expect(answer).toContain('box-tap');
 
     expect(problems).toEqual([]);
+  });
+
+  for (const cat of ['naval', 'misia'] as const) {
+    test(`${cat} plays in the cardboard box after comforting`, async ({ page }) => {
+      const problems = watchErrors(page);
+      const { canvas, view } = await openAtSun(page, viewport);
+      if (cat === 'misia') {
+        const misia = await groundOf(page, 'misia');
+        await tapArt(page, canvas, view, { x: misia.x, y: misia.y - 70 });
+      }
+      await advanceUntil(page, (state) => state.beat === 'comforting', SCENE_3_MAX);
+      await tapArt(page, canvas, view, SunProbe.boxWall);
+      const free = await advanceUntil(page, freePlayAgain, COMFORT_MAX);
+      expect(free.active).toBe(cat);
+      const other = cat === 'naval' ? 'misia' : 'naval';
+      const at = (state: SunState) => state.cats.find(({ name }) => name === cat);
+      const seated = (state: SunState) => at(state)?.perch === 'box' && at(state)?.rest === 'sit';
+      const tapOpening = () => tapArt(page, canvas, view, SunProbe.boxOpeningTap);
+      const jumpCues = async (after: number) =>
+        (await soundEvents(page))
+          .slice(after)
+          .filter(({ cat: who, type }) => who === cat && (type === 'jump' || type === 'jump-end'))
+          .map(({ type }) => type);
+      const otherBefore = await groundOf(page, other);
+
+      // The former hider is still by the box. The first tap should work
+      // from these natural post-comfort positions.
+      await tapOpening();
+      const inBox = await advanceUntil(page, seated, WALK_DONE);
+      expect(inBox.cats.filter(({ perch }) => perch === 'box')).toHaveLength(1);
+      expect(await groundOf(page, other)).toEqual(otherBefore);
+      expect((await boxTailState(page)).visible).toBe(false);
+      const heard = (await soundEvents(page)).length;
+
+      if (cat === 'naval') {
+        await tapArt(page, canvas, view, SunProbe.boxWall);
+        await advanceUntil(page, (state) => at(state)?.activity === 'jumping', 2_000, 50);
+        expect(await jumpCues(heard)).toEqual(['jump']);
+        // The departing cat still reserves the box. Quick taps on its wall
+        // and opening neither wobble the box nor queue another visit.
+        await tapArt(page, canvas, view, SunProbe.boxWall);
+        await tapOpening();
+        await advance(page, 100);
+        expect(at(await sunState(page))?.activity).toBe('jumping');
+        expect((await boxTailState(page)).visible).toBe(false);
+        const midHopSounds = (await soundEvents(page)).slice(heard).map(({ type }) => type);
+        expect(midHopSounds).not.toContain('box-tap');
+        await advance(page, 600);
+        expect(await jumpCues(heard)).toEqual(['jump', 'jump-end']);
+        expect(at(await sunState(page))?.perch).toBe('floor');
+        await tapOpening();
+        await advanceUntil(page, seated, WALK_DONE);
+
+        await tapArt(page, canvas, view, Probe.floorRight);
+        await advance(page, WALK_DONE);
+        expect(at(await sunState(page))?.perch).toBe('floor');
+        expect((await groundOf(page, cat)).x).toBeGreaterThan(1_400);
+
+        await tapArt(page, canvas, view, SunProbe.boxWall);
+        await advance(page, 120);
+        expect((await boxTailState(page)).visible).toBe(true);
+      } else {
+        // Leaving her in the box can't hold the story. The next chase brings
+        // her out and the day reaches the bowl without any more taps.
+        await advance(page, longestPatchWait());
+        const bowl = await advanceUntil(page, (state) => state.beat === 'one-bowl', 90_000);
+        expect(at(bowl)?.perch).toBe('floor');
+        expect((await jumpCues(heard)).slice(0, 2)).toEqual(['jump', 'jump-end']);
+        const sounds = (await soundEvents(page)).filter(({ type }) => type === 'sun-catch');
+        expect(sounds).toHaveLength(CATCHES);
+      }
+      expect(problems).toEqual([]);
+    });
+  }
+
+  test('tapping Naval in the box extends free play like tapping the box itself', async ({
+    page,
+  }) => {
+    const { canvas, view } = await openAtSun(page, viewport);
+    await advanceUntil(page, (state) => state.beat === 'comforting', SCENE_3_MAX);
+    await tapArt(page, canvas, view, SunProbe.boxWall);
+    await advanceUntil(page, freePlayAgain, COMFORT_MAX);
+
+    await tapArt(page, canvas, view, SunProbe.boxOpeningTap);
+    const enteredAt = await playTime(page);
+    await advanceUntil(
+      page,
+      (state) => navalIn(state)?.rest === 'sit' && navalIn(state)?.perch === 'box',
+      WALK_DONE,
+    );
+    const seatedAt = await playTime(page);
+    // Let almost all of the quiet time since the opening tap pass before
+    // clicking his face above the box. Nothing else extends the stretch.
+    await advance(page, enteredAt + PatchTiming.begin - 1_500 - seatedAt);
+    const [fur] = await colorsAt(page, canvas, view, [SunProbe.navalInBox]);
+    expect(fur && isNavalFur(fur)).toBe(true);
+    await tapArt(page, canvas, view, SunProbe.navalInBox);
+    await advance(page, 2_000);
+    const after = await sunState(page);
+    expect(navalIn(after)?.perch).toBe('floor');
+    expect(after.stage).toBe('resting');
+    await advanceUntil(page, (state) => state.stage !== 'resting', PatchTiming.begin);
   });
 
   test('a companion jumping down at the gust lands, startles and stays in the box (review case)', async ({

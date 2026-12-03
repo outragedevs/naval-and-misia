@@ -519,6 +519,8 @@ export type TapResult =
  */
 export interface Tap {
   readonly result: TapResult;
+  /** A request made by tapping the cardboard box, kept with the original tap. */
+  readonly box?: 'enter' | 'leave';
   readonly at: number;
   /**
    * Its place in the order of the child's taps (larger: newer), kept by every
@@ -831,6 +833,20 @@ export interface CatMotion {
    * the floor and out of the other cat's way.
    */
   readonly onSill?: boolean;
+  /** Sitting in the cardboard box or jumping in. */
+  readonly onBox?: boolean;
+}
+
+/** A cat on either perch is no obstacle to a cat moving on the floor. */
+export function offFloor(cat: CatMotion): boolean {
+  return cat.onSill === true || cat.onBox === true;
+}
+
+/** What planTap needs for an optional visit to the cardboard box. */
+export interface BoxPlay {
+  readonly request: Tap['box'];
+  readonly launch: Point;
+  readonly landing: Point | undefined;
 }
 
 export type TapAction =
@@ -840,6 +856,8 @@ export type TapAction =
   | { readonly kind: 'walk'; readonly cat: CatName; readonly target: Point }
   /** The cat walks to `target` below the window, then jumps onto the windowsill. */
   | { readonly kind: 'climb'; readonly cat: CatName; readonly target: Point }
+  /** The cat walks to a safe take-off point and jumps into the cardboard box. */
+  | { readonly kind: 'box-enter'; readonly cat: CatName }
   /**
    * The cat jumps down from the windowsill to `landing`, then the tap `after`
    * is planned again from there (a floor tap: it walks on to the tapped point).
@@ -885,11 +903,16 @@ export interface TapPlan {
 
 /**
  * Whether carrying out `action` keeps the cat's turn: only a walk or a jump
- * does (`walk`, `climb`, `descend`). A reaction, a prop's answer, a kept tap
+ * does (`walk`, `climb`, `box-enter`, `descend`). A reaction, a prop's answer, a kept tap
  * or nothing ends it.
  */
 export function holdsTurn(action: TapAction): boolean {
-  return action.kind === 'walk' || action.kind === 'climb' || action.kind === 'descend';
+  return (
+    action.kind === 'walk' ||
+    action.kind === 'climb' ||
+    action.kind === 'box-enter' ||
+    action.kind === 'descend'
+  );
 }
 
 /**
@@ -917,7 +940,7 @@ export function floorWalkTarget(
   areas: Readonly<Record<CatName, Rect>>,
 ): Point | undefined {
   const them = cats[otherCat(cat)];
-  return walkTarget(point, from, them.onSill === true ? undefined : them.destination, areas[cat]);
+  return walkTarget(point, from, offFloor(them) ? undefined : them.destination, areas[cat]);
 }
 
 /** Walking or in the air: a cat whose motion the other cat waits for. */
@@ -961,14 +984,42 @@ export function planTap(
   cats: Readonly<Record<CatName, CatMotion>>,
   areas: Readonly<Record<CatName, Rect>>,
   sill: Sill,
+  box?: BoxPlay,
 ): TapPlan {
   const me = cats[active];
   const them = cats[otherCat(active)];
-  /** Where the other cat will be on the floor; undefined while it is on the sill. */
-  const theirFloor = them.onSill === true ? undefined : them.destination;
+  /** Where the other cat will be on the floor; undefined while it is on a perch. */
+  const theirFloor = offFloor(them) ? undefined : them.destination;
   /** The active cat must wait: it is in the air, or the other cat moves. */
   const mustWait = me.airborne === true || (!moving(me) && moving(them));
   const none: TapPlan = { active, action: { kind: 'none' } };
+  const wait = (point: Point): TapPlan => ({
+    active,
+    action: { kind: 'wait', cat: active, point, tap },
+  });
+  const descend = (landing: Point | undefined, after = tap): TapPlan =>
+    landing ? { active, action: { kind: 'descend', cat: active, landing, after } } : none;
+  const sillLanding = (): Point | undefined =>
+    walkTarget(sill.floor, me.position, theirFloor, areas[active]);
+
+  if (box?.request === 'enter') {
+    if (me.onBox === true || them.onBox === true) {
+      return none;
+    }
+    if (mustWait) {
+      return wait(box.launch);
+    }
+    return me.onSill === true
+      ? descend(sillLanding())
+      : { active, action: { kind: 'box-enter', cat: active } };
+  }
+  if (box?.request === 'leave') {
+    if (me.onBox !== true) {
+      return none;
+    }
+    return mustWait ? wait(box.launch) : descend(box.landing, { kind: 'none' });
+  }
+
   switch (tap.kind) {
     case 'cat':
       return {
@@ -977,13 +1028,13 @@ export function planTap(
       };
     case 'floor': {
       if (mustWait) {
-        return { active, action: { kind: 'wait', cat: active, point: tap.point, tap } };
+        return wait(tap.point);
       }
       if (me.onSill === true) {
-        const landing = walkTarget(sill.floor, me.position, theirFloor, areas[active]);
-        return landing
-          ? { active, action: { kind: 'descend', cat: active, landing, after: tap } }
-          : none;
+        return descend(sillLanding());
+      }
+      if (me.onBox === true) {
+        return descend(box?.landing);
       }
       const target = floorWalkTarget(tap.point, active, me.position, cats, areas);
       // No allowed spot: an idle cat stays, a walking cat keeps its end point.
@@ -997,7 +1048,10 @@ export function planTap(
         return { active, action: { kind: 'react', cat: active, whileWalking: false } };
       }
       if (mustWait) {
-        return { active, action: { kind: 'wait', cat: active, point: sill.floor, tap } };
+        return wait(sill.floor);
+      }
+      if (me.onBox === true) {
+        return descend(box?.landing);
       }
       const target = walkTarget(sill.floor, me.position, theirFloor, areas[active]);
       if (!target) {

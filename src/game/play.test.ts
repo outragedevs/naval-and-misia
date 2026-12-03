@@ -1430,6 +1430,45 @@ describe('scene 1: props and the windowsill', () => {
 
   const sillTap = { kind: 'prop', prop: 'windowsill', point: { x: 1000, y: 470 } } as const;
 
+  it('lets a visit wait its turn and keeps a second cat out while the box is occupied', () => {
+    const openingTap = { kind: 'prop', prop: 'box', point: { x: 480, y: 550 } } as const;
+    const launch = { x: 506, y: 736 };
+    const visit = { request: 'enter', launch, landing: undefined } as const;
+    const otherMoving = { ...atStart, naval: { ...atStart.naval, walking: true } };
+    expect(planTap(openingTap, 'misia', otherMoving, areas, SILL, visit).action).toEqual({
+      kind: 'wait',
+      cat: 'misia',
+      point: launch,
+      tap: openingTap,
+    });
+    expect(planTap(openingTap, 'misia', atStart, areas, SILL, visit).action).toEqual({
+      kind: 'box-enter',
+      cat: 'misia',
+    });
+    const otherInBox = { ...atStart, naval: { ...resting(openingTap.point), onBox: true } };
+    expect(planTap(openingTap, 'misia', otherInBox, areas, SILL, visit).action).toEqual({
+      kind: 'none',
+    });
+  });
+
+  it('hops out of the box and continues to the floor only if the child tapped there', () => {
+    const boxTap = { kind: 'prop', prop: 'box', point: { x: 480, y: 550 } } as const;
+    const landing = { x: 506, y: 736 };
+    const inBox = { ...atStart, naval: { ...resting(boxTap.point), onBox: true } };
+    const moveTap = { kind: 'floor', point: { x: 650, y: 830 } } as const;
+    expect(
+      planTap(boxTap, 'naval', inBox, areas, SILL, { request: 'leave', launch: landing, landing })
+        .action,
+    ).toEqual({ kind: 'descend', cat: 'naval', landing, after: { kind: 'none' } });
+    expect(
+      planTap(moveTap, 'naval', inBox, areas, SILL, {
+        request: undefined,
+        launch: landing,
+        landing,
+      }).action,
+    ).toEqual({ kind: 'descend', cat: 'naval', landing, after: moveTap });
+  });
+
   it('sends the active cat below the window and up onto the sill', () => {
     const { action } = planTap(sillTap, 'naval', atStart, areas, SILL);
     if (action.kind !== 'climb') {
