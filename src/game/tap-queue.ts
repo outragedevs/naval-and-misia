@@ -50,6 +50,7 @@ export function movesCat(action: TapAction): boolean {
     case 'walk':
     case 'climb':
     case 'box-enter':
+    case 'perch-jump':
     case 'descend':
     case 'wait':
       return true;

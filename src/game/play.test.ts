@@ -1532,6 +1532,36 @@ describe('scene 1: props and the windowsill', () => {
     });
   });
 
+  it('keeps the neighboring roof and shelf clear when the other cat sits there', () => {
+    const roofTap = { kind: 'prop', prop: 'box', point: { x: 510, y: 485 } } as const;
+    const shelfTap = { kind: 'prop', prop: 'shelf', point: { x: 665, y: 346 } } as const;
+    const roof = { ...resting({ x: 471, y: 485 }), elevated: 'box-top' as const };
+    const shelf = { ...resting({ x: 482, y: 340 }), elevated: 'shelf' as const };
+    const roofRequest = { request: 'top', launch: { x: 506, y: 736 }, landing: undefined } as const;
+    expect(
+      planTap(
+        roofTap,
+        'naval',
+        { naval: resting(START.naval), misia: shelf },
+        areas,
+        SILL,
+        roofRequest,
+      ).action.kind,
+    ).toBe('none');
+    expect(
+      planTap(
+        shelfTap,
+        'naval',
+        { naval: { ...resting(SILL.seat), onSill: true }, misia: roof },
+        areas,
+        SILL,
+      ).action.kind,
+    ).toBe('none');
+    expect(
+      planTap(shelfTap, 'naval', { naval: roof, misia: resting(START.misia) }, areas, SILL).action,
+    ).toEqual({ kind: 'perch-jump', cat: 'naval', perch: 'shelf' });
+  });
+
   it('keeps every tap for a cat in the air until it has landed', () => {
     const jumping = {
       naval: {

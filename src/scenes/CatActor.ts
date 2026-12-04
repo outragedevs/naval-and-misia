@@ -8,6 +8,7 @@ import {
   shadowOffset,
   walkDuration,
   type FrontProp,
+  type Perch,
   type Point,
 } from '../game/play';
 import {
@@ -38,12 +39,6 @@ type Activity = 'idle' | 'fidgeting' | 'walking' | 'jumping' | 'reacting' | 'hol
 
 /** Pose a cat rests in between actions. */
 type RestPose = 'stand' | 'sit';
-
-/**
- * Where a cat is: on the floor, up on the windowsill, or hiding in the
- * cardboard box (scene 3 and 4).
- */
-export type Perch = 'floor' | 'sill' | 'box';
 
 /** Timing of the cat's motions in milliseconds. */
 const Timing = {
@@ -99,7 +94,7 @@ export class CatActor {
   /** The pose of the last hold, once it is in it (holds). */
   private held: string | undefined;
   private perch: Perch = 'floor';
-  /** After take-off the cat targets the floor, but the box is busy until it lands. */
+  /** After take-off the cardboard box stays busy until the cat lands elsewhere. */
   private leavingBox = false;
   /** Drawn behind the box's front edge: in the box, or jumping in or out below its rim. */
   private behindRim = false;
@@ -237,7 +232,7 @@ export class CatActor {
 
   /** The box is occupied or one of its jumps is still in progress. */
   reservesBox(): boolean {
-    return this.perch === 'box' || this.leavingBox;
+    return this.perch === 'box' || this.perch === 'box-top' || this.leavingBox;
   }
 
   /** Resting (small idle motions included), so free for a head bump. */
@@ -459,9 +454,10 @@ export class CatActor {
   jumpTo(target: Point, to: Perch, onLand?: () => boolean): void {
     this.interrupt();
     this.activity = 'jumping';
-    const box = to === 'box' || this.perch === 'box';
-    const leavingBox = to === 'floor' && this.perch === 'box';
-    this.leavingBox = leavingBox;
+    const from = this.perch;
+    const box = to === 'box' || from === 'box';
+    const leavingInterior = to === 'floor' && from === 'box';
+    this.leavingBox = (from === 'box' || from === 'box-top') && to !== from;
     this.perch = to;
     this.target = target;
     gameSound.catJumped(this.name);
@@ -472,7 +468,7 @@ export class CatActor {
     // Legs stretched out in the air; its shadow stays on the ground it left.
     this.animateTo(this.pose('walk-a'), Timing.jumpSquash);
     this.view.setShadowVisible(false);
-    const up = to === 'sill';
+    const up = to === 'sill' || to === 'shelf' || (to === 'box-top' && target.y < start.y);
     const rim = boxRim(this.layout);
     const lift = box ? boxJumpLift(start, target, rim) : up ? JUMP_LIFT.up : JUMP_LIFT.down;
     const travel = { t: 0 };
@@ -505,7 +501,7 @@ export class CatActor {
         this.view.setShadowVisible(to !== 'box');
         this.landingSquash();
         this.activity = 'reacting';
-        if (leavingBox) {
+        if (leavingInterior) {
           gameSound.jumpEnded(this.name);
         }
         // Not a leg of a walk: a walk started now is a fresh one, with its

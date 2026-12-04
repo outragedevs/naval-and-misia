@@ -660,6 +660,8 @@ export function boxLaunch(layout: RoomLayout, area: Rect): Stance {
 
 /** A little extra space beyond the cats' row separation for a hop around the companion. */
 const BOX_ROW_CLEARANCE = SAME_ROW + 6;
+/** A roof jump can take off beside the cardboard when the front is blocked. */
+const ROOF_SIDE_REACH = 320;
 
 /**
  * An optional hop uses the same spot as the story, or a nearby spot that
@@ -671,6 +673,7 @@ export function boxApproach(
   launch: Point,
   other: Point | undefined,
   area: Rect,
+  roof?: Point,
 ): WalkRoute | undefined {
   const obstacles = other ? [other] : [];
   const rows = other
@@ -680,18 +683,31 @@ export function boxApproach(
         clampToRect({ x: launch.x, y: other.y - BOX_ROW_CLEARANCE }, area).y,
       ]
     : [launch.y];
-  for (const y of rows) {
-    for (const shift of [0, 20, -20, BOX_LAUNCH_NEAR, -BOX_LAUNCH_NEAR]) {
-      const target = { x: launch.x + shift, y };
-      if (insideRect(area, target) && (!other || !tooClose(target, other))) {
-        const route = walkRoute(from, target, obstacles, area);
-        if (route.reached) {
-          return route;
+  const approach = (columns: readonly number[]): WalkRoute | undefined => {
+    for (const y of rows) {
+      for (const x of columns) {
+        const target = { x, y };
+        if (insideRect(area, target) && (!other || !tooClose(target, other))) {
+          const route = walkRoute(from, target, obstacles, area);
+          if (route.reached) {
+            return route;
+          }
         }
       }
     }
+    return undefined;
+  };
+  const front = approach(
+    [0, 20, -20, BOX_LAUNCH_NEAR, -BOX_LAUNCH_NEAR].map((dx) => launch.x + dx),
+  );
+  if (front || !roof || !other) {
+    return front;
   }
-  return undefined;
+  const sideColumns = (gap: number): number[] =>
+    [other.x - gap, other.x + gap]
+      .filter((x) => Math.abs(x - roof.x) <= ROOF_SIDE_REACH)
+      .sort((a, b) => Math.abs(a - from.x) - Math.abs(b - from.x));
+  return approach(sideColumns(MIN_CAT_GAP + 16)) ?? approach(sideColumns(MIN_CAT_GAP));
 }
 
 /** A free-play hop out prefers landing directly in front, on a clear row. */

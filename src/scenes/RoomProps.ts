@@ -6,6 +6,7 @@ import {
   boxOpeningAt,
   boxPivot,
   boxSpot,
+  boxTopAt,
   cupContact,
   cupFall,
   cupNudge,
@@ -14,6 +15,7 @@ import {
   PROP_SIZE,
   propReaction,
   propRect,
+  shelfSpot,
   sillSpot,
   yarnContact,
   yarnRoll,
@@ -21,7 +23,7 @@ import {
   yarnStart,
   YARN_BALL,
   type CupPlace,
-  type PropId,
+  type MovingProp,
   type PropReaction,
   type PropSpot,
 } from '../game/props';
@@ -55,9 +57,6 @@ const CUP_TIP_DEGREES = -82;
 /** The toy's joint on its SVG, and where that joint sits on the box drawing. */
 const BOX_TAIL = { joint: { x: 39, y: 139 }, anchor: { x: 102, y: 175 } } as const;
 
-/** The props that move when tapped. */
-type MovingProp = Exclude<PropId, 'windowsill'>;
-
 /** The props' images this class moves; the scene creates and places them. */
 export interface PropImages {
   readonly yarn: Phaser.GameObjects.Image;
@@ -67,6 +66,7 @@ export interface PropImages {
   readonly boxTail: Phaser.GameObjects.Image;
   /** Never moved; its depth decides taps where a cat overlaps it. */
   readonly windowsill: Phaser.GameObjects.Image;
+  readonly shelf: Phaser.GameObjects.Image;
 }
 
 function size(name: string): { width: number; height: number } {
@@ -160,6 +160,11 @@ export class RoomProps {
     return boxOpeningAt(this.layout, this.masks, point, this.images.box.rotation, this.boxShift());
   }
 
+  /** The roof uses the same rotation and shift as the opening. */
+  boxTopAt(point: Point): boolean {
+    return boxTopAt(this.layout, point, this.images.box.rotation, this.boxShift());
+  }
+
   /** Settle the toy early as a cat jumps in or both cats fall asleep. */
   steadyBox(): void {
     if (this.boxTween) {
@@ -188,6 +193,7 @@ export class RoomProps {
         this.boxShift(),
       ),
       sillSpot(this.layout, this.masks, this.images.windowsill.depth),
+      shelfSpot(this.layout, this.masks, this.images.shelf.depth),
     ];
   }
 

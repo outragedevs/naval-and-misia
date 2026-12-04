@@ -21,7 +21,8 @@ import { artSafeArea, asidePosition, propPosition, roomProps } from './room';
 import type { DrawnPart } from './shape';
 
 /** The props that answer a tap in scene 1. */
-export type PropId = 'yarn' | 'cup' | 'windowsill' | 'box';
+export type MovingProp = 'yarn' | 'cup' | 'box';
+export type PropId = MovingProp | 'windowsill' | 'shelf';
 
 /**
  * Size of every prop drawing in art units: the `width` and `height` of its
@@ -548,6 +549,34 @@ const BOX_OPENING = [
   { x: 16, y: 167 },
 ] as const;
 
+/** Unrotate a tap around the box's wobble pivot, then express it in the SVG. */
+function boxLocalPoint(layout: RoomLayout, point: Point, angle: number, shift: number): Point {
+  const box = propRect(layout, 'box');
+  const pivot = boxPivot(layout);
+  const cos = Math.cos(angle);
+  const sin = Math.sin(angle);
+  const x = point.x - pivot.x - shift;
+  const y = point.y - pivot.y;
+  return {
+    x: pivot.x - box.x + x * cos + y * sin,
+    y: pivot.y - box.y - x * sin + y * cos,
+  };
+}
+
+/** The painted roof and a finger's margin above it, clear of the cardboard front. */
+export function boxTopAt(layout: RoomLayout, point: Point, angle = 0, shift = 0): boolean {
+  const { x, y } = boxLocalPoint(layout, point, angle, shift);
+  // The roof's front edge ends at (194, 29); its right edge slopes back to (223, 9).
+  const edge = x <= 194 ? 19 + (10 * x) / 194 : 29 - (20 * (x - 194)) / 29;
+  return x >= 0 && x <= 223 && y >= -BOX_TOUCH_MARGIN && y <= edge;
+}
+
+/** Where both cats' paws sit on the roof without covering the cup. */
+export function boxTopSeat(layout: RoomLayout): Point {
+  const { x, y } = propRect(layout, 'box');
+  return { x: x + 81, y: y + 15 };
+}
+
 /** Whether a tap lands on the opening, clear of the separate front lip. */
 export function boxOpeningAt(
   layout: RoomLayout,
@@ -557,15 +586,7 @@ export function boxOpeningAt(
   shift = 0,
 ): boolean {
   const box = propRect(layout, 'box');
-  const pivot = boxPivot(layout);
-  const cos = Math.cos(angle);
-  const sin = Math.sin(angle);
-  const x = point.x - pivot.x - shift;
-  const y = point.y - pivot.y;
-  const local = {
-    x: pivot.x - box.x + x * cos + y * sin,
-    y: pivot.y - box.y - x * sin + y * cos,
-  };
+  const local = boxLocalPoint(layout, point, angle, shift);
   const [topLeft, topRight, bottomRight, bottomLeft] = BOX_OPENING;
   const inside = (a: Point, b: Point): boolean =>
     (b.x - a.x) * (local.y - a.y) >= (b.y - a.y) * (local.x - a.x);
@@ -587,6 +608,30 @@ export function boxOpeningAt(
       (local.y + box.y - lip.y) / lip.height,
     )
   );
+}
+
+/** The shelf has room to the left of the upright cup for either cat facing right. */
+export function shelfSeat(layout: RoomLayout): Point {
+  const { x, y } = propRect(layout, 'shelf');
+  return { x: x + 55, y: y + 3 };
+}
+
+/** Step down beside the box rather than across its opening from directly above. */
+export function shelfFloor(layout: RoomLayout): Point {
+  const box = propRect(layout, 'box');
+  return { x: box.x + box.width + PROP_TOUCH_MARGIN, y: FLOOR_TOP };
+}
+
+/** The shelf's painted board and supports, with room for a small finger around them. */
+export function shelfSpot(layout: RoomLayout, masks: PartMasks, depth?: number): PropSpot {
+  const rect = propRect(layout, 'shelf');
+  return {
+    id: 'shelf',
+    art: [placedPart('shelf', depth ?? layout.props.shelf?.z ?? 0, masks, rect, { x: 0, y: 0 })],
+    masks,
+    bounds: rect,
+    target: padded(rect, BOX_TOUCH_MARGIN),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -665,6 +710,7 @@ export const TAPPABLE_DRAWINGS = [
   'box',
   'box-front',
   'windowsill',
+  'shelf',
 ] as const;
 
 /**
@@ -767,10 +813,7 @@ export type PropReaction =
  * one lets the tap pass softly. The cup never breaks and stays on the floor
  * once it fell (until the room starts again).
  */
-export function propReaction(
-  prop: Exclude<PropId, 'windowsill'>,
-  states: PropStates,
-): PropReaction {
+export function propReaction(prop: MovingProp, states: PropStates): PropReaction {
   switch (prop) {
     case 'yarn':
       return { kind: 'yarn-roll' };
