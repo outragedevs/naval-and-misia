@@ -12,6 +12,7 @@ import {
   startedOneOf,
 } from './audio';
 import { captureGame, pauseClock, runUntilWakeUpOver, wakeProgress } from './game';
+import { stepKitchenClock as step, withoutKitchenRendering } from './kitchen-clock';
 
 const PORTRAIT = { width: 390, height: 844 };
 const LANDSCAPE = { width: 844, height: 390 };
@@ -22,7 +23,6 @@ interface SceneProbe {
   readonly sys: {
     isActive(): boolean;
     isSleeping(): boolean;
-    setVisible(visible: boolean): void;
   };
   readonly playClock?: { now(): number };
   readonly story?: { readonly index: number };
@@ -61,16 +61,12 @@ interface GameProbe {
 }
 
 /** Read the real scenes without adding a production debug API. */
-async function state(page: Page, visible?: boolean) {
-  return page.evaluate((on) => {
+async function state(page: Page) {
+  return page.evaluate(() => {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Read the running scenes' test-only view.
     const game = Reflect.get(window, 'capturedGame') as GameProbe | undefined;
     const room = game?.scene.getScene('Room');
     const kitchen = game?.scene.getScene('Kitchen');
-    if (on !== undefined) {
-      room?.sys.setVisible(on && room.sys.isActive());
-      kitchen?.sys.setVisible(on && kitchen.sys.isActive());
-    }
     return {
       living: room?.sys.isActive() === true,
       kitchen: kitchen?.sys.isActive() === true,
@@ -96,7 +92,7 @@ async function state(page: Page, visible?: boolean) {
       naval: kitchen?.cats?.naval.position,
       misia: kitchen?.cats?.misia.position,
     };
-  }, visible);
+  });
 }
 
 /** Both rooms centre the same safe art area in the viewport. */
@@ -110,14 +106,6 @@ async function tap(page: Page, { x, y }: { x: number; y: number }): Promise<void
     viewport.width / 2 + (x - 1000) * scale,
     viewport.height / 2 + (y - 500) * scale,
   );
-}
-
-/** Advance both scene clocks without paying for every software-rendered frame. */
-async function step(page: Page, ms: number): Promise<void> {
-  await state(page, false);
-  await page.clock.runFor(ms);
-  await state(page, true);
-  await page.clock.runFor(20);
 }
 
 /** Toy lines are recorded separately from story narration. */
@@ -207,9 +195,8 @@ for (const viewport of [PORTRAIT, LANDSCAPE]) {
     });
     await tap(page, { x: 680, y: 720 });
     expect(await wakeProgress(page)).toMatchObject({ stage: 'waking', held: false });
-    await state(page, false);
-    await runUntilWakeUpOver(page);
-    await step(page, 0);
+    await withoutKitchenRendering(page, () => runUntilWakeUpOver(page));
+    await page.clock.runFor(20);
     await tap(page, { x: 1110, y: 870 });
     await step(page, 2700);
     const before = await state(page);
@@ -503,16 +490,17 @@ test('a replaced swat leaves the other-cat invitation for the first real roll', 
   await tap(page, { x: before.naval.x, y: before.naval.y - 80 });
   expect(await state(page)).toMatchObject({ active: 'naval', armed: 'naval' });
   await tap(page, nut);
-  await expect
-    .poll(
-      async () => {
-        await step(page, 100);
-        const { rolling, chestnutTurn } = await state(page);
-        return { rolling, chestnutTurn };
-      },
-      { intervals: [30], timeout: 8_000 },
-    )
-    .toEqual({ rolling: true, chestnutTurn: 'misia' });
+  const firstRoll = await withoutKitchenRendering(page, async () => {
+    let current = await state(page);
+    for (let elapsed = 0; elapsed < 3_000 && !current.rolling; elapsed += 100) {
+      // oxlint-disable-next-line no-await-in-loop -- Sample each step of the stopped clock.
+      await page.clock.runFor(100);
+      // oxlint-disable-next-line no-await-in-loop -- Check the first roll before it finishes.
+      current = await state(page);
+    }
+    return current;
+  });
+  expect(firstRoll).toMatchObject({ rolling: true, chestnutTurn: 'misia' });
 });
 
 test('keeps one explicitly requested swat for the other cat while the chestnut rolls', async ({

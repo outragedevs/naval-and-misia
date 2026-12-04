@@ -3,6 +3,7 @@ import { KITCHEN_PATH } from '../playwright.config';
 import { SAFE_HEIGHT, SAFE_WIDTH } from '../src/game/layout';
 import { TEST_HOOK_PARAM } from '../src/test-hook';
 import { captureGame, pauseClock } from './game';
+import { stepKitchenClock as step } from './kitchen-clock';
 
 type Point = { readonly x: number; readonly y: number };
 type CatProbe = {
@@ -13,7 +14,7 @@ type CatProbe = {
   facing(): number;
 };
 type SceneProbe = {
-  readonly sys: { isActive(): boolean; setVisible(visible: boolean): void };
+  readonly sys: { isActive(): boolean };
   readonly cats?: Readonly<Record<'naval' | 'misia', CatProbe>>;
   readonly nut?: Point & { readonly rotation: number };
   readonly active?: string;
@@ -32,16 +33,12 @@ const LANDSCAPE = { width: 844, height: 390 };
 
 test.use({ hasTouch: true, isMobile: true, deviceScaleFactor: 3 });
 
-async function state(page: Page, visible?: boolean) {
-  return page.evaluate((on) => {
+async function state(page: Page) {
+  return page.evaluate(() => {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Read the real scenes with the E2E capture hook.
     const game = Reflect.get(window, 'capturedGame') as GameProbe | undefined;
     const room = game?.scene.getScene('Room');
     const kitchen = game?.scene.getScene('Kitchen');
-    if (on !== undefined) {
-      room?.sys.setVisible(on && room.sys.isActive());
-      kitchen?.sys.setVisible(on && kitchen.sys.isActive());
-    }
     const [naval, misia] = (['naval', 'misia'] as const).map((name) => {
       const cat = kitchen?.cats?.[name];
       return (
@@ -65,7 +62,7 @@ async function state(page: Page, visible?: boolean) {
       inRoom: room?.sys.isActive() === true,
       inKitchen: kitchen?.sys.isActive() === true,
     };
-  }, visible);
+  });
 }
 
 async function tap(page: Page, { x, y }: Point): Promise<void> {
@@ -78,13 +75,6 @@ async function tap(page: Page, { x, y }: Point): Promise<void> {
     viewport.width / 2 + (x - 1000) * scale,
     viewport.height / 2 + (y - 500) * scale,
   );
-}
-
-async function step(page: Page, ms: number): Promise<void> {
-  await state(page, false);
-  await page.clock.runFor(ms);
-  await state(page, true);
-  await page.clock.runFor(20);
 }
 
 async function enterKitchen(page: Page): Promise<void> {

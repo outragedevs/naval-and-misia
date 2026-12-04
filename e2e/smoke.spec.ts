@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, type Locator, type Page } from '@playwright/test';
 import { KITCHEN_PATH, type RendererMetadata } from '../playwright.config';
 import { GlassesTiming, longestWait } from '../src/game/glasses';
-import { FREE_PLAY_STRETCH, YARN_INVITE_GAP_MS } from '../src/game/story';
+import { FREE_PLAY_STRETCH, YARN_INVITE_GAP_MS, YARN_INVITE_IDLE_MS } from '../src/game/story';
 import { longestBowlWait } from '../src/game/bowl';
 import { NightShow } from '../src/game/night';
 import { CATCHES, longestPatchWait, PatchTiming } from '../src/game/patch';
@@ -1114,13 +1114,14 @@ test.describe('free cat play: the room answers taps', () => {
         return ball && { x: ball.x, y: ball.y, angle: ball.angle };
       });
     const start = await yarn();
-    await expect
-      .poll(async () => {
-        await advance(page, 48);
-        return page.evaluate(() => window.e2eYarnHints?.rock ?? -1);
-      }, STEPPED_POLL)
-      .toBeGreaterThan(0);
-    expect(await yarn()).toMatchObject({ x: start?.x, y: start?.y });
+    // Let the idle stretch pass with drawing off. Sample a frame near the
+    // start of the short rock so the tap still lands during the motion.
+    await advanceToFreePlay(page, YARN_INVITE_IDLE_MS - 120);
+    expect(await page.evaluate(() => window.e2eYarnHints?.rock)).toBe(-1);
+    await advanceToFreePlay(page, YARN_INVITE_IDLE_MS + 120);
+    const rocking = await yarn();
+    expect(Math.abs(rocking?.angle ?? 0)).toBeGreaterThan(1);
+    expect(rocking).toMatchObject({ x: start?.x, y: start?.y });
     await tapArt(page, canvas, view, Probe.yarnTop);
     expect(
       await page.evaluate(() => {
