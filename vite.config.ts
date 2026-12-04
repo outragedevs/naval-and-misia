@@ -69,6 +69,8 @@ const SOUND_INDEX_MODULE = 'virtual:sound-index';
 function kitchenPreview(): Plugin {
   const module = 'virtual:kitchen-art';
   const resolved = `\0${module}`;
+  const shelfModule = 'virtual:room-shelf';
+  const resolvedShelf = `\0${shelfModule}`;
   let enabled = false;
   return {
     name: 'kitchen-preview',
@@ -84,9 +86,13 @@ function kitchenPreview(): Plugin {
       };
     },
     resolveId(id) {
-      return id === module ? resolved : undefined;
+      return id === module || id === shelfModule ? `\0${id}` : undefined;
     },
     load(id) {
+      if (id === resolvedShelf) {
+        const path = enabled ? '/art/kitchen/living-room-shelf.svg' : '/art/room/props/shelf.svg';
+        return `export { default } from '${path}?no-inline';`;
+      }
       if (id !== resolved) {
         return undefined;
       }

@@ -3,6 +3,7 @@ import type { CatName, RoomLayout } from '../game/art';
 import {
   catBodyDepth,
   catDepth,
+  FLOOR_TOP,
   jumpPoint,
   rigAnchor,
   shadowOffset,
@@ -149,6 +150,7 @@ export class CatActor {
     private readonly layout: RoomLayout,
     private readonly fronts: readonly FrontProp[],
     private readonly reducedMotion: boolean,
+    private readonly floorTop = FLOOR_TOP,
   ) {
     for (const [poseName, pose] of Object.entries(poses)) {
       this.poses[poseName] = resolvePose(rig, pose);
@@ -240,6 +242,11 @@ export class CatActor {
     return this.activity === 'idle' || this.activity === 'fidgeting';
   }
 
+  /** Showing a pose or happy expression that a second hint would overlap. */
+  isReacting(): boolean {
+    return this.activity === 'reacting' || this.cheering;
+  }
+
   /**
    * The depth the cat is drawn and hit at (see catBodyDepth). In the box
    * (and on its way in or out, until its paws clear the rim, behindRim) its
@@ -249,7 +256,7 @@ export class CatActor {
   depth(): number {
     return this.behindRim
       ? catDepth(this.layout, this.position.y, this.fronts)
-      : catBodyDepth(this.layout, this.position.y, this.fronts);
+      : catBodyDepth(this.layout, this.position.y, this.fronts, this.floorTop);
   }
 
   private pose(name: string): PoseState {

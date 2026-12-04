@@ -251,6 +251,12 @@ const SILL = windowsill(ROOM_LAYOUT);
 const BOX_TOP = boxTopSeat(ROOM_LAYOUT);
 const SHELF = shelfSeat(ROOM_LAYOUT);
 const SHELF_FLOOR = shelfFloor(ROOM_LAYOUT);
+const SHELF_TOUCH = KITCHEN_PREVIEW
+  ? {
+      paintedWidth: KITCHEN_LAYOUT.livingRoomShelf.paintedWidth,
+      maxRight: KITCHEN_LAYOUT.livingRoomDoor.x - 1,
+    }
+  : undefined;
 
 /** Each cat's walk area. */
 const AREAS: Readonly<Record<CatName, ReturnType<typeof walkArea>>> = {
@@ -871,6 +877,7 @@ export class RoomScene extends Phaser.Scene {
       propMasks,
       reducedMotion,
       () => this.hiding === undefined && this.boxOccupant() === undefined,
+      SHELF_TOUCH,
     );
     this.cats = CAT_NAMES.map(
       (name) =>
@@ -1746,7 +1753,7 @@ export class RoomScene extends Phaser.Scene {
       (!painted || painted.depth < KITCHEN_DOOR_DEPTH)
     ) {
       this.sys.sleep();
-      this.scene.run(SceneKey.Kitchen);
+      this.scene.run(SceneKey.Kitchen, { masks: this.masks });
       return;
     }
     const tapped = resolveTap(point, cats, props, others);

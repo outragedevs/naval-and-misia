@@ -10,3 +10,9 @@ declare module 'virtual:kitchen-art' {
   export const exit: string;
   export const chestnut: string;
 }
+
+/** The living room shelf URL for the active build. */
+declare module 'virtual:room-shelf' {
+  const url: string;
+  export default url;
+}

@@ -3,6 +3,7 @@
  * build emits them with hashed names under the configured base path.
  * `no-inline` keeps every file a real asset instead of a data URI.
  */
+import shelfUrl from 'virtual:room-shelf';
 import { EXPORT_DIR, type CharacterName } from '../game/art';
 
 const roomSvgs = import.meta.glob<string>(
@@ -10,6 +11,7 @@ const roomSvgs = import.meta.glob<string>(
     '../../art/room/bg/room-bg.svg',
     '../../art/room/light/light-*.svg',
     '../../art/room/props/*.svg',
+    '!../../art/room/props/shelf.svg',
   ],
   { eager: true, query: '?no-inline', import: 'default' },
 );
@@ -29,7 +31,7 @@ function lookup(table: Record<string, string>, path: string): string {
 
 /** URL of a room SVG, e.g. `roomUrl('props/rug.svg')`. */
 export function roomUrl(path: string): string {
-  return lookup(roomSvgs, `../../art/room/${path}`);
+  return path === 'props/shelf.svg' ? shelfUrl : lookup(roomSvgs, `../../art/room/${path}`);
 }
 
 /** URL of a character's part texture, given the `image` path from its rig.json. */

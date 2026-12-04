@@ -154,6 +154,15 @@ export class RigView {
     this.shadow.setVisible(visible);
   }
 
+  /** Kitchen free play marks the selected cat on its ordinary floor shadow. */
+  setFocus(focused: boolean, readyToSwat = false): void {
+    if (focused) {
+      this.shadow.setStrokeStyle(readyToSwat ? 5 : 3, 0x865635, 0.9);
+    } else {
+      this.shadow.setStrokeStyle();
+    }
+  }
+
   /** 1 faces right (as drawn), -1 faces left. */
   setFacing(facing: 1 | -1): void {
     this.facing = facing;

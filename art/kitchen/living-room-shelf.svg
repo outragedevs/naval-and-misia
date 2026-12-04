@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="262" height="53" viewBox="0 0 262 53">
+  <!-- The original canvas keeps the wall mount in place. The shorter board
+       and the right bracket end before the kitchen door's casing. -->
+  <g fill="#986749">
+    <rect x="20" y="10" width="19" height="40" rx="6"/>
+    <rect x="147" y="10" width="19" height="40" rx="6"/>
+  </g>
+  <g fill="#bd895e">
+    <path d="M21 20H66L34 44Z"/>
+    <path d="M124 20H167V43Z"/>
+    <rect width="182" height="18" rx="7"/>
+  </g>
+  <rect x="1" width="180" height="7" rx="4" fill="#dab18a"/>
+</svg>

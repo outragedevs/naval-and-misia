@@ -26,6 +26,7 @@ import {
   type MovingProp,
   type PropReaction,
   type PropSpot,
+  type ShelfTouch,
 } from '../game/props';
 import { PendingCompletions } from '../game/completions';
 import { BOX_TAIL_DRAWING } from '../game/room';
@@ -117,6 +118,7 @@ export class RoomProps {
     private readonly reducedMotion: boolean,
     /** The toy stays hidden while the story reserves the box for the companion. */
     private readonly toyTailAvailable: () => boolean,
+    private readonly shelfTouch?: ShelfTouch,
   ) {
     // The yarn turns around its ball, the cup around its middle, the box and
     // its front edge together around the middle of the box's bottom edge.
@@ -193,7 +195,7 @@ export class RoomProps {
         this.boxShift(),
       ),
       sillSpot(this.layout, this.masks, this.images.windowsill.depth),
-      shelfSpot(this.layout, this.masks, this.images.shelf.depth),
+      shelfSpot(this.layout, this.masks, this.images.shelf.depth, this.shelfTouch),
     ];
   }
 

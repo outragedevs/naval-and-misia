@@ -7,14 +7,17 @@
     "top": "#f6e8cd",
     "bottom": "#dfbf9d"
   },
+  "livingRoomShelf": {
+    "paintedWidth": 182
+  },
   "livingRoomDoor": {
     "file": "door-to-kitchen.svg",
     "room": "living-room",
-    "x": 620,
+    "x": 628,
     "y": 170,
     "width": 150,
     "height": 444,
-    "threshold": [700, 608]
+    "threshold": [708, 608]
   },
   "kitchenDoor": {
     "file": "door-to-living-room.svg",

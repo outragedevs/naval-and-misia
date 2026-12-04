@@ -101,8 +101,10 @@ during a reaction are kept or pass softly; nothing can get stuck.
 ## Kitchen prototype
 
 The [kitchen preview](https://i.shr.al/kuchnia/) opens in the living room.
-Tap the open doorway between the cup shelf and the window to visit the kitchen.
-Tap the chestnut by Naval's paw to send it to Misia, who rolls it back.
+Tap the open doorway to visit the kitchen.
+Tap Naval or Misia, then tap a spot on the floor to walk there.
+To roll the chestnut, tap a cat and then the chestnut. Choose the other cat
+and tap the chestnut again to keep playing.
 Use the kitchen doorway to resume the living room where you left it.
 The prototype runs without sound.
 
