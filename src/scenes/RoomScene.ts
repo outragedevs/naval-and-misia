@@ -13,7 +13,13 @@ import {
 } from '../game/art';
 import type { Layout } from '../game/layout';
 import { MAX_RENDER_SCALE } from '../game/layout';
-import { doorHit, KITCHEN_DOOR_DEPTH, KITCHEN_LAYOUT, KITCHEN_PREVIEW } from '../game/kitchen';
+import {
+  doorHit,
+  KITCHEN_DOOR_DEPTH,
+  KITCHEN_ENABLED,
+  KITCHEN_LAYOUT,
+  KITCHEN_PREVIEW,
+} from '../game/kitchen';
 import {
   canHeadbump,
   catBodyBox,
@@ -256,7 +262,7 @@ const SILL = windowsill(ROOM_LAYOUT);
 const BOX_TOP = boxTopSeat(ROOM_LAYOUT);
 const SHELF = shelfSeat(ROOM_LAYOUT);
 const SHELF_FLOOR = shelfFloor(ROOM_LAYOUT);
-const SHELF_TOUCH = KITCHEN_PREVIEW
+const SHELF_TOUCH = KITCHEN_ENABLED
   ? {
       paintedWidth: KITCHEN_LAYOUT.livingRoomShelf.paintedWidth,
       maxRight: KITCHEN_LAYOUT.livingRoomDoor.x - 1,
@@ -636,7 +642,7 @@ export class RoomScene extends Phaser.Scene {
     ]);
     const scale = this.textureScale;
     this.load.svg(Key.background, roomUrl('bg/room-bg.svg'), { scale });
-    if (KITCHEN_PREVIEW) {
+    if (KITCHEN_ENABLED) {
       loadKitchenArt(this.load, scale);
     }
     for (const light of LIGHTS) {
@@ -777,7 +783,7 @@ export class RoomScene extends Phaser.Scene {
         scale: this.textureScale,
       }),
     ];
-    this.kitchenDoorReady = KITCHEN_PREVIEW && kitchenArtReady(this.textures);
+    this.kitchenDoorReady = KITCHEN_ENABLED && kitchenArtReady(this.textures);
     if (this.kitchenDoorReady) {
       const { x, y, width, height } = KITCHEN_LAYOUT.livingRoomDoor;
       this.add
@@ -1117,7 +1123,7 @@ export class RoomScene extends Phaser.Scene {
       }
     }
     this.registry.events.on(LAYOUT_EVENT, this.onLayoutChange);
-    if (KITCHEN_PREVIEW) {
+    if (KITCHEN_ENABLED) {
       this.events.on(Phaser.Scenes.Events.WAKE, this.resumeWalkSounds);
     }
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
@@ -1238,7 +1244,7 @@ export class RoomScene extends Phaser.Scene {
   };
 
   private readonly releaseTextures = (): void => {
-    if (KITCHEN_PREVIEW) {
+    if (KITCHEN_ENABLED) {
       this.scene.stop(SceneKey.Kitchen);
       removeKitchenArt(this.textures);
     }
@@ -1769,7 +1775,7 @@ export class RoomScene extends Phaser.Scene {
 
   private readonly onTap = (pointer: Phaser.Input.Pointer): void => {
     // Only a tap or its primary-click equivalent plays; touch reports button 0.
-    if (pointer.button !== 0 || (KITCHEN_PREVIEW && !this.sys.isActive())) {
+    if (pointer.button !== 0 || (KITCHEN_ENABLED && !this.sys.isActive())) {
       return;
     }
     const now = this.playClock.now();

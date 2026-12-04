@@ -55,15 +55,21 @@ async function buildInto({
   outDir,
   publicDir,
   outputDir,
+  base,
+  mode,
 }: {
   outDir: string;
   publicDir?: string;
   outputDir?: string;
+  base?: string;
+  mode?: string;
 }): Promise<void> {
   await build({
     root: ROOT,
     configFile: join(ROOT, 'vite.config.ts'),
     logLevel: 'silent',
+    ...(base === undefined ? {} : { base }),
+    ...(mode === undefined ? {} : { mode }),
     ...(publicDir === undefined ? {} : { publicDir }),
     build: {
       outDir,
@@ -158,6 +164,31 @@ describe('precache list of a build', () => {
   it('leaves out files that were already in the output directory', () => {
     expect(paths.filter((path) => path.startsWith('other/') || path === 'stray.txt')).toEqual([]);
   });
+});
+
+describe('kitchen in the full game', () => {
+  it('precaches the kitchen at the origin root without changing the classic build', async () => {
+    const { dir, remove } = tempDir('full-game');
+    try {
+      const full = join(dir, 'full');
+      const classic = join(dir, 'classic');
+      const publicDir = join(dir, 'public');
+      await buildInto({ outDir: full, publicDir, base: '/', mode: 'full' });
+      await buildInto({ outDir: classic, publicDir, base: '/' });
+      const kitchenPath = /^assets\/(kitchen-bg|door-to-kitchen|door-to-living-room|chestnut)-/;
+      expect(
+        precachedPaths(join(full, 'sw.js')).filter((path) => kitchenPath.test(path)),
+      ).toHaveLength(4);
+      expect(
+        precachedPaths(join(classic, 'sw.js')).filter((path) => kitchenPath.test(path)),
+      ).toEqual([]);
+      expect(readFileSync(join(full, 'index.html'), 'utf8')).toContain(
+        'href="/manifest.webmanifest"',
+      );
+    } finally {
+      remove();
+    }
+  }, 60_000);
 });
 
 describe('precache list with a symlink in the public folder', () => {

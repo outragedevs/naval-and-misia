@@ -14,7 +14,9 @@ import {
 } from './play';
 import { floorDepth, insideRect, rollTravel } from './props';
 
-/** Only the prototype build puts a doorway in the living room. */
+/** The full game and kitchen preview both put a doorway in the living room. */
+export const KITCHEN_ENABLED = import.meta.env.KITCHEN_ENABLED;
+/** The preview keeps the living room's keepsake in memory for this visit. */
 export const KITCHEN_PREVIEW = import.meta.env.KITCHEN_PREVIEW;
 export { kitchenLayout as KITCHEN_LAYOUT };
 

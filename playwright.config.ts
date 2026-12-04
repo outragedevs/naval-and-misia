@@ -35,6 +35,9 @@ export const NO_AUDIO = process.env.E2E_NO_AUDIO === '1';
  */
 export const E2E_OUT_DIR = NO_AUDIO ? '.e2e-dist-no-audio' : '.e2e-dist';
 
+/** Served at a separate test origin's root by the full-game test. */
+export const E2E_FULL_GAME_DIR = `${E2E_OUT_DIR}/full-game`;
+
 /**
  * Vite empties the out folder before a build, reading it as a directory: a
  * link there would have it empty whatever the link leads to. So the run
@@ -113,11 +116,13 @@ export default defineConfig({
     // (`/` and `/other/`), as e2e/pwa.spec.ts needs. It runs after the root
     // build, whose precache list therefore does not include it. `--base`
     // instead of a BASE_PATH=… prefix, which cmd.exe does not understand. The
-    // kitchen prototype has its own scope too.
+    // kitchen preview has its own scope too. A separate static host serves
+    // E2E_FULL_GAME_DIR for the full-game test at its own origin root.
     command: [
       `npm run build -- --base / --outDir ${E2E_OUT_DIR}`,
       `npx vite build --base ${SUB_PATH} --outDir ${E2E_OUT_DIR}${SUB_PATH}`,
       `npx vite build --base ${KITCHEN_PATH} --outDir ${E2E_OUT_DIR}${KITCHEN_PATH}`,
+      `npm run build:full -- --outDir ${E2E_FULL_GAME_DIR}`,
       `npm run preview -- --base / --outDir ${E2E_OUT_DIR} --host 127.0.0.1 --port ${PORT} --strictPort`,
     ].join(' && '),
     url: BASE_URL,
