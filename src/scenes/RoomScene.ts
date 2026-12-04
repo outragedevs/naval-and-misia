@@ -13,6 +13,7 @@ import {
 } from '../game/art';
 import type { Layout } from '../game/layout';
 import { MAX_RENDER_SCALE } from '../game/layout';
+import { doorHit, KITCHEN_DOOR_DEPTH, KITCHEN_LAYOUT, KITCHEN_PREVIEW } from '../game/kitchen';
 import {
   canHeadbump,
   catBodyBox,
@@ -223,6 +224,7 @@ import { paintedAt } from '../game/shape';
 import { readPartMasks, readTextureMasks } from './masks';
 import { atlasKey, viewOf, partTextureKey } from './RigView';
 import { SceneKey } from './keys';
+import { kitchenArtReady, kitchenKey, loadKitchenArt, removeKitchenArt } from './kitchen-art';
 import { gameSound } from '../sound/sound';
 
 const LAYOUT_EVENT = `changedata-${LAYOUT_KEY}`;
@@ -591,6 +593,9 @@ export class RoomScene extends Phaser.Scene {
   private maxTextureSide = 0;
   /** Texture pixels per art unit the room SVGs are rasterised at. */
   private textureScale = WANTED_TEXTURE_SCALE;
+  private kitchenDoorReady = false;
+  /** The prototype can finish a day without changing the main game's keepsake. */
+  private prototypeKeepsake = false;
 
   constructor() {
     super(SceneKey.Room);
@@ -620,6 +625,9 @@ export class RoomScene extends Phaser.Scene {
     ]);
     const scale = this.textureScale;
     this.load.svg(Key.background, roomUrl('bg/room-bg.svg'), { scale });
+    if (KITCHEN_PREVIEW) {
+      loadKitchenArt(this.load, scale);
+    }
     for (const light of LIGHTS) {
       if (!LATE_LIGHTS.has(light)) {
         this.loadLight(light);
@@ -758,6 +766,15 @@ export class RoomScene extends Phaser.Scene {
         scale: this.textureScale,
       }),
     ];
+    this.kitchenDoorReady = KITCHEN_PREVIEW && kitchenArtReady(this.textures);
+    if (this.kitchenDoorReady) {
+      const { x, y, width, height } = KITCHEN_LAYOUT.livingRoomDoor;
+      this.add
+        .image(x, y, kitchenKey('entry'))
+        .setOrigin(0, 0)
+        .setDisplaySize(width, height)
+        .setDepth(KITCHEN_DOOR_DEPTH);
+    }
     // Every light, cross-faded in scenes 3, 5 and 7; the room opens in the morning's.
     this.light = START_LIGHT;
     this.lightTween = undefined;
@@ -923,7 +940,7 @@ export class RoomScene extends Phaser.Scene {
       ROOM_LAYOUT,
       propMasks,
       reducedMotion,
-      hasKeepsake(() => window.localStorage),
+      KITCHEN_PREVIEW ? this.prototypeKeepsake : hasKeepsake(() => window.localStorage),
     );
     this.seated = undefined;
     this.scripted = new Set();
@@ -1204,6 +1221,10 @@ export class RoomScene extends Phaser.Scene {
   };
 
   private readonly releaseTextures = (): void => {
+    if (KITCHEN_PREVIEW) {
+      this.scene.stop(SceneKey.Kitchen);
+      removeKitchenArt(this.textures);
+    }
     for (const key of roomTextureKeys()) {
       if (this.textures.exists(key)) {
         this.textures.remove(key);
@@ -1472,7 +1493,11 @@ export class RoomScene extends Phaser.Scene {
           this.keepsake?.set();
           break;
         case 'keepsake-remember':
-          rememberKeepsake(() => window.localStorage);
+          if (KITCHEN_PREVIEW) {
+            this.prototypeKeepsake = true;
+          } else {
+            rememberKeepsake(() => window.localStorage);
+          }
           break;
         case 'helenka-leave':
           helenka?.leave();
@@ -1687,7 +1712,7 @@ export class RoomScene extends Phaser.Scene {
 
   private readonly onTap = (pointer: Phaser.Input.Pointer): void => {
     // Only a tap or its primary-click equivalent plays; touch reports button 0.
-    if (pointer.button !== 0) {
+    if (pointer.button !== 0 || (KITCHEN_PREVIEW && !this.sys.isActive())) {
       return;
     }
     // Every touch-down is a tap of its own, judged against the frame on
@@ -1715,6 +1740,15 @@ export class RoomScene extends Phaser.Scene {
     const others = [...this.helenkaArt(), ...this.furniture, ...(this.keepsake?.spots() ?? [])];
     // What is painted under the finger, if anything is.
     const painted = drawnHit(point, cats, props, others);
+    if (
+      this.kitchenDoorReady &&
+      doorHit(point, KITCHEN_LAYOUT.livingRoomDoor) &&
+      (!painted || painted.depth < KITCHEN_DOOR_DEPTH)
+    ) {
+      this.sys.sleep();
+      this.scene.run(SceneKey.Kitchen);
+      return;
+    }
     const tapped = resolveTap(point, cats, props, others);
     const result = this.inView(tapped, this.active);
     const motions = this.motions();

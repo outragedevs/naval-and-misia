@@ -1,0 +1,34 @@
+{
+  "canvas": [2000, 1000],
+  "safeArea": { "x": 360, "y": 100, "width": 1280, "height": 800 },
+  "background": {
+    "file": "kitchen-bg.svg",
+    "sideMargin": 16,
+    "top": "#f6e8cd",
+    "bottom": "#dfbf9d"
+  },
+  "livingRoomDoor": {
+    "file": "door-to-kitchen.svg",
+    "room": "living-room",
+    "x": 620,
+    "y": 170,
+    "width": 150,
+    "height": 444,
+    "threshold": [700, 608]
+  },
+  "kitchenDoor": {
+    "file": "door-to-living-room.svg",
+    "room": "kitchen",
+    "x": 425,
+    "y": 160,
+    "width": 242,
+    "height": 457,
+    "threshold": [545, 608]
+  },
+  "chestnut": {
+    "file": "chestnut.svg",
+    "width": 70,
+    "height": 58,
+    "contact": [35, 53]
+  }
+}

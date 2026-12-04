@@ -14,6 +14,9 @@ const isCI = Boolean(process.env.CI);
 /** Sub-path of the second deploy on the same origin (see webServer). */
 export const SUB_PATH = '/other/';
 
+/** The game build with the optional door and kitchen enabled. */
+export const KITCHEN_PATH = '/kuchnia/';
+
 /**
  * `E2E_NO_AUDIO=1`: build and test the game without its sound export, as a
  * clean checkout and CI have it (the private audio is not in the
@@ -109,10 +112,12 @@ export default defineConfig({
     // SUB_PATH goes into E2E_OUT_DIR/other/, so one origin serves two deploys
     // (`/` and `/other/`), as e2e/pwa.spec.ts needs. It runs after the root
     // build, whose precache list therefore does not include it. `--base`
-    // instead of a BASE_PATH=… prefix, which cmd.exe does not understand.
+    // instead of a BASE_PATH=… prefix, which cmd.exe does not understand. The
+    // kitchen prototype has its own scope too.
     command: [
       `npm run build -- --base / --outDir ${E2E_OUT_DIR}`,
       `npx vite build --base ${SUB_PATH} --outDir ${E2E_OUT_DIR}${SUB_PATH}`,
+      `npx vite build --base ${KITCHEN_PATH} --outDir ${E2E_OUT_DIR}${KITCHEN_PATH}`,
       `npm run preview -- --base / --outDir ${E2E_OUT_DIR} --host 127.0.0.1 --port ${PORT} --strictPort`,
     ].join(' && '),
     url: BASE_URL,

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="242" height="457" viewBox="0 0 242 457">
+  <!-- Through the opening: the leaf wallpaper, floor and rug of the living room. -->
+  <path d="M1 449V10Q1 2 9 2H232Q240 2 240 11V450Z" fill="#b58d69"/>
+  <path d="M7 446V16Q7 9 14 9H231V447Z" fill="#dfbb92"/>
+  <path d="M17 441V25Q17 19 23 19H221V441Z" fill="#8a765e"/>
+  <path d="M23 27H216V355H23Z" fill="#efdbb6"/>
+  <g fill="#e1cba5"><path d="M44 94Q35 93 35 86Q43 88 44 94Q45 85 51 84Q52 90 44 94ZM81 137Q72 136 72 129Q80 131 81 137Q82 128 88 127Q89 133 81 137ZM123 93Q114 92 114 85Q122 87 123 93Q124 84 130 83Q131 89 123 93ZM60 196Q51 195 51 188Q59 190 60 196Q61 187 67 186Q68 192 60 196ZM129 219Q120 218 120 211Q128 213 129 219Q130 210 136 209Q137 215 129 219Z"/></g>
+  <path d="M25 168L69 170L69 236L25 232Z" fill="#b18a69"/>
+  <path d="M28 173L65 175L65 231L28 227Z" fill="#eadac0"/>
+  <path d="M44 210Q43 205 46 198Q50 194 51 203Q51 206 55 210Q63 225 48 224Q36 224 44 210Z" fill="#a3a568"/>
+  <path d="M48 199Q47 192 53 189" fill="none" stroke="#8c7858" stroke-linecap="round" stroke-width="2"/>
+  <path d="M23 329L216 342V356L23 343Z" fill="#bc956e"/>
+  <path d="M23 343L216 356V438H23Z" fill="#e2bf98"/>
+  <path d="M24 374L214 397M100 380L90 398" fill="none" stroke="#cbab84" stroke-width="2"/>
+  <path d="M23 369Q66 370 113 383Q143 392 122 396Q91 401 23 390Z" fill="#91a88e"/>
+  <path d="M23 376Q69 379 97 387" fill="none" stroke="#c1c6a3" stroke-width="3"/>
+  <path d="M220 20L159 48L158 396L220 440Z" fill="#ad8665"/>
+  <path d="M215 28L165 52L165 392L214 425Z" fill="#cdab83"/>
+  <path d="M207 60L175 74V201L207 198ZM206 229L175 228L175 375L207 395Z" fill="#b99672"/>
+  <path d="M172 222L185 224" stroke="#837057" stroke-width="6" stroke-linecap="round"/>
+  <ellipse cx="172" cy="222" rx="4" ry="5" fill="#aa865b"/>
+  <path d="M18 436L217 434L239 445L222 455L2 455Z" fill="#d3b18a"/>
+  <path d="M2 449L237 444L240 449L221 456L2 456Z" fill="#ba9673"/>
+</svg>

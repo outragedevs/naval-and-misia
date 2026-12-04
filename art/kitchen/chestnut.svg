@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="70" height="58" viewBox="0 0 70 58">
+  <!-- Chestnut shell: walnut, russet, amber gloss and a warm tan hilum. -->
+  <path d="M4 35C4 22 17 10 29 7Q35 6 41 2Q46 1 46 7C56 10 67 18 67 33C68 46 57 53 44 55C30 58 16 53 8 47Q3 43 4 35Z" fill="#78432e"/>
+  <path d="M5 32C7 20 18 10 30 8Q36 7 41 3Q44 2 45 8C53 11 63 17 64 28C65 40 56 48 44 51C28 54 12 47 7 40Q4 37 5 32Z" fill="#94502f"/>
+  <path d="M12 36C16 30 20 31 25 33C30 35 33 35 39 33C45 30 52 33 54 39C57 47 48 52 39 53C29 55 20 52 14 48C10 45 9 40 12 36Z" fill="#ddae71"/>
+  <path d="M15 38Q21 34 28 38Q35 40 43 36" stroke="#eac388" stroke-width="2.5" stroke-linecap="round" fill="none"/>
+  <path d="M35 41Q38 38 41 39M45 43L46 42" stroke="#bc8a50" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+  <path d="M15 24Q22 14 31 13" stroke="#e2a16a" stroke-width="4" fill="none" stroke-linecap="round"/>
+  <path d="M36 12L38 11" stroke="#edba83" stroke-width="3" stroke-linecap="round"/>
+</svg>

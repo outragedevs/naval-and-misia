@@ -98,6 +98,17 @@ cat or a prop; transparent parts of a drawing never count. Only off all art do
 the generous margins around cats, then props, apply, and then the floor. Taps
 during a reaction are kept or pass softly; nothing can get stuck.
 
+## Kitchen prototype
+
+The [kitchen preview](https://i.shr.al/kuchnia/) opens in the living room.
+Tap the open doorway between the cup shelf and the window to visit the kitchen.
+Tap the chestnut by Naval's paw to send it to Misia, who rolls it back.
+Use the kitchen doorway to resume the living room where you left it.
+The prototype runs without sound.
+
+Run `BASE_PATH=/kuchnia/ npm run dev` and open `/kuchnia/` locally,
+or build for that path with `BASE_PATH=/kuchnia/ npm run build`.
+
 ## Target devices
 
 Landscape on small phones (about 19.5:9) and low-end Android tablets (about
