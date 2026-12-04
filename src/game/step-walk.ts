@@ -4,7 +4,15 @@
  * `tooClose` in play.ts). Pure; the scene carries the plan out.
  */
 import type { Rect } from './layout';
-import { clearance, MIN_CAT_GAP, SAME_ROW, tooClose, walkRoute, type Point } from './play';
+import {
+  clearance,
+  MIN_CAT_GAP,
+  SAME_ROW,
+  tooClose,
+  walkRoute,
+  type Perch,
+  type Point,
+} from './play';
 
 /**
  * What to do to get a cat to a step's stance:
@@ -155,7 +163,7 @@ export interface CatStatus {
    * whether it is an obstacle on the floor for planning, never whether it
    * moves: a cat jumping onto the sill is still moving.
    */
-  readonly perch: 'floor' | 'sill' | 'box';
+  readonly perch: Perch;
 }
 
 /** Whether a cat stands still (it may still be busy with a pose or a reaction). */

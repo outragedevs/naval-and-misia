@@ -295,10 +295,10 @@ export function dropsGreeting(
  * - The pick line waits while audio is still locked (a held touch that did
  *   not start it, or the self-start before any touch) or its index is still
  *   on its way, within its own give-up time, but is skipped at once when
- *   there is no sound at all. It
- *   never holds the story back: still asked for when free play begins, it
- *   goes on there (FreePlayBeat.carry), and is dropped if the child makes
- *   the other cat theirs before it has started, or when free play ends.
+ *   there is no sound at all. Free play begins while the line is still
+ *   pending (FreePlayBeat.carry). Mrs Helenka's entrance gives it the rest
+ *   of its own wait, within the session's limit. If the child makes the
+ *   other cat theirs before the line starts, the line is dropped.
  */
 export class WakeBeat extends QuietBeat {
   readonly id = 'wake-up';

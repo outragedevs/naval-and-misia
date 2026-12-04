@@ -198,4 +198,13 @@ describe('the narrator line asked for, across a room restart', () => {
     expect(requests.cancel({ starts: 0 })).toBe(true);
     expect(requests.cancel({ starts: 0 })).toBe(false);
   });
+
+  it('defers unheard playback across a room pause and lets the same request retry', () => {
+    const requests = new NarratorRequests();
+    requests.attempt({ starts: 0, busy: false }, 'now', 3);
+    expect(requests.waitingToStart({ starts: 0 })).toBe(true);
+    expect(requests.attempt({ starts: 0, busy: false }, 'now', 3).play).toBe(true);
+    expect(requests.waitingToStart({ starts: 1 })).toBe(false);
+    expect(requests.attempt({ starts: 1, busy: false }, 'now', 3).answer).toBe('played');
+  });
 });

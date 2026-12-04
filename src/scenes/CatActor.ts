@@ -3,11 +3,13 @@ import type { CatName, RoomLayout } from '../game/art';
 import {
   catBodyDepth,
   catDepth,
+  FLOOR_TOP,
   jumpPoint,
   rigAnchor,
   shadowOffset,
   walkDuration,
   type FrontProp,
+  type Perch,
   type Point,
 } from '../game/play';
 import {
@@ -38,12 +40,6 @@ type Activity = 'idle' | 'fidgeting' | 'walking' | 'jumping' | 'reacting' | 'hol
 
 /** Pose a cat rests in between actions. */
 type RestPose = 'stand' | 'sit';
-
-/**
- * Where a cat is: on the floor, up on the windowsill, or hiding in the
- * cardboard box (scene 3 and 4).
- */
-export type Perch = 'floor' | 'sill' | 'box';
 
 /** Timing of the cat's motions in milliseconds. */
 const Timing = {
@@ -99,7 +95,7 @@ export class CatActor {
   /** The pose of the last hold, once it is in it (holds). */
   private held: string | undefined;
   private perch: Perch = 'floor';
-  /** After take-off the cat targets the floor, but the box is busy until it lands. */
+  /** After take-off the cardboard box stays busy until the cat lands elsewhere. */
   private leavingBox = false;
   /** Drawn behind the box's front edge: in the box, or jumping in or out below its rim. */
   private behindRim = false;
@@ -154,6 +150,7 @@ export class CatActor {
     private readonly layout: RoomLayout,
     private readonly fronts: readonly FrontProp[],
     private readonly reducedMotion: boolean,
+    private readonly floorTop = FLOOR_TOP,
   ) {
     for (const [poseName, pose] of Object.entries(poses)) {
       this.poses[poseName] = resolvePose(rig, pose);
@@ -237,12 +234,17 @@ export class CatActor {
 
   /** The box is occupied or one of its jumps is still in progress. */
   reservesBox(): boolean {
-    return this.perch === 'box' || this.leavingBox;
+    return this.perch === 'box' || this.perch === 'box-top' || this.leavingBox;
   }
 
   /** Resting (small idle motions included), so free for a head bump. */
   isIdle(): boolean {
     return this.activity === 'idle' || this.activity === 'fidgeting';
+  }
+
+  /** Showing a pose or happy expression that a second hint would overlap. */
+  isReacting(): boolean {
+    return this.activity === 'reacting' || this.cheering;
   }
 
   /**
@@ -254,7 +256,7 @@ export class CatActor {
   depth(): number {
     return this.behindRim
       ? catDepth(this.layout, this.position.y, this.fronts)
-      : catBodyDepth(this.layout, this.position.y, this.fronts);
+      : catBodyDepth(this.layout, this.position.y, this.fronts, this.floorTop);
   }
 
   private pose(name: string): PoseState {
@@ -459,9 +461,10 @@ export class CatActor {
   jumpTo(target: Point, to: Perch, onLand?: () => boolean): void {
     this.interrupt();
     this.activity = 'jumping';
-    const box = to === 'box' || this.perch === 'box';
-    const leavingBox = to === 'floor' && this.perch === 'box';
-    this.leavingBox = leavingBox;
+    const from = this.perch;
+    const box = to === 'box' || from === 'box';
+    const leavingInterior = to === 'floor' && from === 'box';
+    this.leavingBox = (from === 'box' || from === 'box-top') && to !== from;
     this.perch = to;
     this.target = target;
     gameSound.catJumped(this.name);
@@ -472,7 +475,7 @@ export class CatActor {
     // Legs stretched out in the air; its shadow stays on the ground it left.
     this.animateTo(this.pose('walk-a'), Timing.jumpSquash);
     this.view.setShadowVisible(false);
-    const up = to === 'sill';
+    const up = to === 'sill' || to === 'shelf' || (to === 'box-top' && target.y < start.y);
     const rim = boxRim(this.layout);
     const lift = box ? boxJumpLift(start, target, rim) : up ? JUMP_LIFT.up : JUMP_LIFT.down;
     const travel = { t: 0 };
@@ -505,7 +508,7 @@ export class CatActor {
         this.view.setShadowVisible(to !== 'box');
         this.landingSquash();
         this.activity = 'reacting';
-        if (leavingBox) {
+        if (leavingInterior) {
           gameSound.jumpEnded(this.name);
         }
         // Not a leg of a walk: a walk started now is a fresh one, with its
@@ -807,12 +810,17 @@ export class CatActor {
       }
     };
     this.settleAsleep(this.sleepPose, NightShow.lie, part);
+    this.slideTo(at, NightShow.lie, part);
+  }
+
+  /** A short slide along the rug while the cat lies down or gets up. */
+  private slideTo(at: Point, duration: number, done?: () => void): void {
     const from = this.position;
     const slide = { t: 0 };
     this.moveTween = this.scene.tweens.add({
       targets: slide,
       t: 1,
-      duration: NightShow.lie,
+      duration,
       ease: 'Sine.easeInOut',
       onUpdate: () => {
         this.position = {
@@ -823,7 +831,7 @@ export class CatActor {
       },
       onComplete: () => {
         this.moveTween = undefined;
-        part();
+        done?.();
       },
     });
   }
@@ -894,11 +902,13 @@ export class CatActor {
   }
 
   /**
-   * Scene 0: a sleeping cat wakes up: it yawns, eases up from `sleep` into
-   * `sit`, holds the yawn there, then gets up into `stand` and rests.
+   * A sleeping cat yawns into `sit`, then stands. After good night it
+   * slides away from its companion as it sits up, leaving room to play.
+   * Calls `awake` when the cat is ready to act again.
    */
-  wake(): void {
+  wake(at?: Point, awake?: () => void): void {
     if (this.activity !== 'sleeping') {
+      awake?.();
       return;
     }
     this.stopBreathing();
@@ -909,11 +919,15 @@ export class CatActor {
     this.activity = 'reacting';
     this.rest = 'stand';
     gameSound.catWakes(this.name);
+    if (at) {
+      this.slideTo(at, Timing.wakeUp);
+    }
     this.animateTo(this.pose('sit'), Timing.wakeUp, () => {
       this.actionTimer = this.scene.time.delayedCall(Timing.wakeYawn, () => {
         this.animateTo(this.pose('stand'), Timing.poseChange, () => {
           this.activity = 'idle';
           this.pending.rest('rest');
+          awake?.();
         });
       });
     });

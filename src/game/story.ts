@@ -27,7 +27,7 @@ import {
 } from './play';
 
 /** Things the child does in free play that count towards the story's pacing. */
-export type Interaction = 'yarn' | 'cup' | 'box' | 'sill' | 'headbump';
+export type Interaction = 'yarn' | 'cup' | 'box' | 'sill' | 'shelf' | 'headbump';
 
 /**
  * The countable thing a tap went to, by what the finger hit, whatever the tap
@@ -70,6 +70,8 @@ export function tappedThing(
           return 'cup';
         case 'box':
           return 'box';
+        case 'shelf':
+          return 'shelf';
         case 'windowsill':
           return 'sill';
       }
@@ -78,8 +80,11 @@ export function tappedThing(
       if (cats[tap.cat].onSill === true) {
         return 'sill';
       }
-      if (cats[tap.cat].onBox === true) {
+      if (cats[tap.cat].onBox === true || cats[tap.cat].elevated === 'box-top') {
         return 'box';
+      }
+      if (cats[tap.cat].elevated === 'shelf') {
+        return 'shelf';
       }
       return tap.cat === otherCat(active) ? 'headbump' : undefined;
     case 'floor':
@@ -127,6 +132,7 @@ function endsInHeadbump(
     case 'react':
     case 'climb':
     case 'box-enter':
+    case 'perch-jump':
     case 'prop':
     case 'none':
       return false;
@@ -142,6 +148,10 @@ function unreachable(value: never): never {
 /** What the scene reports back about the effects it carried out. */
 export type StoryReport =
   | { readonly kind: 'helenka-arrived' }
+  /** A touch during the initial free play, including touches on quiet parts of the room. */
+  | { readonly kind: 'free-play-touch' }
+  /** The other cat has turned its attention to the yarn. */
+  | { readonly kind: 'yarn-look-shown' }
   /** Naval has pushed the basket aside: the whole glasses lie in view. */
   | { readonly kind: 'basket-pushed' }
   /** Misia has brought the glasses to Mrs Helenka. */
@@ -156,6 +166,8 @@ export type StoryReport =
    * it at once when, say, the cat to give it was busy).
    */
   | { readonly kind: 'hint-shown'; readonly hint: StoryHint; readonly attempt: number }
+  /** A timed spoken hint could not be heard and the round continues. */
+  | { readonly kind: 'hint-skipped'; readonly attempt: number }
   /**
    * The last ask of a hint attempt (a `hint` with `final`) found it
    * still not shown: the scene answers at once, so the attempt is given up
@@ -292,6 +304,12 @@ export type StoryHint = GlassesHint | ComfortHint | PatchHint | BowlHint;
 
 /** What a beat asks the scene to do. */
 export type StoryEffect =
+  /** The yarn rocks. The other cat looks at it if it is free to do so. */
+  | { readonly kind: 'yarn-rock' | 'yarn-look' }
+  /** After the visual hints, the narrator may invite the child to play with the yarn. */
+  | { readonly kind: 'yarn-invite' }
+  /** The child has touched the room or free play has ended. */
+  | { readonly kind: 'yarn-invite-end' }
   | {
       readonly kind: 'sound';
       readonly sound: StorySound;
@@ -351,6 +369,8 @@ export type StoryEffect =
        * only with the current attempt's number.
        */
       readonly attempt: number;
+      /** A touch asked for this spoken hint. Only an audible start replaces the timed hint. */
+      readonly direct?: true;
       /**
        * The last ask before the attempt is given up: confirm only (a
        * narrator's line that has started counts), set nothing new going.
@@ -437,6 +457,8 @@ export type StoryEffect =
    * Misia. The scene reports `cats-asleep` once both lie.
    */
   | { readonly kind: 'night-rest' }
+  /** After Mrs Helenka leaves, a tap on a sleeper starts evening free play. */
+  | { readonly kind: 'night-wake'; readonly cat: CatName }
   /** Scene 7: Mrs Helenka has the box with two holes in her hands. */
   | { readonly kind: 'keepsake-take' }
   /** Scene 7: she lowers it; the scene reports `keepsake-stands` as it meets the windowsill. */
@@ -671,6 +693,13 @@ export const INTERACTIONS_BEFORE_HELENKA = 3;
 /** ...or after this much game time in free play, whichever comes first. */
 export const HELENKA_AT_LATEST_MS = 60_000;
 
+/** Time the room is quiet before the yarn may invite a child who has not tapped it. */
+export const YARN_INVITE_IDLE_MS = 8_000;
+/** Time for the child to notice a visual clue before the next one. */
+export const YARN_INVITE_GAP_MS = 2_000;
+const YARN_LOOK_RETRY_MS = 250;
+const YARN_LOOK_WAIT_MS = 2_000;
+
 /**
  * Scene 1 as a stretch of free play (PlayStretch): once one of the two above
  * is met, a child who goes on playing keeps playing until it has been quiet
@@ -789,13 +818,16 @@ export class FreePlayBeat extends QuietBeat {
   private start: number | undefined;
   private readonly counter = new InteractionCounter();
   private readonly stretch = new PlayStretch(FREE_PLAY_STRETCH);
+  private yarnInvitation: 'rock' | 'look' | 'speak' | 'offered' | 'closed' = 'rock';
+  private yarnHintAt = Infinity;
+  private yarnLookBy = Infinity;
   /** A narrator's line the wake-up still asks for (its pick line), if any. */
   private lines: LineAsker | undefined;
 
   /**
    * Goes on asking for the line the wake-up still asks for (scene 0's pick
-   * line), so it never holds the story back. Dropped when free play ends,
-   * so it cannot meet a later scene's lines.
+   * line) while the child plays. Her entrance gives the line its remaining
+   * wait to start, within the session's limit.
    */
   carry(lines: LineAsker): void {
     this.lines = lines;
@@ -803,24 +835,70 @@ export class FreePlayBeat extends QuietBeat {
 
   override update(now: number): StoryEffect[] {
     const lines = this.lines;
-    if (!lines) {
-      return [];
-    }
     if (this.done(now)) {
       this.lines = undefined;
-      return lines.drop(now);
+      return [...this.endInvitation(), ...(lines?.drop(now) ?? [])];
     }
-    return lines.update(now);
+    return lines?.current() === undefined ? this.yarnHint(now) : lines.update(now);
   }
 
   override report(event: StoryReport, now: number): StoryEffect[] {
+    if (event.kind === 'free-play-touch') {
+      if (this.yarnInvitation === 'rock') {
+        this.yarnHintAt = now + YARN_INVITE_IDLE_MS;
+      }
+      return this.endInvitation();
+    }
+    if (event.kind === 'yarn-look-shown' && this.yarnInvitation === 'look') {
+      this.yarnInvitation = 'speak';
+      this.yarnHintAt = now + YARN_INVITE_GAP_MS;
+      return [];
+    }
     return this.lines?.report(event, now) ?? [];
+  }
+
+  private yarnHint(now: number): StoryEffect[] {
+    if (now < this.yarnHintAt) {
+      return [];
+    }
+    switch (this.yarnInvitation) {
+      case 'rock':
+        this.yarnInvitation = 'look';
+        this.yarnHintAt = now + YARN_INVITE_GAP_MS;
+        this.yarnLookBy = this.yarnHintAt + YARN_LOOK_WAIT_MS;
+        return [{ kind: 'yarn-rock' }];
+      case 'look':
+        if (now >= this.yarnLookBy) {
+          return this.endInvitation();
+        }
+        this.yarnHintAt = now + YARN_LOOK_RETRY_MS;
+        return [{ kind: 'yarn-look' }];
+      case 'speak':
+        this.yarnInvitation = 'offered';
+        this.yarnHintAt = Infinity;
+        return [{ kind: 'yarn-invite' }];
+      case 'offered':
+      case 'closed':
+      default:
+        return [];
+    }
+  }
+
+  private endInvitation(): StoryEffect[] {
+    if (this.yarnInvitation === 'rock' || this.yarnInvitation === 'closed') {
+      return [];
+    }
+    const offered = this.yarnInvitation === 'offered';
+    this.yarnInvitation = 'closed';
+    this.yarnHintAt = Infinity;
+    return offered ? [{ kind: 'yarn-invite-end' }] : [];
   }
 
   /** Free play begins (once; a later call keeps the first moment). */
   begin(now: number): void {
     if (this.start === undefined) {
       this.start = now;
+      this.yarnHintAt = now + YARN_INVITE_IDLE_MS;
       this.stretch.begin(now);
     }
   }
@@ -831,6 +909,13 @@ export class FreePlayBeat extends QuietBeat {
   }
 
   override notice(thing: Interaction, now: number, busy = false, since = now): void {
+    if (this.yarnInvitation === 'rock') {
+      if (thing === 'yarn') {
+        this.yarnInvitation = 'closed';
+      } else {
+        this.yarnHintAt = now + YARN_INVITE_IDLE_MS;
+      }
+    }
     this.counter.notice(thing, now, busy, since);
     this.stretch.notice(now);
   }
@@ -840,6 +925,9 @@ export class FreePlayBeat extends QuietBeat {
   }
 
   done(now: number): boolean {
+    if (this.lines?.current() !== undefined && !pastGate(FREE_PLAY_STRETCH.rest, now)) {
+      return false;
+    }
     const ready =
       this.counter.total() >= INTERACTIONS_BEFORE_HELENKA ||
       now - (this.start ?? now) >= HELENKA_AT_LATEST_MS;

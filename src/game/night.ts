@@ -8,13 +8,13 @@
  * cat), lie down against each other, Naval puts a paw on Misia and both purr.
  * Mrs Helenka puts a cardboard box with two holes on the windowsill, hums two
  * bars, the narrator says good night, and she goes. Then the room stays
- * quiet: the beat never ends, a tap on a sleeping cat gets a sleepy answer.
+ * quiet until the child taps a sleeping cat to play again.
  */
 import type { CatName, RoomLayout } from './art';
 import type { Stance } from './glasses';
 import { helenkaAnchor, HELENKA_POSE_CHANGE, helenkaRow, type HelenkaArt } from './helenka';
 import type { Rect } from './layout';
-import { LineAsker } from './lines';
+import { LINE_RETRY, LineAsker } from './lines';
 import type { Point, TapResult } from './play';
 import { frontProps, insideRect, padded, PROP_SIZE, propRect } from './props';
 import {
@@ -159,6 +159,12 @@ export const REST_STANCES: Readonly<Record<CatName, Stance>> = {
 export const SLEEP_SPOTS: Readonly<Record<CatName, Point>> = {
   naval: { x: 832, y: 808 },
   misia: { x: 990, y: 806 },
+};
+
+/** Where they stand after waking, with a clear lane behind both cats. */
+export const EVENING_PLAY_SPOTS: Readonly<Record<CatName, Point>> = {
+  naval: { x: REST_STANCES.naval.at.x, y: 812 },
+  misia: { x: REST_STANCES.misia.at.x, y: 812 },
 };
 
 /** Whether a floor point is on the rug (its drawing is an ellipse). */
@@ -398,13 +404,14 @@ const NODS_ONLY: ReadonlySet<Errand> = new Set([
  * scene always gives; nothing waits for a sound or a tap, and nothing can be
  * missed: a tap on the rug or a cat in the evening light only brings the
  * cats' rest on sooner. Once they sleep every tap belongs to the beat: a cat
- * gives a sleepy answer, anything else makes the nearest one twitch an ear.
- * The beat is never done: the room stays as it is until the game starts anew.
+ * gives a sleepy answer until Mrs Helenka leaves, then wakes the cats for
+ * evening play. Anything else makes the nearest one twitch an ear.
  */
 export class GoodNightBeat extends QuietBeat {
   readonly id = 'good-night';
   private stage: NightStage = 'free';
   private errand: Errand = 'home';
+  private wokeForPlay = false;
   /** When the cats' stage, and her errand, go on (Infinity: on a report). */
   private nextStage = Infinity;
   private next = Infinity;
@@ -471,6 +478,7 @@ export class GoodNightBeat extends QuietBeat {
   override enter(now: number): StoryEffect[] {
     this.stage = 'free';
     this.errand = 'home';
+    this.wokeForPlay = false;
     this.nextStage = Infinity;
     this.stretch.begin(now);
     this.next = Infinity;
@@ -530,6 +538,16 @@ export class GoodNightBeat extends QuietBeat {
     return dusk + NO_TAP_REST.evening - tail;
   }
 
+  /** Optional humming leaves room for the spoken goodbye, including its file if still on the way. */
+  private humsEndBy(now: number, line: number | undefined): number {
+    const narration = line ?? NightTiming.line + NightTiming.lineGiveUp;
+    return (
+      this.voicesEndBy(now) -
+      Math.min(narration, NightWaitMax.line + NightTiming.lineGiveUp) -
+      LINE_RETRY
+    );
+  }
+
   override update(now: number): StoryEffect[] {
     const effects = [...this.lines.update(now), ...this.watchStalls(now)];
     if (this.stage === 'free' ? this.stretch.over(now) : now >= this.nextStage) {
@@ -570,6 +588,7 @@ export class GoodNightBeat extends QuietBeat {
       // Nothing cuts a voice or talks over it, also one that started late.
       const clips = this.clips();
       const voice = whose === 'helenka' ? clips.voice : clips.narration;
+      const mayWait = whose === 'narrator' || now < this.humsEndBy(now, clips.line);
       if (voice === 'playing') {
         // Heard, and going on: waited for to its end.
         this.voiceSince = Infinity;
@@ -584,7 +603,7 @@ export class GoodNightBeat extends QuietBeat {
         this.next = now + NightTiming.leave;
         return [];
       }
-      if (voice === 'stuck' && this.stalls[whose].live) {
+      if (voice === 'stuck' && this.stalls[whose].live && mayWait) {
         // Standing still: waited for while its stalls stay within their
         // allowance (watchStalls drops it then, never one that plays on).
         this.next = now + VOICE_LOOK;
@@ -603,7 +622,7 @@ export class GoodNightBeat extends QuietBeat {
         // within the bound, then dropped, so it can never be heard late or
         // resume over what comes next.
         this.voiceSince = Math.min(this.voiceSince, now);
-        if (now - this.voiceSince < NightWaitMax.voice) {
+        if (mayWait && now - this.voiceSince < NightWaitMax.voice) {
           this.next = now + VOICE_LOOK;
           return [];
         }
@@ -667,14 +686,16 @@ export class GoodNightBeat extends QuietBeat {
         return [{ kind: 'helenka-pose', pose: 'stand' }];
       case 'straighten': {
         this.errand = 'humming';
-        // Her hum only if it can end in time (voicesEndBy); else only the nod.
-        const within = this.voicesEndBy(now) - now;
+        const clips = this.clips();
+        // The spoken line gets its time first. A hum that cannot fit leaves the nod.
+        const within = this.humsEndBy(now, clips.line) - now;
         if (within <= 0) {
           this.next = now;
           return [{ kind: 'helenka-nod' }];
         }
-        const hum = clipWait(NightTiming.hum, this.clips().hum, NightWaitMax.hum);
-        this.next = now + Math.min(hum, within);
+        const hum = clipWait(NightTiming.hum, clips.hum, NightWaitMax.hum);
+        this.next =
+          now + (clips.hum !== undefined && clips.hum > within ? 0 : Math.min(hum, within));
         this.voiceStarts('helenka');
         return [{ kind: 'sound', sound: 'helenka-goodnight', within }, { kind: 'helenka-nod' }];
       }
@@ -762,6 +783,9 @@ export class GoodNightBeat extends QuietBeat {
   }
 
   override handlesTap(tap: StoryTap): boolean {
+    if (this.wokeForPlay) {
+      return false;
+    }
     switch (this.stage) {
       case 'free':
       case 'resting':
@@ -769,7 +793,7 @@ export class GoodNightBeat extends QuietBeat {
       case 'dusk':
         return tap.kind === 'helenka' || tap.kind === 'cat' || tap.kind === 'rug';
       case 'asleep':
-        // Nothing wakes them. What these two would take from the cats stays what it hit.
+        // The bowl and the patch take no taps from the cats in front of them.
         return tap.kind !== 'bowl' && tap.kind !== 'sun-patch';
     }
     return false;
@@ -778,15 +802,16 @@ export class GoodNightBeat extends QuietBeat {
   override tap(tap: StoryTap, now: number, at?: Point): StoryEffect[] {
     if (tap.kind === 'helenka') {
       // Never a new hum over one still heard or on its way.
-      if (NODS_ONLY.has(this.errand) || this.clips().voice !== 'idle') {
+      const clips = this.clips();
+      if (NODS_ONLY.has(this.errand) || clips.voice !== 'idle') {
         return [{ kind: 'helenka-nod' }];
       }
-      // Only a hum that can end in time (voicesEndBy); else only the nod.
-      const within = this.voicesEndBy(now) - now;
+      const within = this.humsEndBy(now, clips.line) - now;
       if (within <= 0) {
         return [{ kind: 'helenka-nod' }];
       }
-      this.humUntil = now + Math.min(this.clips().tender ?? 0, within);
+      this.humUntil =
+        now + (clips.tender !== undefined && clips.tender <= within ? clips.tender : 0);
       this.voiceStarts('helenka');
       return [{ kind: 'sound', sound: 'helenka-tender', within }, { kind: 'helenka-nod' }];
     }
@@ -796,10 +821,14 @@ export class GoodNightBeat extends QuietBeat {
       }
       return tap.kind === 'rug' ? [{ kind: 'child-voice' }, ...this.rest(now)] : [];
     }
-    if (this.stage !== 'asleep') {
+    if (this.stage !== 'asleep' || this.wokeForPlay) {
       return [];
     }
     if (tap.kind === 'cat') {
+      if (this.errand === 'gone') {
+        this.wokeForPlay = true;
+        return [{ kind: 'night-wake', cat: tap.cat }];
+      }
       return [{ kind: 'cat-sleepy', cat: tap.cat }];
     }
     const near = at ?? ('point' in tap ? tap.point : undefined);
@@ -812,6 +841,15 @@ export class GoodNightBeat extends QuietBeat {
   }
 
   done(_now: number): boolean {
+    return this.wokeForPlay;
+  }
+}
+
+/** Evening free play has no further story steps. */
+export class EveningPlayBeat extends QuietBeat {
+  readonly id = 'evening-play';
+
+  done(): boolean {
     return false;
   }
 }

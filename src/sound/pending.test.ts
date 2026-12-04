@@ -42,7 +42,7 @@ describe('pending sound actions', () => {
     let queue = enqueuePending([], actionsFor({ type: 'comfort-purr', deep: true }, never), 0);
     queue = enqueuePending(queue, actionsFor({ type: 'comfort-purr-calm' }, never), 100);
     const [purr] = duePending(queue, 200);
-    expect(purr?.action).toMatchObject({ channel: 'purr', level: 0.7 });
+    expect(purr?.action).toMatchObject({ channel: 'purr:comfort', level: 0.7 });
     // Other channels are untouched, and a level change alone queues nothing.
     expect(enqueuePending([], actionsFor({ type: 'comfort-purr-calm' }, never), 0)).toEqual([]);
   });

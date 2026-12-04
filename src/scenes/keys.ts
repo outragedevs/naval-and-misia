@@ -2,4 +2,5 @@
 export const SceneKey = {
   Boot: 'Boot',
   Room: 'Room',
+  Kitchen: 'Kitchen',
 } as const;

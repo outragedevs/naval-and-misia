@@ -7,7 +7,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SoundCatalog } from './catalog';
 import { SoundEngine, STUCK_MARGIN } from './engine';
-import { Cue } from './cues';
+import { Cue, INVITATIONS, NARRATOR } from './cues';
+import { ToyInvitations } from './invitations';
 import {
   actionsFor,
   AMBIENCE_CUE,
@@ -19,7 +20,7 @@ import {
 } from './events';
 
 class FakeParam {
-  value = 0;
+  constructor(public value = 0) {}
   /** Every ramp asked for, with its target value and end time. */
   readonly ramps: { readonly to: number; readonly at: number }[] = [];
   setValueAtTime(value: number): void {
@@ -46,6 +47,8 @@ class FakeGain extends FakeNode {
 
 class FakeSource extends FakeNode {
   buffer: { readonly duration: number; readonly name?: string } | null = null;
+  readonly playbackRate = new FakeParam(1);
+  private ended: (() => void) | undefined;
   loop = false;
   loopStart = 0;
   loopEnd = 0;
@@ -59,7 +62,12 @@ class FakeSource extends FakeNode {
   stop(when = 0): void {
     this.stoppedAt = when;
   }
-  addEventListener(): void {}
+  addEventListener(_type: string, ended: () => void): void {
+    this.ended = ended;
+  }
+  finish(): void {
+    this.ended?.();
+  }
 }
 
 class FakeContext {
@@ -107,6 +115,11 @@ const WINDOW = 'window.ogg';
 const STARTLED = 'startled.ogg';
 const BOX_TAIL = 'box-tail.ogg';
 const BOX_IN = 'box-in.ogg';
+const WAKE = 'wake.ogg';
+const CHESTNUT_INVITE = 'chestnut-invite.ogg';
+const NIGHT_PURR = 'night-purr.ogg';
+const EAT_TWO = 'eat-two.ogg';
+const HELENKA_STEPS = 'helenka-steps.ogg';
 /** A third ambience, only for a second handover while one waits. */
 const OTHER = 'other.ogg';
 const OTHER_CUE = 'amb-other';
@@ -118,10 +131,21 @@ const CATALOG: SoundCatalog = new Map([
   ],
   [AMBIENCE_CUE.day, { kind: 'ambience', loop: true, variants: [{ url: DAY, loop: LOOP }] }],
   [OTHER_CUE, { kind: 'ambience', loop: true, variants: [{ url: OTHER, loop: LOOP }] }],
-  [Cue.purrDeep, { kind: 'cat', loop: false, variants: [{ url: PURR, loop: null }] }],
+  [Cue.purrDeep, { kind: 'cat', loop: true, variants: [{ url: PURR, loop: LOOP }] }],
   [Cue.boxTail, { kind: 'object', loop: false, variants: [{ url: BOX_TAIL, loop: null }] }],
   [Cue.boxIn, { kind: 'object', loop: false, variants: [{ url: BOX_IN, loop: null }] }],
   ['hum-helenka-tender', { kind: 'human', loop: false, variants: [{ url: TENDER, loop: null }] }],
+  [NARRATOR.wake, { kind: 'speech', loop: false, variants: [{ url: WAKE, loop: null }] }],
+  [
+    INVITATIONS['chestnut-invite'],
+    { kind: 'speech', loop: false, variants: [{ url: CHESTNUT_INVITE, loop: null }] },
+  ],
+  [Cue.purrTwo, { kind: 'cat', loop: true, variants: [{ url: NIGHT_PURR, loop: LOOP }] }],
+  [Cue.eatTwo, { kind: 'cat', loop: false, variants: [{ url: EAT_TWO, loop: null }] }],
+  [
+    Cue.helenkaSteps,
+    { kind: 'human', loop: false, variants: [{ url: HELENKA_STEPS, loop: null }] },
+  ],
 ]);
 
 /** A download the test lets arrive (or fail) when it wants. */
@@ -202,7 +226,7 @@ function tap(): void {
 async function unlocked(): Promise<SoundEngine> {
   const engine = new SoundEngine();
   engine.install(() => {});
-  engine.setCatalog(CATALOG, [MORNING, DAY, OTHER, PURR, TENDER]);
+  engine.setCatalog(CATALOG, [MORNING, DAY, OTHER, PURR, TENDER, WAKE]);
   tap();
   await settle();
   return engine;
@@ -218,8 +242,153 @@ async function morningPlaying(): Promise<SoundEngine> {
   return engine;
 }
 
+describe('narration in the mix', () => {
+  it('ducks ambience and action feedback for the line without interrupting it', async () => {
+    const engine = await morningPlaying();
+    const morning = voiceOf(MORNING).source;
+    const effects = morning.output?.output;
+    if (!(effects instanceof FakeGain)) {
+      throw new Error('the ambience has no effects gain');
+    }
+    context.currentTime = 20;
+    const narrate = actionsFor({ type: 'narrator', line: 'wake' }, () => 0);
+    engine.run(narrate);
+    expect(effects.gain.ramps).toEqual([]);
+    downloads.get(WAKE)?.arrive();
+    await settle();
+    const narrator = voiceOf(WAKE).source;
+    expect(narrator.output?.output).toBe(effects.output);
+    expect(effects.gain.ramps).toEqual([
+      { to: 0.25, at: 20.025 },
+      { to: 1, at: 28.18 },
+    ]);
+
+    context.currentTime = 21;
+    engine.run(actionsFor({ type: 'box-tap' }, () => 0));
+    downloads.get(BOX_TAIL)?.arrive();
+    await settle();
+    expect(voiceOf(BOX_TAIL).source.output?.output).toBe(effects);
+
+    engine.run(narrate);
+    engine.run(actionsFor({ type: 'room-pause' }, () => 0));
+    expect(voiceOf(BOX_TAIL).source.stoppedAt).toBeDefined();
+    expect(narrator.stoppedAt).toBeUndefined();
+    expect(engine.lineStatus(Channel.narrator, []).starts).toBe(1);
+  });
+
+  it('lets a story line replace a pending invitation without cutting one already speaking', async () => {
+    const engine = await unlocked();
+    const invites = new ToyInvitations({
+      availability: () => (engine.lineStatus(Channel.narrator, []).busy ? 'later' : 'now'),
+      play: (line) => engine.run(actionsFor({ type: 'narrator-invite', line }, () => 0)),
+      dropWaiting: (line) => engine.dropWaiting(Channel.invitation, line),
+    });
+    const wake = actionsFor({ type: 'narrator', line: 'wake' }, () => 0);
+    invites.offer('chestnut-invite');
+    expect(engine.voiceState(Channel.invitation)).toBe('waiting');
+    engine.dropWaiting(Channel.invitation, 'chestnut-turn');
+    expect(engine.voiceState(Channel.invitation)).toBe('waiting');
+
+    expect(invites.storyTakesPriority()).toBe(true);
+    engine.run(wake);
+    downloads.get(CHESTNUT_INVITE)?.arrive();
+    downloads.get(WAKE)?.arrive();
+    await settle();
+    expect(context.sources.some((source) => source.buffer?.name === CHESTNUT_INVITE)).toBe(false);
+    expect(voiceOf(WAKE).source.stoppedAt).toBeUndefined();
+    voiceOf(WAKE).source.finish();
+
+    invites.reset();
+    invites.offer('chestnut-invite');
+    await settle();
+    invites.end('chestnut-invite');
+    expect(voiceOf(CHESTNUT_INVITE).source.stoppedAt).toBeUndefined();
+    expect(engine.lineStatus(Channel.narrator, []).starts).toBe(1);
+  });
+
+  it('lets an audible hum finish and resumes the same finale purr after the door', async () => {
+    const engine = await unlocked();
+    engine.run(actionsFor({ type: 'night-purr' }, () => 0));
+    downloads.get(NIGHT_PURR)?.arrive();
+    engine.run(actionsFor({ type: 'helenka-hum', mood: 'tender' }, () => 0));
+    downloads.get(TENDER)?.arrive();
+    await settle();
+    const purr = voiceOf(NIGHT_PURR).source;
+    const hum = voiceOf(TENDER).source;
+    const room = purr.output?.output;
+    if (!(room instanceof FakeGain)) {
+      throw new Error('the finale purr has no room gain');
+    }
+
+    engine.dropWaiting(Channel.helenkaVoice);
+    engine.setLivingRoomAudible(false);
+    engine.run(actionsFor({ type: 'room-pause' }, () => 0));
+    engine.run(actionsFor({ type: 'walk-start', cat: 'misia' }, () => 0));
+    expect(room.gain.ramps.at(-1)?.to).toBe(0);
+    expect(purr.stoppedAt).toBeUndefined();
+    expect(hum.stoppedAt).toBeUndefined();
+
+    engine.setLivingRoomAudible(true);
+    expect(room.gain.ramps.at(-1)?.to).toBe(1);
+    expect(context.sources.filter((source) => source.buffer?.name === NIGHT_PURR)).toEqual([purr]);
+    engine.run(actionsFor({ type: 'night-purr-end' }, () => 0));
+    expect(purr.stoppedAt).toBeDefined();
+  });
+
+  it('discards a hum whose file arrives only after leaving the room', async () => {
+    const engine = await unlocked();
+    engine.run(actionsFor({ type: 'helenka-hum', mood: 'tender' }, () => 0));
+    expect(engine.voiceState(Channel.helenkaVoice)).toBe('waiting');
+
+    engine.dropWaiting(Channel.helenkaVoice);
+    downloads.get(TENDER)?.arrive();
+    await settle();
+    expect(engine.voiceState(Channel.helenkaVoice)).toBe('idle');
+    expect(context.sources.some((source) => source.buffer?.name === TENDER)).toBe(false);
+  });
+
+  it('resumes sharing and walking after a long kitchen visit without replaying ended sounds', async () => {
+    const engine = await unlocked();
+    engine.run(actionsFor({ type: 'eat-two' }, () => 0));
+    engine.run(actionsFor({ type: 'helenka-walk-start' }, () => 0));
+    downloads.get(EAT_TWO)?.arrive();
+    downloads.get(HELENKA_STEPS)?.arrive();
+    await settle();
+    const crunch = voiceOf(EAT_TWO).source;
+    const steps = voiceOf(HELENKA_STEPS).source;
+    expect(crunch.playbackRate.value).toBe(1);
+    const room = crunch.output?.output;
+    expect(steps.output?.output).toBe(room);
+    if (!(room instanceof FakeGain)) {
+      throw new Error('the salon sounds have no room gain');
+    }
+
+    context.currentTime = 1;
+    engine.setLivingRoomAudible(false);
+    engine.run(actionsFor({ type: 'room-pause' }, () => 0));
+    expect(room.gain.ramps.at(-1)?.to).toBe(0);
+    expect(crunch.playbackRate.value).toBe(0);
+    expect(crunch.stoppedAt).toBeUndefined();
+    expect(steps.stoppedAt).toBeUndefined();
+    context.currentTime = 22;
+    engine.setLivingRoomAudible(true);
+    expect(room.gain.ramps.at(-1)?.to).toBe(1);
+    expect(crunch.playbackRate.value).toBe(1);
+    expect(context.sources.filter((source) => source.buffer?.name === EAT_TWO)).toEqual([crunch]);
+
+    crunch.finish();
+    engine.run(actionsFor({ type: 'helenka-walk-stop' }, () => 0));
+    expect(steps.stoppedAt).toBeDefined();
+    engine.setLivingRoomAudible(false);
+    engine.run(actionsFor({ type: 'room-pause' }, () => 0));
+    engine.setLivingRoomAudible(true);
+    expect(crunch.playbackRate.value).toBe(1);
+    expect(context.sources.filter((source) => source.buffer?.name === EAT_TWO)).toEqual([crunch]);
+  });
+});
+
 describe('the comforting purr settling when the finger lets go', () => {
-  it('lowers the playing purr and keeps its hold and fade-out', async () => {
+  it('returns to the same loop and calmer level even after a long kitchen visit', async () => {
     const engine = await morningPlaying();
     context.currentTime = 50;
     engine.run(actionsFor({ type: 'comfort-purr', deep: true }, () => 0));
@@ -230,33 +399,53 @@ describe('the comforting purr settling when the finger lets go', () => {
       to: COMFORT_PURR_LEVEL.deep,
       at: 50 + Timing.purrFadeIn,
     });
-    const fadeStart = 50 + Timing.purrFadeIn + Timing.comfortPurrHold.deep;
-    // Released at 52: down to the calm level, then the same fade-out as before.
-    context.currentTime = 52;
+    const room = purr.source.output?.output;
+    if (!(room instanceof FakeGain)) {
+      throw new Error('the comforting purr has no room gain');
+    }
+    const leavingAt = 50.1;
+    context.currentTime = leavingAt;
+    purr.gain.value = 0.17;
     engine.run(actionsFor({ type: 'comfort-purr-calm' }, () => 0));
-    expect(purr.gain.ramps.slice(-2)).toEqual([
-      { to: COMFORT_PURR_LEVEL.calm, at: 52 + Timing.comfortPurrSettle },
-      { to: 0, at: fadeStart + Timing.purrFadeOut },
-    ]);
+    engine.setLivingRoomAudible(false);
+    engine.run(actionsFor({ type: 'room-pause' }, () => 0));
+    engine.run(actionsFor({ type: 'walk-start', cat: 'naval' }, () => 0));
+    engine.run(actionsFor({ type: 'jump', cat: 'misia' }, () => 0));
+    expect(room.gain.ramps.at(-1)?.to).toBe(0);
+    expect(purr.source.stoppedAt).toBeUndefined();
+
+    context.currentTime = 75;
+    engine.setLivingRoomAudible(true);
+    expect(room.gain.ramps.at(-1)?.to).toBe(1);
+    expect(purr.gain.ramps.at(-1)).toEqual({
+      to: COMFORT_PURR_LEVEL.calm,
+      at: leavingAt + Timing.comfortPurrSettle,
+    });
+    expect(context.sources.filter((source) => source.buffer?.name === PURR)).toEqual([purr.source]);
+    expect(purr.source.stoppedAt).toBeUndefined();
+
+    context.currentTime = 76;
+    engine.run(actionsFor({ type: 'comfort-purr-end' }, () => 0));
+    expect(purr.source.stoppedAt).toBeCloseTo(76 + Timing.purrPart + 0.01);
   });
 });
 
 describe('the comforting purr let go while it still fades in', () => {
-  it('settles within 400 ms from the level it has, and fades out when it would have', async () => {
+  it('settles within 400 ms from the level it has', async () => {
     const engine = await unlocked();
     engine.run(actionsFor({ type: 'comfort-purr', deep: true }, () => 0));
     context.currentTime = 50;
     downloads.get(PURR)?.arrive();
     await settle();
     const purr = voiceOf(PURR);
-    const fadeStart = 50 + Timing.purrFadeIn + Timing.comfortPurrHold.deep;
     context.currentTime = 50.1;
     purr.gain.value = 0.17;
     engine.run(actionsFor({ type: 'comfort-purr-calm' }, () => 0));
-    expect(purr.gain.ramps.slice(-2)).toEqual([
-      { to: COMFORT_PURR_LEVEL.calm, at: 50.1 + Timing.comfortPurrSettle },
-      { to: 0, at: fadeStart + Timing.purrFadeOut },
-    ]);
+    expect(purr.gain.ramps.at(-1)).toEqual({
+      to: COMFORT_PURR_LEVEL.calm,
+      at: 50.1 + Timing.comfortPurrSettle,
+    });
+    expect(purr.source.stoppedAt).toBeUndefined();
   });
 });
 

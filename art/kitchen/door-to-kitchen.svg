@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="150" height="444" viewBox="0 0 150 444">
+  <!-- The sage tiles and pine worktop continue into the adjoining kitchen. -->
+  <path d="M2 442V9Q2 2 9 2H143Q149 2 149 9V442Z" fill="#ad805f"/>
+  <path d="M8 437V13Q8 9 14 9H139V437Z" fill="#d9b48b"/>
+  <path d="M16 430V23Q16 18 21 18H130V430Z" fill="#887961"/>
+  <path d="M21 25H126V367L21 379Z" fill="#ebd5b1"/>
+  <path d="M18 238H128V296H18Z" fill="#d3d5b6"/>
+  <path d="M44 238V292M77 238V292M110 238V292M20 260H128M20 284H128" stroke="#bbc4a6" stroke-width="2"/>
+  <path d="M20 295L75 290L128 292V365L22 375Z" fill="#91aa96"/>
+  <path d="M21 293L74 286L128 288V294L75 292L21 301Z" fill="#d7ae80"/>
+  <path d="M70 304V355M110 302V352" stroke="#769283" stroke-width="2"/>
+  <path d="M18 369L126 354V430H18Z" fill="#d7b490"/>
+  <path d="M20 399L126 387" stroke="#bd9b7b" stroke-width="2"/>
+  <!-- A foreshortened open leaf carries a small old-fashioned latch. -->
+  <g transform="translate(145 0) scale(-1 1)">
+  <path d="M16 21L53 42L54 397L16 430Z" fill="#bb9372"/>
+  <path d="M20 28L48 46L49 393L21 416Z" fill="#caa37f"/>
+  <path d="M26 69L42 78V199L26 197ZM26 228L43 226L43 375L26 386Z" fill="#bc9272"/>
+  <path d="M46 224L38 226" stroke="#7e6a51" stroke-width="5" stroke-linecap="round"/>
+  </g>
+  <path d="M14 430L129 415L146 431L17 442L0 439Z" fill="#ceaa80"/>
+  <path d="M1 438L145 429L149 435L15 444L1 442Z" fill="#b68e68"/>
+</svg>

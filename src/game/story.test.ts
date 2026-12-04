@@ -21,6 +21,8 @@ import {
   INTERACTIONS_BEFORE_HELENKA,
   InteractionCounter,
   SAME_THING_MS,
+  YARN_INVITE_GAP_MS,
+  YARN_INVITE_IDLE_MS,
   Story,
   tappedThing,
   type Beat,
@@ -71,7 +73,11 @@ function story(options: { readonly repeat?: boolean } = {}): Story {
 function run(s: Story, from: number, to: number): StoryEffect[] {
   const effects: StoryEffect[] = [];
   for (let now = from; now <= to; now += 16) {
-    effects.push(...s.update(now));
+    const frame = s.update(now);
+    effects.push(...frame);
+    if (frame.some((effect) => effect.kind === 'yarn-look')) {
+      effects.push(...s.report({ kind: 'yarn-look-shown' }, now));
+    }
   }
   return effects;
 }
@@ -102,6 +108,53 @@ describe('counting interactions', () => {
 });
 
 describe('the story', () => {
+  it('invites the child to tap untouched yarn once after a lull', () => {
+    const free = new FreePlayBeat();
+    free.enter(0);
+    free.report({ kind: 'free-play-touch' }, YARN_INVITE_IDLE_MS - 100);
+    expect(free.update(YARN_INVITE_IDLE_MS)).toEqual([]);
+    const due = YARN_INVITE_IDLE_MS * 2 - 100;
+    expect(free.update(due)).toEqual([{ kind: 'yarn-rock' }]);
+    const look = due + YARN_INVITE_GAP_MS;
+    expect(free.update(look - 1)).toEqual([]);
+    expect(free.update(look)).toEqual([{ kind: 'yarn-look' }]);
+    // The first attempt found the other cat busy. Only a look really shown advances the clue.
+    expect(free.update(look + 500)).toEqual([{ kind: 'yarn-look' }]);
+    free.report({ kind: 'yarn-look-shown' }, look + 500);
+    const voice = look + 500 + YARN_INVITE_GAP_MS;
+    expect(free.update(voice - 1)).toEqual([]);
+    expect(free.update(voice)).toEqual([{ kind: 'yarn-invite' }]);
+    expect(free.report({ kind: 'free-play-touch' }, voice + 500)).toEqual([
+      { kind: 'yarn-invite-end' },
+    ]);
+    expect(free.update(voice + YARN_INVITE_IDLE_MS)).toEqual([]);
+  });
+
+  it.each([false, true])(
+    'cancels the remaining yarn clues at a touch (look shown: %s)',
+    (looked) => {
+      const free = new FreePlayBeat();
+      free.enter(0);
+      expect(free.update(YARN_INVITE_IDLE_MS)).toEqual([{ kind: 'yarn-rock' }]);
+      const look = YARN_INVITE_IDLE_MS + YARN_INVITE_GAP_MS;
+      if (looked) {
+        free.update(look);
+        free.report({ kind: 'yarn-look-shown' }, look);
+      }
+      expect(free.report({ kind: 'free-play-touch' }, looked ? look + 500 : look - 500)).toEqual(
+        [],
+      );
+      expect(free.update(look + YARN_INVITE_IDLE_MS)).toEqual([]);
+    },
+  );
+
+  it('skips the invitation if the yarn has already been tapped', () => {
+    const free = new FreePlayBeat();
+    free.enter(0);
+    free.notice('yarn', 100, true);
+    expect(free.update(YARN_INVITE_IDLE_MS * 2)).toEqual([]);
+  });
+
   it('starts with free play, which lets Mrs Helenka in after three interactions', () => {
     const s = story();
     expect(s.start(0)).toEqual([]);
@@ -148,8 +201,13 @@ describe('the story', () => {
   it('lets her in after a minute of game time at the latest, without any tap', () => {
     const s = story();
     s.start(500);
-    expect(run(s, 500, 500 + HELENKA_AT_LATEST_MS - 16)).toEqual([]);
+    expect(run(s, 500, 500 + HELENKA_AT_LATEST_MS - 16)).toEqual([
+      { kind: 'yarn-rock' },
+      { kind: 'yarn-look' },
+      { kind: 'yarn-invite' },
+    ]);
     expect(run(s, 500 + HELENKA_AT_LATEST_MS, 500 + HELENKA_AT_LATEST_MS)).toEqual([
+      { kind: 'yarn-invite-end' },
       { kind: 'sound', sound: 'door' },
     ]);
   });
@@ -157,7 +215,13 @@ describe('the story', () => {
   it('runs the entrance: door, then she steps in from off screen and walks to her spot', () => {
     const s = story();
     s.start(0);
-    expect(run(s, 0, HELENKA_AT_LATEST_MS)).toEqual([{ kind: 'sound', sound: 'door' }]);
+    expect(run(s, 0, HELENKA_AT_LATEST_MS)).toEqual([
+      { kind: 'yarn-rock' },
+      { kind: 'yarn-look' },
+      { kind: 'yarn-invite' },
+      { kind: 'yarn-invite-end' },
+      { kind: 'sound', sound: 'door' },
+    ]);
     const t = HELENKA_AT_LATEST_MS;
     expect(run(s, t + 16, t + HelenkaTiming.afterDoor - 16)).toEqual([]);
     expect(run(s, t + HelenkaTiming.afterDoor, t + HelenkaTiming.afterDoor + 15)).toEqual([
@@ -397,6 +461,8 @@ const TABLE: readonly {
   { tap: prop('windowsill'), cats: REST, action: 'climb', thing: 'sill' },
   { tap: prop('windowsill'), cats: NAVAL_ON_SILL, action: 'react', thing: 'sill' },
   { tap: prop('windowsill'), cats: NAVAL_IN_AIR, action: 'wait', thing: 'sill' },
+  { tap: prop('shelf'), cats: REST, action: 'none', thing: 'shelf' },
+  { tap: prop('shelf'), cats: NAVAL_ON_SILL, action: 'perch-jump', thing: 'shelf' },
   { tap: { kind: 'cat', cat: 'naval' }, cats: NAVAL_ON_SILL, action: 'react', thing: 'sill' },
   { tap: { kind: 'cat', cat: 'naval' }, cats: NAVAL_IN_AIR, action: 'react', thing: 'sill' },
   {
@@ -450,12 +516,19 @@ const TAP_KINDS: Record<TapResult['kind'], true> = {
   floor: true,
   none: true,
 };
-const PROPS: Record<PropId, true> = { yarn: true, cup: true, box: true, windowsill: true };
+const PROPS: Record<PropId, true> = {
+  yarn: true,
+  cup: true,
+  box: true,
+  windowsill: true,
+  shelf: true,
+};
 const ACTION_KINDS: Record<TapAction['kind'], true> = {
   react: true,
   walk: true,
   climb: true,
   'box-enter': true,
+  'perch-jump': true,
   descend: true,
   prop: true,
   wait: true,

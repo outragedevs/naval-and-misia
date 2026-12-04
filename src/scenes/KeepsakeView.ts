@@ -26,8 +26,8 @@ export interface KeepsakeHolder {
 
 /**
  * The cardboard box with two holes (the exported `box-two-holes` drawing):
- * Mrs Helenka puts it on the windowsill in scene 7, and from the next start
- * on it stands on the dresser as a toy. Only plays out what the scene asks
+ * Mrs Helenka puts it on the windowsill in scene 7. When play resumes or
+ * the game starts again, it stands on the dresser as a toy. Plays out what the scene asks
  * for; where things are comes from src/game/night.ts.
  */
 export class KeepsakeView {
@@ -49,10 +49,10 @@ export class KeepsakeView {
   ) {
     // It stands and rocks on the middle of its bottom edge.
     image.setOrigin(0.5, 1);
-    this.state = toy ? 'toy' : 'away';
-    image.setVisible(toy);
+    this.state = 'away';
+    image.setVisible(false);
     if (toy) {
-      this.put(toyBox(layout), TOY_DEPTH);
+      this.makeToy();
     }
   }
 
@@ -63,6 +63,14 @@ export class KeepsakeView {
   private put({ x, y }: Point, depth: number): void {
     const { displayWidth, displayHeight } = this.image;
     this.image.setPosition(x + displayWidth / 2, y + displayHeight).setDepth(depth);
+  }
+
+  /** The box is ready to play with on the dresser. */
+  makeToy(): void {
+    this.state = 'toy';
+    this.holder = undefined;
+    this.image.setVisible(true);
+    this.put(toyBox(this.layout), TOY_DEPTH);
   }
 
   /** The box's drawing as it is placed now (unturned). */

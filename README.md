@@ -38,16 +38,21 @@ sun and gust, comforting, the sun patch, one bowl and good night, are playable:
   voice. A floor tap walks the active cat there, around the other cat. Only
   one cat walks at a time; the other waits for its turn. A walk that ends
   next to the other cat leads to a head bump and a purr.
-- The yarn ball rolls away from the finger, as often as it is tapped.
+- The yarn ball rolls away from the finger on every tap. During a pause in
+  the first play session, an untouched ball rocks to invite the child to try it.
 - The cup falls off the shelf with a clink and rolls away; it never breaks.
   Tapped on the floor, it rolls a little again.
 - A tap on the windowsill sends the active cat below the window and up onto
   the sill, where it sits; the next floor tap makes it jump down and walk
   there. The sill holds one cat.
+- During free play, tap the cardboard roof to send the active cat onto the
+  box. From the roof or the windowsill, tap the wooden shelf beside the cup
+  for a direct jump onto it. Tap the floor to come down. The cup has its
+  own tap and can still be knocked off the shelf.
 - The cardboard box wobbles as a felt toy tail peeks out, swishes and slips
   back inside.
 - After three different games with the room (the yarn, the cup, the box, a
-  jump onto the sill, a head bump), or after about a minute of play at the
+  jump onto the sill or shelf, a head bump), or after about a minute of play at the
   latest (while the page is hidden the whole room waits),
   the door is heard and Mrs Helenka walks in. She stops in front of the
   dresser and starts looking for her glasses: she touches her nose, pats the
@@ -85,14 +90,33 @@ sun and gust, comforting, the sun patch, one bowl and good night, are playable:
 - Evening comes by itself. The cats go to the rug (sooner at a tap on the rug
   or a cat), lie down together, Naval puts a paw on Misia and both purr. Mrs
   Helenka puts a cardboard box with two holes on the windowsill, hums, the
-  narrator says good night and she leaves. The room stays quiet; a tap on a
-  sleeping cat gets a sleepy answer. The device remembers the box: at the next
-  start it stands on the dresser as a toy.
+  narrator says good night and she leaves. The room stays quiet until a tap on
+  either sleeping cat wakes the pair for free play. The chosen cat can walk, jump and play again. The box on the
+  dresser becomes their toy and is remembered for the next start.
 
 Where the finger lands on painted art, whatever is drawn in front answers, a
 cat or a prop; transparent parts of a drawing never count. Only off all art do
 the generous margins around cats, then props, apply, and then the floor. Taps
 during a reaction are kept or pass softly; nothing can get stuck.
+
+## Kitchen
+
+The [full game](https://i.shr.al/) and the
+[kitchen preview](https://i.shr.al/kuchnia/) open in the living room.
+Tap the open doorway to visit the kitchen.
+Tap Naval or Misia, then tap a spot on the floor to walk there.
+Tap the kitchen worktop to jump up with the selected cat, then tap the floor
+to jump down. There is room for both cats on the worktop.
+To roll the chestnut, tap a cat and then the chestnut. Choose the other cat
+and tap the chestnut again to keep playing.
+Use the kitchen doorway to resume the living room where you left it.
+The narrator finishes the current line over taps and sound effects.
+
+Run `npm run build:full` to build the full game for the origin root. It
+includes the kitchen and uses the existing local keepsake from the living room.
+Run `BASE_PATH=/kuchnia/ npm run dev` and open `/kuchnia/` locally, or build
+for that path with `BASE_PATH=/kuchnia/ npm run build`. The preview remembers
+the keepsake only until the page closes or reloads.
 
 ## Target devices
 
@@ -135,17 +159,18 @@ To build for a sub-path, set `BASE_PATH`, for example
 
 ## Scripts
 
-| Script                 | Purpose                                            |
-| ---------------------- | -------------------------------------------------- |
-| `npm run dev`          | Start the Vite dev server                          |
-| `npm run build`        | Type-check and build the production bundle         |
-| `npm run preview`      | Serve the production bundle locally                |
-| `npm run typecheck`    | Run the TypeScript compiler without emitting files |
-| `npm run lint`         | Lint with oxlint, including type-aware rules       |
-| `npm run format`       | Format all files with Prettier                     |
-| `npm run format:check` | Check formatting                                   |
-| `npm test`             | Run unit tests with Vitest                         |
-| `npm run test:e2e`     | Build, serve and smoke-test with Playwright        |
+| Script                 | Purpose                                             |
+| ---------------------- | --------------------------------------------------- |
+| `npm run dev`          | Start the Vite dev server                           |
+| `npm run build`        | Type-check and build the living-room bundle         |
+| `npm run build:full`   | Type-check and build both rooms for the origin root |
+| `npm run preview`      | Serve the production bundle locally                 |
+| `npm run typecheck`    | Run the TypeScript compiler without emitting files  |
+| `npm run lint`         | Lint with oxlint, including type-aware rules        |
+| `npm run format`       | Format all files with Prettier                      |
+| `npm run format:check` | Check formatting                                    |
+| `npm test`             | Run unit tests with Vitest                          |
+| `npm run test:e2e`     | Build, serve and smoke-test with Playwright         |
 
 The exported sound is private and not in the repository, so CI and a clean
 checkout test a silent game, while a machine with `public/audio/` tests it

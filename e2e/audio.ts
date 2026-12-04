@@ -96,7 +96,7 @@ export async function hideSoundExport(target: Page | BrowserContext): Promise<vo
 export async function recordSoundStarts(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const started: number[] = [];
-    const log: { duration: number; at: number; game: number | null }[] = [];
+    const log: { duration: number; at: number; game: number | null; ended: number | null }[] = [];
     Object.assign(window, { soundStarts: started, soundStartLog: log });
     // oxlint-disable-next-line typescript/unbound-method -- re-applied with the node as `this`
     const start = AudioBufferSourceNode.prototype.start;
@@ -113,14 +113,42 @@ export async function recordSoundStarts(page: Page): Promise<void> {
       const now: unknown = Reflect.get(Object(clock), 'now');
       const game: unknown = typeof now === 'function' ? Reflect.apply(now, clock, []) : null;
       const [when] = args;
-      log.push({
+      const entry: (typeof log)[number] = {
         duration,
         at: Math.max(typeof when === 'number' ? when : 0, this.context.currentTime),
         game: typeof game === 'number' ? game : null,
-      });
+        ended: null,
+      };
+      this.addEventListener(
+        'ended',
+        () => {
+          entry.ended = this.context.currentTime;
+        },
+        { once: true },
+      );
+      log.push(entry);
       return start.apply(this, args);
     };
   });
+}
+
+/** When the given buffer run actually ended, including one stopped early. */
+export async function soundEndOf(page: Page, { at, duration }: SoundStart): Promise<number | null> {
+  return page.evaluate(
+    (start) => {
+      const entries: unknown = Reflect.get(window, 'soundStartLog');
+      const found: unknown = Array.isArray(entries)
+        ? entries.find(
+            (entry: unknown) =>
+              Reflect.get(Object(entry), 'at') === start.at &&
+              Reflect.get(Object(entry), 'duration') === start.duration,
+          )
+        : undefined;
+      const ended: unknown = Reflect.get(Object(found), 'ended');
+      return typeof ended === 'number' ? ended : null;
+    },
+    { at, duration },
+  );
 }
 
 /** One buffer start logged by {@link recordSoundStarts}. */

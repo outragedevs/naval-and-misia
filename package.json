@@ -10,6 +10,7 @@
   "scripts": {
     "dev": "vite",
     "build": "npm run typecheck && vite build",
+    "build:full": "npm run build -- --mode full --base /",
     "preview": "vite preview",
     "build:jump-preview": "npm run typecheck && vite build --config preview/jump/vite.config.ts",
     "preview:jump-preview": "vite preview --config preview/jump/vite.config.ts",

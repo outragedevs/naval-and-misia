@@ -34,6 +34,10 @@ written cue and is generated from it; nobody edits audio by hand afterwards.
 - A sound the child can trigger many times in a row (yarn, cup, head bump)
   gets two or three variants so it does not become a machine.
 
+When a spoken line starts, the game lowers the background and effects to one
+quarter of their normal gain and brings them back after the line ends.
+Movement, meows and kitchen visits can continue during the line.
+
 ## The cue list
 
 `sound/cues-preview-1.json` lists every sound the game needs: an `id`, the
@@ -410,7 +414,8 @@ treat (`obj-treat-drop`) as it lands; `cat-lick` and `obj-bowl-nudge` with
 the motion they belong to. While both cats eat together `cat-eat-two` plays
 once, from their first bite until the last treat disappears (`eat-two-end`, tagged
 `sharing`, ends only it). The narrator counts with `n-share` once, at the
-first pair; a line that cannot start within 0.8 s is dropped. Scene 7: the
+first pair. The request remains valid while the cats share food, for up to
+8 seconds. The last bite cancels only a line that has yet to start. Scene 7: the
 evening's loop (`amb-evening`) takes over from the day's as the light turns;
 the closing window plays `obj-window`; both cats purr with `cat-purr-two` from
 the moment they lie asleep until Mrs Helenka has left (`night-purr-end`,
@@ -424,7 +429,16 @@ outlived its file, is dropped and stopped), and she leaves after
 that. The sound engine lets that hum start up to the same 5 s late (its
 `fileWait`, `GOODNIGHT_HUM_WAIT` in `src/sound/narrator-wait.ts`, honoured both
 when its file arrives and while it waits in the queue before audio is ready),
-her other hums keep the usual limits of a one-shot. Scene 7's voices (her
+her other hums keep the usual limits of a one-shot. The finale reserves time for the narrator before allocating time to optional humming.
+
+The living room can invite the child to roll the yarn. In the kitchen, the
+first cat selection can prompt a question about the chestnut, and the first
+completed roll can prompt a turn with the other cat. Each invitation is
+offered once per session. Acting on a prompt dismisses a line still waiting
+to start. An audible line finishes, and story narration takes priority over
+pending invitations. The visual invitations also work with sound off.
+
+Scene 7's voices (her
 tender and good night hums, `n-goodnight`) carry a `longest`: the seconds
 after they were due by which they must have ended, so the finale fits its
 budget. The engine starts such a sound only if its late start plus its
@@ -432,8 +446,9 @@ decoded, heard length ends within it (`endsInTime` in `src/sound/late.ts`);
 otherwise it is not started at all, never cut once audible. A sleeping cat's answer is its trill at 0.4 of its level. The box as a
 toy on a later day plays `obj-box-tail` on a channel of its own. The comforting purr is louder while the finger that
 tapped the box stays down and settles to its softer level as that press
-is released or cancelled, keeping its timing (a `level` action, `levelPlan` in
-`src/sound/late.ts`). A cue with several
+is released or cancelled (`level` action). The loop belongs to the living room.
+It is muted during a kitchen visit, returns at the current level and fades when the
+companion jumps out of the box. A cue with several
 variants never plays the same one twice in a row; a variant whose file fails
 to load does not count as played, and a variant scheduled ahead (the next
 footsteps file) counts only once its start has passed, so another cat's

@@ -6,6 +6,7 @@ import {
   boxOpeningAt,
   boxPivot,
   boxSpot,
+  boxTopAt,
   cupContact,
   cupFall,
   cupNudge,
@@ -14,6 +15,7 @@ import {
   PROP_SIZE,
   propReaction,
   propRect,
+  shelfSpot,
   sillSpot,
   yarnContact,
   yarnRoll,
@@ -21,9 +23,10 @@ import {
   yarnStart,
   YARN_BALL,
   type CupPlace,
-  type PropId,
+  type MovingProp,
   type PropReaction,
   type PropSpot,
+  type ShelfTouch,
 } from '../game/props';
 import { PendingCompletions } from '../game/completions';
 import { BOX_TAIL_DRAWING } from '../game/room';
@@ -55,9 +58,6 @@ const CUP_TIP_DEGREES = -82;
 /** The toy's joint on its SVG, and where that joint sits on the box drawing. */
 const BOX_TAIL = { joint: { x: 39, y: 139 }, anchor: { x: 102, y: 175 } } as const;
 
-/** The props that move when tapped. */
-type MovingProp = Exclude<PropId, 'windowsill'>;
-
 /** The props' images this class moves; the scene creates and places them. */
 export interface PropImages {
   readonly yarn: Phaser.GameObjects.Image;
@@ -67,6 +67,7 @@ export interface PropImages {
   readonly boxTail: Phaser.GameObjects.Image;
   /** Never moved; its depth decides taps where a cat overlaps it. */
   readonly windowsill: Phaser.GameObjects.Image;
+  readonly shelf: Phaser.GameObjects.Image;
 }
 
 function size(name: string): { width: number; height: number } {
@@ -117,6 +118,7 @@ export class RoomProps {
     private readonly reducedMotion: boolean,
     /** The toy stays hidden while the story reserves the box for the companion. */
     private readonly toyTailAvailable: () => boolean,
+    private readonly shelfTouch?: ShelfTouch,
   ) {
     // The yarn turns around its ball, the cup around its middle, the box and
     // its front edge together around the middle of the box's bottom edge.
@@ -160,6 +162,11 @@ export class RoomProps {
     return boxOpeningAt(this.layout, this.masks, point, this.images.box.rotation, this.boxShift());
   }
 
+  /** The roof uses the same rotation and shift as the opening. */
+  boxTopAt(point: Point): boolean {
+    return boxTopAt(this.layout, point, this.images.box.rotation, this.boxShift());
+  }
+
   /** Settle the toy early as a cat jumps in or both cats fall asleep. */
   steadyBox(): void {
     if (this.boxTween) {
@@ -188,6 +195,7 @@ export class RoomProps {
         this.boxShift(),
       ),
       sillSpot(this.layout, this.masks, this.images.windowsill.depth),
+      shelfSpot(this.layout, this.masks, this.images.shelf.depth, this.shelfTouch),
     ];
   }
 
@@ -241,6 +249,29 @@ export class RoomProps {
       .setDepth(floorDepth(this.layout, yarnContact(at).y, this.fronts));
   }
 
+  /** A lull in free play: the yarn rocks in place, ready to roll at a tap. */
+  inviteYarn(): void {
+    if (!this.yarnTween) {
+      this.rockYarn(this.reducedMotion ? 0.1 : 0.3);
+    }
+  }
+
+  private rockYarn(amplitude: number): void {
+    const from = this.yarnAt;
+    const startTurn = this.yarnTurn;
+    this.yarnTween = this.counter(
+      Timing.rollMin,
+      'Sine.easeInOut',
+      (t) => {
+        this.placeYarn(from, startTurn + amplitude * Math.sin(Math.PI * 2 * t));
+      },
+      () => {
+        this.yarnTween = undefined;
+        this.over('yarn');
+      },
+    );
+  }
+
   /** Rolls the yarn ball away from the finger, from wherever it is now. */
   private rollYarn(tap: Point): void {
     this.yarnTween?.stop();
@@ -249,17 +280,7 @@ export class RoomProps {
     const roll = yarnRoll(this.layout, from, tap);
     if (roll.travel < 1) {
       // Nowhere to roll: it rocks where it lies, so the tap still shows.
-      this.yarnTween = this.counter(
-        Timing.rollMin,
-        'Sine.easeInOut',
-        (t) => {
-          this.placeYarn(from, startTurn + 0.3 * Math.sin(Math.PI * 2 * t));
-        },
-        () => {
-          this.yarnTween = undefined;
-          this.over('yarn');
-        },
-      );
+      this.rockYarn(0.3);
       return;
     }
     const duration = Math.max(Timing.rollMin, (roll.travel / Timing.rollSpeed) * 1000 * 1.6);

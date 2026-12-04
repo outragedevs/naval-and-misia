@@ -118,13 +118,13 @@ the greeting stands then:
   that did not start it, the self-start before any touch) or the index is
   late, the pick line is asked for again until audio has started (within
   its 15 s), so it is heard. In a game with no sound at all every line is
-  skipped at once. The pick line never holds the story back: free play
+  skipped at once. Free play
   begins, and counts, as soon as both cats are awake, and goes on asking
   for it (`FreePlayBeat.carry`); it is dropped if the child makes the other
   cat theirs before it has started (also while it still waits behind the
-  greeting), so it never names the wrong cat, and when free play ends, so
-  it never meets a later scene's lines. A line already speaking is never
-  cut.
+  greeting). Helenka's entrance waits for a valid choice announcement to
+  start within its existing audio budget and the session deadline. A line
+  already speaking runs to its end.
 - **Hints** when no cat is tapped (design principle 11: the object moves,
   then the other cat, then the narrator; `WakeTiming`), in rounds: 8 s
   after the start one sleeping cat stirs (an ear twitch); 8 s later the
@@ -169,6 +169,12 @@ The box rocks as the felt tail rises over the front edge, with the sound of
 the tail swishing. With reduced motion, the tail appears in a single pose
 and the box rocks a little.
 
+During the first idle stretch, the yarn rocks once if the child has not
+tapped it. The other cat then looks at it, and the narrator can invite the
+child to roll it. A new touch cancels the remaining clues and any voice
+that has yet to start. The yarn can roll while it rocks, and the selected
+cat gives a happy look if it is at rest when the child rolls the yarn.
+
 Mrs Helenka enters after three interactions (the yarn, the cup, the box, a
 jump onto the sill or a head bump; a burst of taps on one thing counts once)
 or after a minute of game time, whichever comes first (`src/game/story.ts`).
@@ -207,7 +213,8 @@ are drawn and tapped in front of her in the air and on the windowsill too
 stops at the dresser's left end, inside the safe area, left of the red
 temple arm under the dresser, which stays in full view in every pose she
 takes there. After her greeting scene 2 begins (below). A tap on her gets a
-tender hum and a nod, now and through scene 2. The room already shows scene
+tender hum and a nod. While she searches in scene 2, a tap on her brings
+forward the narrator's clue. The room already shows scene
 2's start from the beginning: only the red temple arm of the glasses sticks
 out from under the dresser (`glasses-peek`), and the basket stands at its
 default place in front of the gap, hiding the arm's end (`BLOCKING_PROPS` in
@@ -231,6 +238,9 @@ Each cat does what only it can do, whichever cat the child plays.
 1. The temple arm wiggles.
 2. The companion cat looks at the dresser.
 3. The narrator says one short line about something red under the dresser.
+
+Tap Mrs Helenka while she searches and she nods. The narrator can give the
+spoken clue if the child has yet to hear it during that search.
 
 **In the game today** (`GlassesBeat` in `src/game/glasses.ts`, played out by
 `RoomScene` and `DresserView`): while the glasses wait, Mrs Helenka searches
@@ -765,8 +775,8 @@ nobody goes hungry, and nobody comments.
    bite both have had three. `cat-eat-two` is heard from the first bite until
    the last treat disappears (it fades out then, by its own tag). With two treats or
    more the narrator says `n-share` once, with the first pair, so "one for
-   Naval, one for Misia" falls on their first bites; a line that cannot start
-   within 0.8 s is dropped, never said late. With one treat left nobody
+   Naval, one for Misia" starts with the first bites when the recording is ready. A delayed line
+   may start during shared eating, for up to 8 s. The last bite ends that wait. With one treat left nobody
    counts: the companion eats it. Then both are happy (1.3 s).
 6. **Everything eaten.** When the child's cat has eaten the sixth treat, Mrs
    Helenka walks over to the companion on her row (behind it), puts her hand
@@ -804,8 +814,8 @@ narrator says good night.
 On the next launch that box stands in the room as a new toy. There is no other
 memory across days in this preview.
 
-**In the game today** (`GoodNightBeat` in `src/game/night.ts`, the story's
-last beat, played out by `RoomScene` and `KeepsakeView`):
+**In the game today** (`GoodNightBeat` in `src/game/night.ts`, played out by
+`RoomScene` and `KeepsakeView`):
 
 1. **Free play** goes on for 20 s after scene 6, longer while the child goes
    on playing, and never ends before 4:36 of play time, so that no session
@@ -824,7 +834,7 @@ last beat, played out by `RoomScene` and `KeepsakeView`):
    other tap is free play's. It is a step of the story for both cats: the
    child's cat first, which sits down at its place, then the other
    (`REST_STANCES`, planned like scene 2's steps, from the windowsill, out of
-   a jump, round each other). From that moment the story has both for good
+   a jump, round each other). The story keeps both until they wake again
    (`TapQueue` rule 5): what they were on their way to do is dropped, and a
    tap that would move one is answered with its voice and a happy look, never
    kept. The toys go on answering.
@@ -850,7 +860,8 @@ last beat, played out by `RoomScene` and `KeepsakeView`):
 6. **Good night.** She lets go once the box is heard out (1 s, at most 2.4 s),
    straightens up (0.9 s), nods and hums her two bars
    (`hum-helenka-goodnight`, as long as it is heard: 3 s without audio, at
-   most 10.5 s); then the narrator says `n-goodnight`. Nothing in this scene cuts
+   most 10.5 s); then the narrator says `n-goodnight`. The time available for
+   optional humming leaves room for the spoken goodbye. Nothing in this scene cuts
    her voice or talks over it: the hum waits for a tender hum still heard, and
    the line for the hum as really played, also one that started late; a hum
    still not started 5 s after its turn is dropped, never heard late, and so is
@@ -869,16 +880,17 @@ last beat, played out by `RoomScene` and `KeepsakeView`):
    wide screen still shows her there, she walks on a few steps and fades out
    as she goes (0.8 s), so her exit takes the same time at most on every
    screen (`helenkaExit` in `src/game/helenka.ts`).
-7. **The end.** The room stays as it is: evening, both cats asleep, the box on
-   the windowsill, the quiet ambience. No text, no button, nothing asks for
-   anything. From the moment they sleep every tap is answered and none wakes
-   them: a tap on a cat gets a sleepy answer (it lifts its head with its eyes
-   half open and sinks back; its trill, at less than half its level), anything
-   else makes the nearest one twitch an ear, as in scene 0; toys stay quiet.
+7. **The end.** The room stays quiet in the evening, both cats asleep and the
+   box on the windowsill. While Mrs Helenka is still there, a tap on a sleeping
+   cat gets a sleepy answer (it lifts its head with its eyes half open and
+   sinks back, trilling softly). A tap elsewhere makes the nearest one twitch
+   an ear, as in scene 0. No text or button asks the child to do anything.
    A tap on Mrs Helenka gets her tender hum and a nod until the box stands,
    then only the nod, so nothing cuts her good night short (a tender hum still
-   heard plays out first). The beat is never done: the day starts anew only
-   with a new launch or a reload, so nobody is ever asked whether to play on.
+   heard plays out first). After she leaves, a tap on a sleeping cat wakes
+   both cats and selects the one tapped. The box moves to the dresser as a
+   toy, freeing the windowsill, and free play resumes in the evening light.
+   The day starts anew on a new launch or reload.
 
 Each of her steps waits until the one before has been seen through (her
 change of pose, the closing sash, the box appearing), however late the frames
