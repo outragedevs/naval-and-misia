@@ -74,7 +74,7 @@ interface RoomView {
   };
   readonly events: { on(event: string, listener: () => void): void };
   readonly helenka?: { readonly position: P; readonly shown: boolean; putOnGlasses(): void };
-  readonly scene: { restart(): void };
+  readonly scene: { restart(): void; isActive(key: string): boolean };
   readonly viewRect: { readonly x: number; readonly width: number };
   apply(effects: unknown): void;
 }
@@ -357,6 +357,7 @@ export async function openAt(
     reducedMotion = false,
     onward = false,
     origin,
+    path = './',
   }: {
     viewport?: { width: number; height: number };
     child?: CatName;
@@ -364,6 +365,8 @@ export async function openAt(
     onward?: boolean;
     /** Where the game is served, if not at the e2e server (a test host). */
     origin?: string;
+    /** A build served on the same origin under a separate base path. */
+    path?: string;
   } = {},
 ): Promise<Opened> {
   const problems: string[] = [];
@@ -392,7 +395,8 @@ export async function openAt(
   }
   await page.clock.install();
   await page.setViewportSize(viewport);
-  await page.goto(origin ? new URL(`./?${TEST_HOOK_PARAM}`, origin).href : `./?${TEST_HOOK_PARAM}`);
+  const url = `${path}?${TEST_HOOK_PARAM}`;
+  await page.goto(origin ? new URL(url, origin).href : url);
   const canvas = page.locator('#game canvas');
   await expect(canvas).toHaveCount(1, { timeout: 30_000 });
   // The art loads in real time; the cats then sleep.

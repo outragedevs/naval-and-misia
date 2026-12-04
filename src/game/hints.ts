@@ -16,8 +16,26 @@
  * tap would have started (a missed choice gently leads onward).
  */
 import { NARRATOR_FILE_WAIT } from '../sound/narrator-wait';
+import type { NarratorAnswer } from '../sound/availability';
 import { pastGate } from './session';
 import type { StoryEffect, StoryHint, StoryReport } from './story';
+
+/** Timed hints can pass silently. A touch can wait for audio to unlock as the finger lifts. */
+export function narratorHintReply(
+  hint: Extract<StoryEffect, { kind: 'hint' }>,
+  answer: NarratorAnswer,
+): StoryReport | undefined {
+  if (answer === 'played') {
+    return { kind: 'hint-shown', hint: hint.hint, attempt: hint.attempt };
+  }
+  if (hint.final === true || (hint.direct && answer === 'unavailable')) {
+    return { kind: 'hint-given-up', attempt: hint.attempt };
+  }
+  if (!hint.direct && answer !== 'later') {
+    return { kind: 'hint-skipped', attempt: hint.attempt };
+  }
+  return undefined;
+}
 
 /** The hints' timing, in milliseconds of game time. */
 export interface HintTiming {
@@ -106,12 +124,25 @@ export class HintRounds<H extends StoryHint> {
   private dueSince = Infinity;
   /** The current hint attempt's number (see the `hint` effect). */
   private attempt = 0;
+  private attemptSequence = 0;
   /** Whether the current attempt has been asked for and is not over yet. */
   private asking = false;
   /** The current attempt's last ask (`final`) went out and was not answered yet. */
   private finalAsked = false;
   /** Full hint rounds over in this wait. */
   private rounds = 0;
+  private directAsked = false;
+  private narrationHeard: 'timed' | 'direct' | undefined;
+  /** A touch's spoken hint, timed independently from the visual hints. */
+  private direct:
+    | {
+        readonly hint: H;
+        readonly attempt: number;
+        readonly until: number;
+        next: number;
+        final: boolean;
+      }
+    | undefined;
   constructor(
     private readonly plan: HintPlan<H>,
     /**
@@ -134,14 +165,45 @@ export class HintRounds<H extends StoryHint> {
     this.rounds = 0;
     this.nextHint = now + this.plan.timing.firstHint;
     this.dueSince = Infinity;
-    this.attempt += 1;
+    this.attempt = ++this.attemptSequence;
     this.asking = false;
     this.finalAsked = false;
+    this.directAsked = false;
+    this.narrationHeard = undefined;
+    this.direct = undefined;
   }
 
   /** Whether a wait goes on. */
   waiting(): boolean {
     return this.active;
+  }
+
+  /** A touch can ask for a clue the child has yet to hear. */
+  askNarrator(now: number): StoryEffect[] {
+    const narrator = this.plan.narrator;
+    if (
+      !this.active ||
+      this.directAsked ||
+      this.narrationHeard !== undefined ||
+      narrator === undefined ||
+      !this.plan.order.includes(narrator) ||
+      this.pastGate(now) ||
+      (this.rounds >= this.plan.timing.hintRounds && now >= this.nextHint)
+    ) {
+      return [];
+    }
+    if (this.asking && this.due() === narrator) {
+      return [];
+    }
+    this.directAsked = true;
+    this.direct = {
+      hint: narrator,
+      attempt: ++this.attemptSequence,
+      until: now + this.plan.timing.narratorGiveUp,
+      next: now,
+      final: false,
+    };
+    return this.updateDirect(now);
   }
 
   /**
@@ -152,45 +214,87 @@ export class HintRounds<H extends StoryHint> {
    * with no tap (and stops the wait, which drops a hint still asked for).
    */
   update(now: number): { readonly over: boolean; readonly effects: StoryEffect[] } {
-    const effects: StoryEffect[] = [];
-    if (this.active && this.pastGate(now)) {
-      return { over: true, effects };
+    const t = this.plan.timing;
+    if (!this.active) {
+      return { over: false, effects: [] };
     }
-    if (!this.active || now < this.nextHint) {
+    if (this.pastGate(now) || (this.rounds >= t.hintRounds && now >= this.nextHint)) {
+      return { over: true, effects: [] };
+    }
+    const effects = this.updateDirect(now);
+    if (now < this.nextHint) {
       return { over: false, effects };
     }
-    const t = this.plan.timing;
-    if (this.rounds >= t.hintRounds) {
-      return { over: true, effects };
+    const hint = this.due();
+    const spoken = hint === this.plan.narrator;
+    this.dueSince = Math.min(this.dueSince, spoken ? this.nextHint : now);
+    if (spoken) {
+      if (this.narrationHeard === 'direct') {
+        this.given(now);
+        return { over: false, effects };
+      }
+      // The timed clue keeps its deadline while the direct request holds the channel.
+      if (this.direct) {
+        return { over: false, effects };
+      }
     }
-    this.dueSince = Math.min(this.dueSince, now);
+    const deadline = this.dueSince + hintGiveUpOf(this.plan, hint);
     if (this.finalAsked) {
       // The last ask was never answered (no scene to answer it): skipped
       // all the same, so nothing can stall the hints.
-      effects.push(...this.cancelAsking());
-      this.given(now);
-    } else if (now - this.dueSince >= hintGiveUpOf(this.plan, this.due())) {
+      effects.push(...this.giveUp(now));
+    } else if (now >= deadline) {
       // Waited long enough: one last ask, confirm only. The scene answers
       // at once, `hint-shown` (a line that started since the last ask
       // counts) or `hint-given-up` (skipped, what it set going dropped),
       // so nothing can start between this ask and the drop.
       this.asking = true;
       this.finalAsked = true;
-      effects.push({ kind: 'hint', hint: this.due(), attempt: this.attempt, final: true });
+      effects.push(this.request(true));
       this.nextHint = now;
     } else {
       // Asked for again and again until the scene reports it shown (see
       // report): a hint counts only once it was given.
       this.asking = true;
-      effects.push({ kind: 'hint', hint: this.due(), attempt: this.attempt });
-      this.nextHint = now + t.hintRetry;
+      effects.push(this.request());
+      this.nextHint = spoken ? Math.min(now + t.hintRetry, deadline) : now + t.hintRetry;
     }
     return { over: false, effects };
   }
 
+  private updateDirect(now: number): StoryEffect[] {
+    const direct = this.direct;
+    if (!direct || now < direct.next) {
+      return [];
+    }
+    if (direct.final) {
+      return this.cancelDirect();
+    }
+    direct.final = now >= direct.until;
+    direct.next = Math.min(now + this.plan.timing.hintRetry, direct.until);
+    return [
+      {
+        kind: 'hint',
+        attempt: direct.attempt,
+        hint: direct.hint,
+        direct: true,
+        ...(direct.final ? { final: true } : {}),
+      },
+    ];
+  }
+
+  private request(final = false): StoryEffect {
+    return {
+      kind: 'hint',
+      hint: this.due(),
+      attempt: this.attempt,
+      ...(final ? { final: true } : {}),
+    };
+  }
+
   /** The wait is over (its tap came, or its step starts): a hint still asked for is dropped. */
   stop(): StoryEffect[] {
-    const effects = this.cancelAsking();
+    const effects = [...this.cancelAsking(), ...this.cancelDirect()];
     this.active = false;
     this.nextHint = Infinity;
     return effects;
@@ -199,10 +303,37 @@ export class HintRounds<H extends StoryHint> {
   /** A report from the scene; returns undefined when it is not about these hints. */
   report(event: StoryReport, now: number): StoryEffect[] | undefined {
     if (
+      this.direct &&
+      (event.kind === 'hint-shown' || event.kind === 'hint-given-up') &&
+      event.attempt === this.direct.attempt
+    ) {
+      if (event.kind === 'hint-given-up') {
+        return this.cancelDirect();
+      }
+      if (event.hint === this.direct.hint) {
+        this.direct = undefined;
+        this.narrationHeard = 'direct';
+        return [];
+      }
+    }
+    if (
       event.kind === 'hint-shown' &&
       this.active &&
       event.attempt === this.attempt &&
       event.hint === this.due()
+    ) {
+      if (event.hint === this.plan.narrator) {
+        this.narrationHeard = 'timed';
+      }
+      this.given(now);
+      return [];
+    }
+    if (
+      event.kind === 'hint-skipped' &&
+      this.active &&
+      this.asking &&
+      event.attempt === this.attempt &&
+      this.due() === this.plan.narrator
     ) {
       this.given(now);
       return [];
@@ -210,12 +341,11 @@ export class HintRounds<H extends StoryHint> {
     if (
       event.kind === 'hint-given-up' &&
       this.active &&
-      this.finalAsked &&
-      event.attempt === this.attempt
+      this.asking &&
+      event.attempt === this.attempt &&
+      this.finalAsked
     ) {
-      const effects = this.cancelAsking();
-      this.given(now);
-      return effects;
+      return this.giveUp(now);
     }
     return undefined;
   }
@@ -230,9 +360,23 @@ export class HintRounds<H extends StoryHint> {
     }
     this.nextHint = now + (this.hint === 0 ? t.hintsAgain : t.nextHint);
     this.dueSince = Infinity;
-    this.attempt += 1;
+    this.attempt = ++this.attemptSequence;
     this.asking = false;
     this.finalAsked = false;
+  }
+
+  private giveUp(now: number): StoryEffect[] {
+    const effects = this.cancelAsking();
+    this.given(now);
+    return effects;
+  }
+
+  private cancelDirect(): StoryEffect[] {
+    if (!this.direct) {
+      return [];
+    }
+    this.direct = undefined;
+    return [{ kind: 'hint-cancel' }];
   }
 
   /** The attempt asked for ends unshown: what it set going is dropped. */
@@ -242,8 +386,9 @@ export class HintRounds<H extends StoryHint> {
       return [];
     }
     this.asking = false;
-    this.attempt += 1;
-    return [{ kind: 'hint-cancel' }];
+    this.attempt = ++this.attemptSequence;
+    // A visual hint may give up while the direct narrator still waits for audio.
+    return this.direct ? [] : [{ kind: 'hint-cancel' }];
   }
 
   /** The hint due next. */

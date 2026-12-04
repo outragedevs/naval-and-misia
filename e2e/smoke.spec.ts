@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { expect, test, type Locator, type Page } from '@playwright/test';
-import type { RendererMetadata } from '../playwright.config';
+import { KITCHEN_PATH, type RendererMetadata } from '../playwright.config';
 import { GlassesTiming, longestWait } from '../src/game/glasses';
-import { FREE_PLAY_STRETCH } from '../src/game/story';
+import { FREE_PLAY_STRETCH, YARN_INVITE_GAP_MS } from '../src/game/story';
 import { longestBowlWait } from '../src/game/bowl';
 import { NightShow } from '../src/game/night';
 import { CATCHES, longestPatchWait, PatchTiming } from '../src/game/patch';
@@ -26,6 +27,7 @@ import {
   hideSoundExport,
   SOUND_INDEX_REQUESTS,
   recordSoundStarts,
+  soundEndOf,
   soundStartsOf,
   startedOneOf,
   type SoundStart,
@@ -261,8 +263,10 @@ async function openGame(
   {
     stepped = false,
     pausedEarly = false,
+    path = './',
   }: {
     stepped?: boolean;
+    path?: string;
     /**
      * Stops the clock right after the page has loaded (with `stepped`), before
      * the room has run: play time then passes only as the test lets it.
@@ -280,7 +284,7 @@ async function openGame(
     await page.clock.install();
   }
   await page.setViewportSize(viewport);
-  await page.goto(stepped ? `./?${TEST_HOOK_PARAM}` : './');
+  await page.goto(stepped ? `${path}?${TEST_HOOK_PARAM}` : path);
   if (stepped && pausedEarly) {
     await pauseClock(page);
   }
@@ -299,7 +303,31 @@ declare global {
   interface Window {
     /** The game's test hook (src/test-hook.ts), present with `?e2e-step`. */
     e2eDrawing?: (on: boolean) => void;
+    e2eYarnHints?: { rock: number; look: number };
   }
+}
+
+/** Logs the first frame of each yarn clue after both cats are up. */
+async function observeYarnHints(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const room = window.capturedGame?.scene.getScene('Room');
+    const yarn = room?.children.getByName('yarn');
+    const companion = room?.cats?.find((cat) => cat.name !== room.active);
+    if (!room?.playClock || !yarn || !companion) {
+      throw new Error('the yarn and both cats must be in the room');
+    }
+    const clock = room.playClock;
+    const hints = { rock: -1, look: -1 };
+    window.e2eYarnHints = hints;
+    room.events.on('postupdate', () => {
+      if (hints.rock < 0 && Math.abs(yarn.angle) > 1) {
+        hints.rock = clock.now();
+      }
+      if (hints.rock >= 0 && hints.look < 0 && companion.activity === 'reacting') {
+        hints.look = clock.now();
+      }
+    });
+  });
 }
 
 /** Switches drawing the scenes off or on through the game's test hook. */
@@ -544,6 +572,7 @@ interface CapturedCat {
   readonly perch: string;
   readonly rest: string;
   readonly target?: { readonly x: number; readonly y: number };
+  readonly cheering?: boolean;
   /** Twitching an ear in its sleep (scene 0). */
   readonly stirring?: boolean;
   /** Which motion it makes in its sleep, if any (scene 0). */
@@ -1073,6 +1102,38 @@ test.describe('free cat play: the room answers taps', () => {
     expect(problems).toEqual([]);
   });
 
+  test('lets the child roll the yarn while its silent invitation rocks it', async ({ page }) => {
+    await hideSoundExport(page);
+    const canvas = await openGame(page, viewport, { stepped: true });
+    const view = artView(viewport);
+    await expectRoomDrawn(page, canvas, view);
+    await observeYarnHints(page);
+    const yarn = () =>
+      page.evaluate(() => {
+        const ball = window.capturedGame?.scene.getScene('Room')?.children.getByName('yarn');
+        return ball && { x: ball.x, y: ball.y, angle: ball.angle };
+      });
+    const start = await yarn();
+    await expect
+      .poll(async () => {
+        await advance(page, 48);
+        return page.evaluate(() => window.e2eYarnHints?.rock ?? -1);
+      }, STEPPED_POLL)
+      .toBeGreaterThan(0);
+    expect(await yarn()).toMatchObject({ x: start?.x, y: start?.y });
+    await tapArt(page, canvas, view, Probe.yarnTop);
+    expect(
+      await page.evaluate(() => {
+        const room = window.capturedGame?.scene.getScene('Room');
+        return room?.cats?.find((cat) => cat.name === room.active)?.cheering;
+      }),
+    ).toBe(true);
+    await advance(page, 1_000);
+    expect((await yarn())?.y).toBeGreaterThan((start?.y ?? Infinity) + 60);
+    await advance(page, YARN_INVITE_GAP_MS * 2);
+    expect(await page.evaluate(() => window.e2eYarnHints?.look)).toBe(-1);
+  });
+
   test('rolls the yarn again where it lies in front of a cat (review case)', async ({ page }) => {
     const problems = watchErrors(page);
     const canvas = await openGame(page, viewport, { stepped: true });
@@ -1431,6 +1492,8 @@ test.describe('Mrs Helenka', () => {
   });
 
   test('freezes the room while the page is hidden: walks wait, then finish', async ({ page }) => {
+    // Keep the walk's start independent of real-time narration decoding.
+    await hideSoundExport(page);
     const viewport = viewports[2] ?? { width: 1280, height: 800 };
     const problems = watchErrors(page);
     const canvas = await openGame(page, viewport, { stepped: true });
@@ -2114,11 +2177,28 @@ async function waitForWiggle(page: Page, canvas: Locator, view: View, resting: n
 }
 
 /** Opens the room on the stepped clock and lets Mrs Helenka in: scene 2 is on. */
-async function openAtGlasses(page: Page, viewport: { width: number; height: number }) {
-  const canvas = await openGame(page, viewport, { stepped: true });
+async function openAtGlasses(
+  page: Page,
+  viewport: { width: number; height: number },
+  path?: string,
+) {
+  const canvas = await openGame(page, viewport, { stepped: true, ...(path ? { path } : {}) });
   const view = artView(viewport);
-  await expectRoomDrawn(page, canvas, view);
-  await pauseClock(page);
+  if (path === KITCHEN_PATH) {
+    // The preview has a different shelf and door composition from the main room.
+    await pauseClock(page);
+    await expect
+      .poll(async () => {
+        await page.clock.runFor(30);
+        return (await wakeState(page)).naval;
+      }, FIRST_RENDER)
+      .toBe('sleeping');
+    await pickSleepingCat(page, async () => tapArt(page, canvas, view, Probe.navalAsleep));
+    await runUntilWakeUpOver(page);
+  } else {
+    await expectRoomDrawn(page, canvas, view);
+    await pauseClock(page);
+  }
   await playThree(page, canvas, view);
   await advance(page, HELENKA_IN);
   return { canvas, view, look: framed(page, canvas, view) };
@@ -2616,6 +2696,70 @@ function logStart(name: string, start: SoundStart): void {
 test.describe("the narrator's lines in the order a child meets them (with sound)", () => {
   const viewport = viewports[2] ?? { width: 1280, height: 800 };
 
+  test('a tap on Mrs Helenka brings forward the spoken clue about the glasses', async ({
+    page,
+  }) => {
+    await recordSoundStarts(page);
+    const { canvas, view } = await openAtGlasses(page, viewport);
+    const lengths = await narratorLengths(page);
+    test.skip(lengths === null, 'a build without the exported narrator lines speaks none');
+    if (!lengths) {
+      return;
+    }
+    expect(await narratorPlayed(page)).not.toContain('glasses');
+    const tappedAt = await playTime(page);
+    const dress = { x: 1195, y: 550 };
+    await tapArt(page, canvas, view, dress);
+    await tapArt(page, canvas, view, dress);
+    const hint = await untilStarted(page, lengths['n-hint-glasses']);
+    expect(hint.game ?? Infinity).toBeLessThan(tappedAt + 10_000);
+    expect((await narratorPlayed(page)).filter((line) => line === 'glasses')).toHaveLength(1);
+  });
+
+  test('speaks one invitation after the yarn rocks and the other cat looks', async ({ page }) => {
+    await recordSoundStarts(page);
+    const { canvas, view } = await openAsleep(page, viewport);
+    const files = await exportedCueFiles(page, ['n-yarn-invite']);
+    const lengths = await narratorLengths(page);
+    test.skip(!files?.length || lengths === null, 'the build has no exported yarn invitation');
+    if (!files?.length || !lengths) {
+      return;
+    }
+    const invitation = await decodedLengths(page, files);
+    await tapArt(page, canvas, view, Probe.navalAsleep);
+    const greeting = await untilStarted(page, lengths['n-wake']);
+    // Let audio finish while the stopped game clock gives the child time to listen.
+    await expect
+      .poll(() => audioClock(page))
+      .toBeGreaterThanOrEqual(greeting.at + greeting.duration);
+    await tapArt(page, canvas, view, Probe.navalAsleep);
+    const pick = await untilStarted(page, lengths['n-pick-naval']);
+    await expect.poll(() => audioClock(page)).toBeGreaterThanOrEqual(pick.at + pick.duration);
+    await runUntilWakeUpOver(page);
+    await observeYarnHints(page);
+    expect(await soundStartsOf(page, invitation)).toEqual([]);
+    const spoken = await untilStarted(page, invitation);
+    const hints = await page.evaluate(() => window.e2eYarnHints);
+    expect(hints?.rock).toBeGreaterThan(0);
+    expect(hints?.look).toBeGreaterThanOrEqual(
+      (hints?.rock ?? Infinity) + YARN_INVITE_GAP_MS - 100,
+    );
+    expect(spoken.game).toBeGreaterThanOrEqual(
+      (hints?.look ?? Infinity) + YARN_INVITE_GAP_MS - 100,
+    );
+    expect(spoken.at).toBeGreaterThanOrEqual(pick.at + pick.duration - 0.01);
+    await expect.poll(() => audioClock(page)).toBeGreaterThanOrEqual(spoken.at);
+    expect(await audioClock(page)).toBeLessThan(spoken.at + spoken.duration);
+    await tapArt(page, canvas, view, Probe.yarnTop);
+    // The roll takes the invitation up without cutting the voice mid-sentence.
+    await expect.poll(() => soundEndOf(page, spoken)).not.toBeNull();
+    expect(await soundEndOf(page, spoken)).toBeGreaterThanOrEqual(
+      spoken.at + spoken.duration - 0.05,
+    );
+    await advance(page, 16_000);
+    expect(await soundStartsOf(page, invitation)).toHaveLength(1);
+  });
+
   test('first touch on a cat: the greeting, a tap during it picks, then the pick line, then the glasses hint', async ({
     page,
   }) => {
@@ -2724,6 +2868,76 @@ test.describe("the narrator's lines in the order a child meets them (with sound)
     logStart('n-pick-naval', pick);
     expect(pick.at).toBeGreaterThanOrEqual(greeting.at + greeting.duration - 0.01);
 
+    expect(problems).toEqual([]);
+  });
+});
+
+test.describe('a slow recording during fast morning play', () => {
+  test.use({ hasTouch: true, serviceWorkers: 'block' });
+
+  test('the chosen cat is heard as the story goes on to Helenka', async ({ page }) => {
+    const problems = watchErrors(page);
+    let releasePick: (() => Promise<void>) | undefined;
+    await page.route(/\/audio\/n-wake\.[^/]+\.mp3$/, async (route) => {
+      await delay(4_900);
+      await route.fallback();
+    });
+    await page.route(/\/audio\/n-pick-naval\.[^/]+\.mp3$/, (route) => {
+      releasePick = async () => route.fallback();
+    });
+    await recordSoundStarts(page);
+    const viewport = viewports[2] ?? { width: 1280, height: 800 };
+    const { canvas, view } = await openAsleep(page, viewport);
+    const wakeFiles = await exportedCueFiles(page, ['n-wake']);
+    const pickFiles = await exportedCueFiles(page, ['n-pick-naval']);
+    test.skip(
+      !wakeFiles?.length || !pickFiles?.length,
+      'the build has no exported wake and pick MP3s',
+    );
+    if (!wakeFiles?.length || !pickFiles?.length) {
+      return;
+    }
+    // Measure the real recordings without releasing the game's preloads.
+    const wakeLengths = await decodedLengths(
+      page,
+      wakeFiles.map((file) => `${file}?probe`),
+    );
+    const pickLengths = await decodedLengths(
+      page,
+      pickFiles.map((file) => `${file}?probe`),
+    );
+
+    await touchArt(page, canvas, view, Probe.navalAsleep);
+    expect(await wakeProgress(page)).toMatchObject({ stage: 'asleep', held: true });
+    await touchArt(page, canvas, view, Probe.navalAsleep);
+    expect(await wakeProgress(page)).toMatchObject({ stage: 'waking' });
+    await touchArt(page, canvas, view, Probe.misiaAsleep);
+    await page.clock.resume();
+    await expect.poll(async () => (await roomEntry(page)).beat).toBe(1);
+    await touchArt(page, canvas, view, Probe.yarnTop);
+    await touchArt(page, canvas, view, { x: 500, y: 560 });
+    await touchArt(page, canvas, view, { x: 577, y: 303 });
+
+    await expect
+      .poll(async () => narratorPlayed(page), { timeout: 15_000 })
+      .toContain('pick-naval');
+    await delay(4_900);
+    expect((await roomEntry(page)).beat).toBe(1);
+    if (!releasePick) {
+      throw new Error('the chosen-cat preload was not held');
+    }
+    await releasePick();
+    await expect
+      .poll(async () => (await roomEntry(page)).beat, { timeout: 35_000 })
+      .toBeGreaterThanOrEqual(3);
+    const [greeting] = await soundStartsOf(page, wakeLengths);
+    const [pick] = await soundStartsOf(page, pickLengths);
+    expect(greeting).toBeDefined();
+    expect(pick).toBeDefined();
+    if (greeting && pick) {
+      expect(pick.at).toBeGreaterThanOrEqual(greeting.at + greeting.duration - 0.01);
+    }
+    expect((await wakeState(page)).active).toBe('naval');
     expect(problems).toEqual([]);
   });
 });
@@ -2885,6 +3099,18 @@ test('picks a cat with the very first tap in a game without sound', async ({ pag
 
 test.describe('scene 2: the glasses', () => {
   const viewport = viewports[2] ?? { width: 1280, height: 800 };
+
+  test('tapping Mrs Helenka without sound leaves the first visual clue in place', async ({
+    page,
+  }) => {
+    await hideSoundExport(page);
+    const { canvas, view } = await openAtGlasses(page, viewport);
+    const still = await peekEndAt(page, canvas, view);
+    const tappedAt = await playTime(page);
+    await tapArt(page, canvas, view, { x: 1195, y: 550 });
+    await waitForWiggle(page, canvas, view, still);
+    expect(await playTime(page)).toBeLessThan(tappedAt + GlassesTiming.firstHint);
+  });
 
   test('two taps near the dresser bring Mrs Helenka her glasses', async ({ page }) => {
     const problems = watchErrors(page);
@@ -4298,8 +4524,8 @@ const freePlayAgain = (state: SunState): boolean =>
   );
 
 /** Opens scene 2 and brings Mrs Helenka her glasses with two taps near the dresser. */
-async function openAtSun(page: Page, viewport: { width: number; height: number }) {
-  const opened = await openAtGlasses(page, viewport);
+async function openAtSun(page: Page, viewport: { width: number; height: number }, path?: string) {
+  const opened = await openAtGlasses(page, viewport, path);
   await tapArt(page, opened.canvas, opened.view, GlassesProbe.dresser);
   await advance(page, PUSH_DONE);
   await tapArt(page, opened.canvas, opened.view, GlassesProbe.dresser);
@@ -4814,6 +5040,48 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
     expect(problems).toEqual([]);
   });
 
+  test('the comforting purr continues on the same source after a kitchen visit', async ({
+    page,
+  }) => {
+    const problems = watchErrors(page);
+    await recordSoundStarts(page);
+    const { canvas, view } = await openAtSun(page, viewport, KITCHEN_PATH);
+    const files = await exportedCueFiles(page, ['cat-purr-deep']);
+    test.skip(!files?.length, 'the accepted comforting purr is absent');
+    if (!files?.length) {
+      return;
+    }
+    const lengths = await decodedLengths(page, files);
+    await advanceUntil(page, (state) => state.beat === 'comforting', SCENE_3_MAX);
+    // The ambience can have the same decoded length as the purr.
+    const prior = (await soundStartsOf(page, lengths)).length;
+    await tapArt(page, canvas, view, SunProbe.boxWall);
+    await advanceUntil(page, (state) => navalIn(state)?.activity === 'holding', COMFORT_MAX, 100);
+    await expect.poll(async () => (await soundStartsOf(page, lengths)).length).toBe(prior + 1);
+    const purr = (await soundStartsOf(page, lengths))[prior];
+    if (!purr) {
+      throw new Error('the comforting purr did not start');
+    }
+    expect((await sunState(page)).stage).toBe('comforting');
+
+    await tapArt(page, canvas, view, { x: 732, y: 420 });
+    await page.clock.runFor(80);
+    expect(
+      await page.evaluate(() => window.capturedGame?.scene.getScene('Kitchen')?.scene.isActive()),
+    ).toBe(true);
+    const away = await audioClock(page);
+    await expect.poll(() => audioClock(page)).toBeGreaterThanOrEqual(away + 0.4);
+    expect(await soundEndOf(page, purr)).toBeNull();
+    await tapArt(page, canvas, view, { x: 545, y: 420 });
+    await page.clock.runFor(80);
+    expect((await sunState(page)).stage).toBe('comforting');
+    expect(await soundStartsOf(page, lengths)).toHaveLength(prior + 1);
+
+    await advanceUntil(page, freePlayAgain, COMFORT_MAX);
+    await expect.poll(() => soundEndOf(page, purr)).not.toBeNull();
+    expect(problems).toEqual([]);
+  });
+
   test('goes on from scene 4 to 6: the sun patch, then one bowl, with no tap at all', async ({
     page,
   }) => {
@@ -4960,6 +5228,32 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
     ).toHaveLength(1);
     expect(problems).toEqual([]);
   });
+
+  for (const hiding of ['naval', 'misia'] as const) {
+    test(`the narrator names ${hiding} after the box and companion hints (with sound)`, async ({
+      page,
+    }) => {
+      await recordSoundStarts(page);
+      const { canvas, view } = await openAtSun(page, viewport);
+      const cue = `n-hint-scared-${hiding}`;
+      const files = await exportedCueFiles(page, [cue]);
+      test.skip(!files?.length, 'the build has no exported fear hint');
+      const lengths = await decodedLengths(page, files ?? []);
+      if (hiding === 'naval') {
+        const misia = await groundOf(page, 'misia');
+        await tapArt(page, canvas, view, { x: misia.x, y: misia.y - 70 });
+      }
+      const hidden = await advanceUntil(page, (state) => state.beat === 'comforting', SCENE_3_MAX);
+      expect(hidden.hiding).toBe(hiding);
+      expect(await soundStartsOf(page, lengths)).toHaveLength(0);
+      await advance(page, 21_000);
+      const line = await untilStarted(page, lengths);
+      expect(await narratorPlayed(page)).toContain(`scared-${hiding}`);
+      logStart(cue, line);
+      await tapArt(page, canvas, view, SunProbe.boxWall);
+      await untilEnded(page, line);
+    });
+  }
 
   test('scene 4 starts by itself with no tap on the box, after the hints', async ({ page }) => {
     const problems = watchErrors(page);

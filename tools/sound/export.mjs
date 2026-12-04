@@ -911,6 +911,9 @@ export const GAME_CUES = Object.freeze([
   'obj-box-windowsill',
   'hum-helenka-goodnight',
   'n-goodnight',
+  'n-yarn-invite',
+  'n-chestnut-invite',
+  'n-chestnut-turn',
 ]);
 
 /**

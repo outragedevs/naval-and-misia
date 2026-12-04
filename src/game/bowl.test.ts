@@ -492,7 +492,8 @@ class Player {
     readonly beat: ShareBeat,
     /** Reports of these kinds never come by themselves. */
     private readonly mute: readonly StoryReport['kind'][] = [],
-    private readonly line: 'played' | 'later' | 'unavailable' = 'unavailable',
+    private readonly line:
+      'played' | 'later' | 'unavailable' | (() => 'played' | 'later') = 'unavailable',
   ) {
     this.take(beat.enter(0));
   }
@@ -542,7 +543,8 @@ class Player {
         this.report({ kind: 'hint-shown', hint: effect.hint, attempt: effect.attempt });
       }
       if (effect.kind === 'narrator-line') {
-        this.report({ kind: 'line-answer', attempt: effect.attempt, answer: this.line });
+        const answer = typeof this.line === 'function' ? this.line() : this.line;
+        this.report({ kind: 'line-answer', attempt: effect.attempt, answer });
       }
     }
   }
@@ -702,10 +704,22 @@ describe('ShareBeat', () => {
     play.tap(MISIA);
     play.until('done');
     const asks = play.log.filter(({ kind }) => kind === 'narrator-line');
-    // Asked for a moment, then dropped: it never speaks long after the first bite.
+    // Sharing ends first: the line is dropped even though its file could still arrive.
     expect(asks.length).toBeGreaterThan(1);
-    expect(asks[asks.length - 1]).toMatchObject({ final: true });
+    expect(asks[asks.length - 1]).not.toMatchObject({ final: true });
     expect(play.log.some(({ kind }) => kind === 'hint-cancel')).toBe(true);
+  });
+
+  it('lets a late count start while the cats are still sharing', () => {
+    let answered = 0;
+    const play = new Player(new ShareBeat(PLACES), [], () =>
+      ++answered === 4 ? 'played' : 'later',
+    );
+    play.until('waiting');
+    play.tap(MISIA);
+    play.until('done');
+    expect(answered).toBe(4);
+    expect(kinds(play.log)).not.toContain('hint-cancel');
   });
 
   it('does not count where only one treat is left: the companion gets it', () => {

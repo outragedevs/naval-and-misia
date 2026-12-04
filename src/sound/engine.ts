@@ -23,7 +23,13 @@ import {
   type SoundCatalog,
   EMPTY_CATALOG,
 } from './catalog';
-import type { LevelAction, PlayAction, SoundAction, StopAction } from './events';
+import {
+  Channel,
+  type LevelAction,
+  type PlayAction,
+  type SoundAction,
+  type StopAction,
+} from './events';
 import { GESTURE_EVENTS, startsAudio } from './gesture';
 import {
   audioStarted,
@@ -58,6 +64,19 @@ import { VariantRotation } from './rotation';
  * leaving headroom for sounds that overlap.
  */
 const MASTER_GAIN = 0.8;
+
+/** Keep action feedback audible below spoken words, on its own gain. */
+const EFFECTS_UNDER_NARRATION = 0.25;
+const NARRATION_ATTACK = 0.025;
+const NARRATION_RELEASE = 0.18;
+
+/** Sounds that belong to an ongoing salon action while its scene sleeps. */
+const LIVING_ROOM_EFFECTS = new Set<string>([
+  Channel.comfortPurr,
+  Channel.nightPurr,
+  Channel.eatTwo,
+  Channel.helenkaSteps,
+]);
 
 /** Seconds on the monotonic clock, which keeps running while the audio clock stands still. */
 function wallNow(): number {
@@ -157,6 +176,9 @@ export class SoundEngine {
   private catalog: SoundCatalog = EMPTY_CATALOG;
   private context: AudioContext | null = null;
   private master: GainNode | null = null;
+  private effects: GainNode | null = null;
+  private livingRoomEffects: GainNode | null = null;
+  private livingRoomAudible = true;
   private unlocked = false;
   /** Which input started audio, and whether it could start (unlock.ts). */
   private unlock: UnlockTrack = NO_UNLOCK;
@@ -331,6 +353,41 @@ export class SoundEngine {
     }
   }
 
+  /** Keep a started voice and discard a request still on its way, optionally by tag. */
+  dropWaiting(channel: string, tag?: string): void {
+    this.pending = this.pending.filter(
+      ({ action }) => action.channel !== channel || (tag !== undefined && action.tag !== tag),
+    );
+    const state = this.channels.get(channel);
+    const context = this.context;
+    if (
+      state &&
+      context &&
+      (tag === undefined || state.requests.now()?.tag === tag) &&
+      ![...state.voices].some((voice) => voice.start <= context.currentTime)
+    ) {
+      this.silence(context, state, 0);
+    }
+  }
+
+  /** Silence the salon mix during a visit without losing its ongoing sounds. */
+  setLivingRoomAudible(audible: boolean): void {
+    this.livingRoomAudible = audible;
+    if (this.livingRoomEffects && this.context) {
+      const { gain } = this.livingRoomEffects;
+      const now = this.context.currentTime;
+      const level = gain.value;
+      gain.cancelScheduledValues(now);
+      gain.setValueAtTime(level, now);
+      gain.linearRampToValueAtTime(audible ? 1 : 0, now + 0.2);
+      // Unlike the loops, the single shared crunch would run out during a
+      // long visit. Freeze its playhead, then continue the same source.
+      for (const { source } of this.channels.get(Channel.eatTwo)?.voices ?? []) {
+        source.playbackRate.setValueAtTime(audible ? 1 : 0, now);
+      }
+    }
+  }
+
   run(actions: readonly SoundAction[]): void {
     if (!this.context || !this.ready) {
       this.pending = enqueuePending(this.pending, actions, performance.now());
@@ -461,7 +518,15 @@ export class SoundEngine {
     const master = context.createGain();
     master.gain.value = MASTER_GAIN;
     master.connect(context.destination);
+    const effects = context.createGain();
+    effects.gain.value = 1;
+    effects.connect(master);
+    const livingRoomEffects = context.createGain();
+    livingRoomEffects.gain.value = this.livingRoomAudible ? 1 : 0;
+    livingRoomEffects.connect(effects);
     this.master = master;
+    this.effects = effects;
+    this.livingRoomEffects = livingRoomEffects;
     this.context = context;
     context.addEventListener('statechange', this.flushDeferred);
     for (const url of this.bytes.keys()) {
@@ -632,6 +697,21 @@ export class SoundEngine {
     state.requests.stop();
     state.busy = false;
     const now = context.currentTime;
+    const narration =
+      state === this.channels.get(Channel.narrator) ||
+      state === this.channels.get(Channel.invitation);
+    if (narration && (state.voices.size || state.fading.size)) {
+      // A room restart can end the line early. Resume the rest of the mix
+      // with the fade, instead of waiting for the original end of the clip.
+      const gain = this.effects?.gain;
+      if (gain) {
+        const level = gain.value;
+        gain.cancelScheduledValues(now);
+        gain.setValueAtTime(level, now);
+        gain.setValueAtTime(level, now + fadeOut);
+        gain.linearRampToValueAtTime(1, now + fadeOut + NARRATION_RELEASE);
+      }
+    }
     // A fade already running ends sooner if this stop asks for less time.
     for (const [voice, end] of state.fading) {
       const sooner = shortenedFade({ end, now, fadeOut });
@@ -899,14 +979,22 @@ export class SoundEngine {
     timing: VoiceTiming,
   ): number {
     const { options } = timing;
-    const master = this.master;
-    if (!master) {
+    const narration = action.channel === Channel.narrator || action.channel === Channel.invitation;
+    const mix = LIVING_ROOM_EFFECTS.has(action.channel)
+      ? this.livingRoomEffects
+      : narration
+        ? this.master
+        : this.effects;
+    if (!mix) {
       return when;
     }
     const source = context.createBufferSource();
     source.buffer = buffer;
+    if (action.channel === Channel.eatTwo && !this.livingRoomAudible) {
+      source.playbackRate.value = 0;
+    }
     const gain = context.createGain();
-    source.connect(gain).connect(master);
+    source.connect(gain).connect(mix);
     const voice: Voice = {
       source,
       gain,
@@ -956,6 +1044,10 @@ export class SoundEngine {
       end = Math.min(end, stopAt);
     }
 
+    if (narration && Number.isFinite(end)) {
+      this.prioritizeNarration(context, when, end);
+    }
+
     state.voices.add(voice);
     state.starts++;
     // Counts as the last variant heard once its start has passed, not before:
@@ -970,6 +1062,21 @@ export class SoundEngine {
       options.onEnded();
     });
     return end;
+  }
+
+  /** Duck the whole effects bus for the words, including sounds started mid-line. */
+  private prioritizeNarration(context: AudioContext, start: number, end: number): void {
+    const gain = this.effects?.gain;
+    if (!gain) {
+      return;
+    }
+    const now = context.currentTime;
+    const level = gain.value;
+    gain.cancelScheduledValues(now);
+    gain.setValueAtTime(level, start);
+    gain.linearRampToValueAtTime(EFFECTS_UNDER_NARRATION, Math.min(start + NARRATION_ATTACK, end));
+    gain.setValueAtTime(EFFECTS_UNDER_NARRATION, end);
+    gain.linearRampToValueAtTime(1, end + NARRATION_RELEASE);
   }
 }
 

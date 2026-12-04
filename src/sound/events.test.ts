@@ -120,25 +120,29 @@ describe('actionsFor', () => {
     ]);
     const [deep] = one({ type: 'comfort-purr', deep: true });
     const [calm] = one({ type: 'comfort-purr', deep: false });
-    expect(deep).toMatchObject({ channel: 'purr', pool: ['cat-purr-deep'] });
+    expect(deep).toMatchObject({ channel: 'purr:comfort', pool: ['cat-purr-deep'], hold: null });
     expect(deep?.level).toBeGreaterThan(calm?.level ?? 1);
-    expect(deep?.hold).toBeGreaterThan(calm?.hold ?? Infinity);
     // The finger lets go: the purr playing on settles to the softer level.
     expect(actionsFor({ type: 'comfort-purr-calm' }, never)).toEqual([
-      { op: 'level', channel: 'purr', level: calm?.level, ramp: Timing.comfortPurrSettle },
+      { op: 'level', channel: 'purr:comfort', level: calm?.level, ramp: Timing.comfortPurrSettle },
     ]);
-    // A cat jumping (the companion out of the box) parts the purr.
-    expect(stops(actionsFor({ type: 'jump', cat: 'naval' }, never))).toContain('purr');
+    // The box scene ends the comfort loop. Walks and jumps in the kitchen
+    // cannot end it, and the short purr from a head bump still stops.
+    expect(stops(actionsFor({ type: 'comfort-purr-end' }, never))).toEqual(['purr:comfort']);
+    expect(stops(actionsFor({ type: 'jump', cat: 'naval' }, never))).not.toContain('purr:comfort');
+    const pause = stops(actionsFor({ type: 'room-pause' }, never));
+    expect(pause).toContain('purr');
+    expect(pause).not.toContain('purr:comfort');
   });
 
   it('plays scene 7 softly, each sound on its own channel, the purr until its own end', () => {
     const one = (event: SoundEvent) => plays(actionsFor(event, never));
     const [purr] = one({ type: 'night-purr' });
     // It goes on until stopped, under the hum and the narrator.
-    expect(purr).toMatchObject({ channel: 'purr', pool: ['cat-purr-two'], hold: null });
+    expect(purr).toMatchObject({ channel: 'purr:night', pool: ['cat-purr-two'], hold: null });
     expect(purr?.level).toBeLessThan(1);
     expect(actionsFor({ type: 'night-purr-end' }, never)).toEqual([
-      { op: 'stop', channel: 'purr', fadeOut: Timing.nightPurrEnd, tag: purr?.tag },
+      { op: 'stop', channel: 'purr:night', fadeOut: Timing.nightPurrEnd, tag: purr?.tag },
     ]);
     // A purr asked for and ended before audio runs is never heard.
     let queue = enqueuePending([], actionsFor({ type: 'night-purr' }, never), 0);
@@ -146,7 +150,7 @@ describe('actionsFor', () => {
     expect(queue).toEqual([]);
     // One still going when audio starts late starts then, however late.
     const waiting = enqueuePending([], actionsFor({ type: 'night-purr' }, never), 0);
-    expect(duePending(waiting, 60_000).map(({ action }) => action.channel)).toEqual(['purr']);
+    expect(duePending(waiting, 60_000).map(({ action }) => action.channel)).toEqual(['purr:night']);
     expect(one({ type: 'box-sill' })).toMatchObject([
       { channel: 'keepsake', pool: ['obj-box-windowsill'] },
     ]);
@@ -288,6 +292,9 @@ describe('actionsFor', () => {
       { type: 'toy-tap' },
       { type: 'helenka-hum', mood: 'goodnight' },
       { type: 'narrator', line: 'goodnight' },
+      { type: 'narrator-invite', line: 'yarn-invite' },
+      { type: 'narrator-invite', line: 'chestnut-invite' },
+      { type: 'narrator-invite', line: 'chestnut-turn' },
     ];
     const named = new Set(
       events.flatMap((event) => plays(actionsFor(event, always)).flatMap((p) => p.pool)),
@@ -403,8 +410,7 @@ describe('actionsFor', () => {
     expect(plays(actionsFor({ type: 'narrator', line: 'glasses' }, always))).toMatchObject([
       { channel: 'narrator', pool: ['n-hint-glasses'], restart: false, repeat: false },
     ]);
-    // The lines the game speaks so far: the wake-up's, the glasses hint, the
-    // hint about the scared cat in the box and the counting of the sharing.
+    // The story and the three optional toy invitations share the narrator's voice.
     expect(USED_CUES.filter((id) => id.startsWith('n-'))).toEqual([
       'n-wake',
       'n-pick-naval',
@@ -414,6 +420,9 @@ describe('actionsFor', () => {
       'n-hint-scared-misia',
       'n-share',
       'n-goodnight',
+      'n-yarn-invite',
+      'n-chestnut-invite',
+      'n-chestnut-turn',
     ]);
     // A cat waking up yawns on its own yawn channel.
     expect(plays(actionsFor({ type: 'wake', cat: 'misia' }, never))).toMatchObject([
@@ -480,6 +489,8 @@ describe('actionsFor', () => {
       [
         'headbump',
         'purr',
+        'purr:comfort',
+        'purr:night',
         'yarn',
         'cup',
         'box',
@@ -489,6 +500,7 @@ describe('actionsFor', () => {
         'basket',
         'glasses',
         'narrator',
+        'narrator:invitation',
         'helenka:hands',
         'window',
         'gust',

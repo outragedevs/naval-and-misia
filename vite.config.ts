@@ -65,6 +65,42 @@ const PRECACHE_PLACEHOLDER = 'NAVAL_PRECACHE_MANIFEST';
 /** The module that exports the sound index's name (see `soundPlugins`). */
 const SOUND_INDEX_MODULE = 'virtual:sound-index';
 
+/** The prototype ships its own drawings under its preview base path. */
+function kitchenPreview(): Plugin {
+  const module = 'virtual:kitchen-art';
+  const resolved = `\0${module}`;
+  const shelfModule = 'virtual:room-shelf';
+  const resolvedShelf = `\0${shelfModule}`;
+  let enabled = false;
+  return {
+    name: 'kitchen-preview',
+    config(config) {
+      const base = config.base ?? '/';
+      const path = base.startsWith('.') ? '/' : new URL(base, 'http://vite.test').pathname;
+      enabled = path === '/kuchnia' || path === '/kuchnia/';
+      return { define: { 'import.meta.env.KITCHEN_PREVIEW': JSON.stringify(enabled) } };
+    },
+    resolveId(id) {
+      return id === module || id === shelfModule ? `\0${id}` : undefined;
+    },
+    load(id) {
+      if (id === resolvedShelf) {
+        const path = enabled ? '/art/kitchen/living-room-shelf.svg' : '/art/room/props/shelf.svg';
+        return `export { default } from '${path}?no-inline';`;
+      }
+      if (id !== resolved) {
+        return undefined;
+      }
+      return enabled
+        ? `export { default as background } from '/art/kitchen/kitchen-bg.svg?no-inline';
+export { default as entry } from '/art/kitchen/door-to-kitchen.svg?no-inline';
+export { default as exit } from '/art/kitchen/door-to-living-room.svg?no-inline';
+export { default as chestnut } from '/art/kitchen/chestnut.svg?no-inline';`
+        : 'export {};';
+    },
+  };
+}
+
 /** The exported app icons (made by the artist role), as the manifest uses them. */
 const MANIFEST_ICONS: readonly (readonly [keyof ManifestIcons, string])[] = [
   ['icon192', 'art/icon/export/icon-192.png'],
@@ -406,6 +442,7 @@ export default defineConfig({
   // in `writeBundle`, the guard once the precache list is in `sw.js`.
   plugins: [
     pwaPlugin(),
+    kitchenPreview(),
     ...soundPlugins(),
     ...(publicChoice.withoutAudio ? [withoutAudioNotice(publicChoice.publicDir)] : []),
   ],

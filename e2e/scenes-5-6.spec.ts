@@ -595,4 +595,46 @@ test.describe('scene 6: one bowl', () => {
     await until(page, (state) => state.stage === 'done', SHARE_MAX);
     expect(game.problems).toEqual([]);
   });
+
+  test.describe('with a late audio file', () => {
+    test.use({ serviceWorkers: 'block' });
+
+    test('plays the delayed count while both cats still share', async ({ page }) => {
+      let releaseCount: (() => void) | undefined;
+      const countFile = new Promise<void>((resolve) => {
+        releaseCount = resolve;
+      });
+      await page.route('**/audio/n-share*.mp3', async (route) => {
+        await countFile;
+        await route.continue();
+      });
+      await recordSoundStarts(page);
+      const game = await openAt(page, 'one-bowl');
+      const files = await exportedCueFiles(page, ['n-share']);
+      test.skip(!files?.length, 'the accepted narrator export is absent');
+      if (!files?.length) {
+        return;
+      }
+
+      try {
+        await until(page, waiting, SERVED);
+        await game.tapCat('naval');
+        await expect.poll(() => audioClock(page)).toBeGreaterThan(0.2);
+        await until(page, waiting, 6_000);
+        await game.tapCat('misia');
+        await until(page, (state) => state.treats === 5, SHARE_MAX, 40);
+        // More than the old 800 ms deadline, with more turns still to come.
+        await advance(page, 1_100);
+        expect((await roomState(page)).stage).toBe('sharing');
+      } finally {
+        releaseCount?.();
+      }
+
+      const lengths = await decodedLengths(page, files);
+      await expect.poll(() => startedOneOf(page, lengths)).toBe(true);
+      expect((await roomState(page)).stage).toBe('sharing');
+      await until(page, (state) => state.stage === 'done', SHARE_MAX);
+      expect(game.problems).toEqual([]);
+    });
+  });
 });

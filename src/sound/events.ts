@@ -4,7 +4,15 @@
  * `engine.ts` carries the actions out. Times are in seconds.
  */
 import { CAT_NAMES, type CatName } from '../game/art';
-import { CAT_VOICE, Cue, HELENKA_HUM, NARRATOR, USED_CUES } from './cues';
+import {
+  CAT_VOICE,
+  Cue,
+  HELENKA_HUM,
+  INVITATIONS,
+  NARRATOR,
+  USED_CUES,
+  type Invitation,
+} from './cues';
 import { GOODNIGHT_HUM_WAIT, NARRATOR_FILE_WAIT } from './narrator-wait';
 
 /** The pose a cat settles into after a walk. */
@@ -94,6 +102,8 @@ export type SoundEvent =
   | { readonly type: 'comfort-purr'; readonly deep: boolean }
   /** The finger that kept the comforting purr deep has let go: the purr goes on, softer. */
   | { readonly type: 'comfort-purr-calm' }
+  /** Scene 4: the companion jumps out of the box and the comforting purr ends. */
+  | { readonly type: 'comfort-purr-end' }
   /** Scene 5: a paw pats the sun patch. */
   | { readonly type: 'sun-catch' }
   /** Scene 6: the bowl is set down on the floor, later nudged a little along it. */
@@ -128,6 +138,10 @@ export type SoundEvent =
     }
   /** A narrator's line asked for and not started yet is dropped. */
   | { readonly type: 'narrator-cancel' }
+  /** The narrator occasionally invites the child to try a toy. */
+  | { readonly type: 'narrator-invite'; readonly line: Invitation }
+  /** A door temporarily pauses the active room. */
+  | { readonly type: 'room-pause' }
   /** The room scene shuts down (a restart): its cats' reactions end with it. */
   | { readonly type: 'room-leave' };
 
@@ -272,11 +286,6 @@ export const Timing = {
   leave: 0.2,
   /** One ambience fades into the next (scene 3 opens the window) over this long. */
   ambienceChange: 2.5,
-  /**
-   * How long the comforting purr holds before fading (it fades sooner when
-   * the companion jumps out of the box): longer while the finger stays down.
-   */
-  comfortPurrHold: { deep: 7, calm: 4 },
   /** The comforting purr settles to its softer level this quickly when the finger lets go. */
   comfortPurrSettle: 0.4,
   /** Her strokes fade this quickly when she straightens up (hum-stroke runs 4 s). */
@@ -318,6 +327,8 @@ export const Channel = {
   ambience: 'ambience',
   headbump: 'headbump',
   purr: 'purr',
+  comfortPurr: 'purr:comfort',
+  nightPurr: 'purr:night',
   voice: (cat: CatName) => `voice:${cat}`,
   steps: (cat: CatName) => `steps:${cat}`,
   yawn: (cat: CatName) => `yawn:${cat}`,
@@ -332,6 +343,7 @@ export const Channel = {
   glasses: 'glasses',
   crawl: (cat: CatName) => `crawl:${cat}`,
   narrator: 'narrator',
+  invitation: 'narrator:invitation',
   helenkaHands: 'helenka:hands',
   window: 'window',
   gust: 'gust',
@@ -557,11 +569,11 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
     case 'comfort-purr': {
       const mood = event.deep ? 'deep' : 'calm';
       return [
-        play(Channel.purr, [Cue.purrDeep], {
+        stop(Channel.purr, Timing.purrFadeOut),
+        play(Channel.comfortPurr, [Cue.purrDeep], {
           fadeIn: Timing.purrFadeIn,
           level: COMFORT_PURR_LEVEL[mood],
-          hold: Timing.comfortPurrHold[mood],
-          fadeOut: Timing.purrFadeOut,
+          repeat: true,
         }),
       ];
     }
@@ -569,11 +581,13 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
       return [
         {
           op: 'level',
-          channel: Channel.purr,
+          channel: Channel.comfortPurr,
           level: COMFORT_PURR_LEVEL.calm,
           ramp: Timing.comfortPurrSettle,
         },
       ];
+    case 'comfort-purr-end':
+      return [stop(Channel.comfortPurr, Timing.purrPart)];
     case 'sun-catch':
       return [play(Channel.patch, [Cue.sunCatch])];
     case 'bowl-down':
@@ -598,7 +612,8 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
     case 'night-purr':
       return [
         ...CAT_NAMES.map((cat) => stop(Channel.yawn(cat), Timing.edge)),
-        play(Channel.purr, [Cue.purrTwo], {
+        stop(Channel.purr, Timing.edge),
+        play(Channel.nightPurr, [Cue.purrTwo], {
           // It lasts until `night-purr-end`: a late start of audio still starts it.
           repeat: true,
           fadeIn: Timing.nightPurrIn,
@@ -607,7 +622,7 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
         }),
       ];
     case 'night-purr-end':
-      return [stop(Channel.purr, Timing.nightPurrEnd, GOOD_NIGHT)];
+      return [stop(Channel.nightPurr, Timing.nightPurrEnd, GOOD_NIGHT)];
     case 'box-sill':
       return [play(Channel.keepsake, [Cue.boxSill])];
     case 'toy-tap':
@@ -631,10 +646,19 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
       ];
     case 'narrator-cancel':
       return [stop(Channel.narrator, Timing.edge)];
+    case 'narrator-invite':
+      return [
+        play(Channel.invitation, [INVITATIONS[event.line]], {
+          restart: false,
+          fileWait: 1_500,
+          tag: event.line,
+        }),
+      ];
+    case 'room-pause':
     case 'room-leave':
       // Every reaction channel: what waits or is scheduled is dropped, what
-      // plays fades. The ambience belongs to the room, which comes back, and
-      // goes on.
+      // plays fades. The ambience continues through a door, as does a line
+      // the narrator has already started.
       return [
         stop(Channel.headbump, Timing.leave),
         stop(Channel.purr, Timing.leave),
@@ -642,17 +666,24 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
         stop(Channel.cup, Timing.leave),
         stop(Channel.box, Timing.leave),
         stop(Channel.door, Timing.leave),
-        stop(Channel.helenkaSteps, Timing.leave),
-        stop(Channel.helenkaVoice, Timing.leave),
         stop(Channel.basket, Timing.leave),
         stop(Channel.glasses, Timing.leave),
-        stop(Channel.narrator, Timing.leave),
+        ...(event.type === 'room-leave'
+          ? [
+              stop(Channel.narrator, Timing.leave),
+              stop(Channel.invitation, Timing.leave),
+              stop(Channel.helenkaVoice, Timing.leave),
+              stop(Channel.helenkaSteps, Timing.leave),
+              stop(Channel.comfortPurr, Timing.leave),
+              stop(Channel.nightPurr, Timing.leave),
+              stop(Channel.eatTwo, Timing.leave),
+            ]
+          : []),
         stop(Channel.helenkaHands, Timing.leave),
         stop(Channel.window, Timing.leave),
         stop(Channel.gust, Timing.leave),
         stop(Channel.patch, Timing.leave),
         stop(Channel.bowl, Timing.leave),
-        stop(Channel.eatTwo, Timing.leave),
         stop(Channel.treat, Timing.leave),
         stop(Channel.keepsake, Timing.leave),
         ...CAT_NAMES.flatMap((cat) => [

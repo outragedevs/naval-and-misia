@@ -72,6 +72,15 @@ export const NARRATOR = {
   goodnight: 'n-goodnight',
 } as const;
 
+/** Optional invitations to try a toy, outside the story's narration. */
+export const INVITATIONS = {
+  'yarn-invite': 'n-yarn-invite',
+  'chestnut-invite': 'n-chestnut-invite',
+  'chestnut-turn': 'n-chestnut-turn',
+} as const;
+
+export type Invitation = keyof typeof INVITATIONS;
+
 /** Each cat's voice when tapped: its trills and meows. */
 export const CAT_VOICE: Readonly<Record<CatName, readonly string[]>> = {
   naval: ['cat-naval-trill', 'cat-naval-meow'],
@@ -131,4 +140,5 @@ export const USED_CUES: readonly string[] = [
   Cue.boxSill,
   HELENKA_HUM.goodnight,
   NARRATOR.goodnight,
+  ...Object.values(INVITATIONS),
 ];

@@ -778,8 +778,9 @@ export function catBodyDepth(
   layout: RoomLayout,
   groundY: number,
   fronts: readonly FrontProp[],
+  floorTop = FLOOR_TOP,
 ): number {
-  return catDepth(layout, Math.max(groundY, FLOOR_TOP), fronts);
+  return catDepth(layout, Math.max(groundY, floorTop), fronts);
 }
 
 /**

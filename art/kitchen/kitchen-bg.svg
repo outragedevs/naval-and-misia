@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1000" viewBox="0 0 2000 1000">
+  <!-- Cream plaster, sage joinery and honey pine in the kitchen. -->
+  <defs>
+    <g id="flower" fill="#c6a575">
+      <path d="M0 5C-10 5-11-3-7-4C-4-5-2-2 0 2C0-4 3-9 6-7C10-4 6 2 0 5Z"/>
+    </g>
+    <g id="tile-sprig" fill="#99ad99">
+      <path d="M0 3C-6 2-9-3-7-5C-4-7 0-3 0 0C3-5 7-5 8-3C9-1 6 2 0 3Z"/>
+    </g>
+    <g id="mug">
+      <path d="M29 5C49 1 43 23 29 20" fill="none" stroke="#79988b" stroke-width="4"/>
+      <path d="M1 1L32 1L30 19Q28 29 16 28Q4 29 3 19Z" fill="#8fafa0"/>
+      <ellipse cx="16" cy="2" rx="15" ry="3" fill="#bfd0b9"/>
+    </g>
+    <pattern id="tiles" width="64" height="51" patternUnits="userSpaceOnUse">
+      <rect width="64" height="51" fill="#c4c6a9"/>
+      <rect x="1.5" y="1.5" width="61" height="48" rx="3" fill="#e1dfc2"/>
+      <path d="M4 3H58" stroke="#eee6cb" stroke-width="2"/>
+    </pattern>
+    <clipPath id="window"><rect x="1116" y="133" width="350" height="151" rx="5"/></clipPath>
+  </defs>
+
+  <rect width="2000" height="1000" fill="#f6e8cd"/>
+  <path d="M0 74H2000V597H0Z" fill="#efdbb9"/>
+  <path d="M0 78H2000" stroke="#f4e3c5" stroke-width="7"/>
+  <g opacity=".34">
+    <use href="#flower" x="170" y="210"/><use href="#flower" x="267" y="254"/>
+    <use href="#flower" x="190" y="382"/><use href="#flower" x="317" y="432"/>
+    <use href="#flower" x="713" y="252"/><use href="#flower" x="698" y="410"/>
+    <use href="#flower" x="1698" y="212"/><use href="#flower" x="1769" y="277"/>
+    <use href="#flower" x="1710" y="399"/><use href="#flower" x="1838" y="439"/>
+  </g>
+  <rect y="576" width="2000" height="25" fill="#c49771"/>
+  <rect y="576" width="2000" height="6" fill="#e3bf94"/>
+  <rect y="601" width="2000" height="399" fill="#dfbf9d"/>
+  <g stroke="#cda884" stroke-width="3" fill="none" opacity=".8">
+    <path d="M22 659H1978M22 745H1978M22 857H1978"/>
+    <path d="M245 602L214 659M771 602L762 659M1261 602L1272 659M1720 602L1744 659M473 659L438 745M1017 659L1018 745M1538 659L1571 745M715 745L697 857M1256 745L1277 857M307 857L268 960M999 857V960M1635 857L1674 960M22 960H1978"/>
+  </g>
+  <g fill="#e8cbab">
+    <path d="M43 663H545Q443 669 108 666Z"/><path d="M805 750H1348Q1172 758 863 754Z"/>
+    <path d="M336 863H759Q697 873 397 868Z"/><path d="M1407 665H1922Q1793 673 1473 669Z"/>
+  </g>
+
+  <!-- A wide tiled worktop draws the eye across to the sink and its casement. -->
+  <rect x="777" y="306" width="841" height="114" rx="4" fill="url(#tiles)"/>
+  <g opacity=".72">
+    <use href="#tile-sprig" x="864" y="334"/><use href="#tile-sprig" x="992" y="385"/>
+    <use href="#tile-sprig" x="1120" y="334"/><use href="#tile-sprig" x="1312" y="385"/>
+    <use href="#tile-sprig" x="1440" y="334"/><use href="#tile-sprig" x="1568" y="385"/>
+  </g>
+  <rect x="1102" y="122" width="379" height="179" rx="8" fill="#c2946c"/>
+  <rect x="1107" y="126" width="368" height="169" rx="7" fill="#e9c79d"/>
+  <g clip-path="url(#window)">
+    <rect x="1116" y="133" width="350" height="151" fill="#c2dbd0"/>
+    <path d="M1110 192Q1175 184 1214 191T1347 187T1472 194V213H1110Z" fill="#d4e4d3"/>
+    <path d="M1112 246Q1178 217 1240 229T1393 213T1470 221V290H1112Z" fill="#a2b8a0"/>
+    <path d="M1120 270Q1174 236 1236 250T1364 241T1470 247V291H1112Z" fill="#819c82"/>
+    <path d="M1322 249V224L1351 207L1374 225V251Z" fill="#eadfc1"/>
+    <path d="M1314 226L1351 201L1382 224L1375 228L1350 212L1321 231Z" fill="#b17c67"/>
+    <path d="M1349 239V231H1356V239Z" fill="#95a08e"/>
+    <path d="M1424 276V221M1423 245Q1408 241 1401 230" fill="none" stroke="#827862" stroke-width="6" stroke-linecap="round"/>
+    <path d="M1378 223Q1368 210 1379 199Q1382 184 1398 185Q1409 170 1422 181Q1440 174 1450 192Q1468 194 1472 217Q1455 234 1436 226Q1427 237 1412 226Q1394 235 1378 223Z" fill="#839f7d"/>
+  </g>
+  <path d="M1285 130H1297V285H1285ZM1111 211H1469V218H1111Z" fill="#ecd1ac"/>
+  <rect x="1092" y="284" width="397" height="16" rx="6" fill="#ba8964"/>
+  <rect x="1090" y="282" width="401" height="8" rx="4" fill="#e4bd91"/>
+
+  <!-- Joinery: shadow plinth, faded sage doors, small brass cup pulls. -->
+  <path d="M789 404H1609V592L1590 610H797Z" fill="#769186"/>
+  <rect x="802" y="579" width="779" height="27" fill="#657f73"/>
+  <path d="M788 423H1591V580Q1591 589 1582 589H795Z" fill="#9db0a0"/>
+  <path d="M1591 420L1610 412V584L1590 597Z" fill="#6d897e"/>
+  <g stroke="#7f9a8b" stroke-width="4" fill="#a7b8a4">
+    <rect x="806" y="435" width="160" height="137" rx="8"/>
+    <rect x="981" y="435" width="164" height="137" rx="8"/>
+    <rect x="1160" y="435" width="185" height="137" rx="8"/>
+    <rect x="1360" y="435" width="213" height="41" rx="7"/>
+    <rect x="1360" y="486" width="213" height="86" rx="7"/>
+  </g>
+  <path d="M817 565V451Q817 446 822 446H950M992 565V451Q992 446 997 446H1131M1172 565V451Q1172 446 1178 446H1332" fill="none" stroke="#b6c4ac" stroke-width="3" stroke-linecap="round"/>
+  <g stroke="#647e71" stroke-linecap="round" fill="none" stroke-width="7">
+    <path d="M940 459V476M1007 459V476M1319 459V476M1448 452Q1464 463 1482 452M1448 504Q1464 515 1482 504"/>
+  </g>
+  <path d="M767 409L786 395H1614L1630 403L1613 421H773Z" fill="#ebc298"/>
+  <path d="M772 410L1607 411L1630 403L1625 416L1608 426H775Q767 423 772 410Z" fill="#b98761"/>
+  <path d="M1161 395Q1201 388 1273 393L1284 399Q1238 408 1157 401Z" fill="#a69c85"/>
+  <path d="M1173 396Q1223 391 1262 395L1266 398Q1218 403 1173 400Z" fill="#797f71"/>
+  <path d="M1274 392V346C1274 326 1244 326 1244 344V351" fill="none" stroke="#638c83" stroke-width="9" stroke-linecap="round"/>
+  <path d="M1282 393V381L1293 377" fill="none" stroke="#79998a" stroke-width="5" stroke-linecap="round"/>
+
+  <!-- Enamel kettle; a curled handle and a short raised spout. -->
+  <ellipse cx="901" cy="399" rx="56" ry="6" fill="#bea27e"/>
+  <path d="M869 360L843 341Q837 338 839 346L854 377L870 382Z" fill="#ae675a"/>
+  <path d="M871 354C859 308 929 302 931 351" fill="none" stroke="#776c59" stroke-width="9" stroke-linecap="round"/>
+  <path d="M883 326Q902 314 921 327" stroke="#aa8a6b" stroke-width="8" fill="none" stroke-linecap="round"/>
+  <path d="M870 350Q903 339 932 352C944 366 953 389 942 395Q907 409 861 394C855 379 861 362 870 350Z" fill="#be7969"/>
+  <path d="M858 382Q890 398 947 380L945 392Q908 410 861 394Z" fill="#a36155"/>
+  <ellipse cx="901" cy="351" rx="33" ry="6" fill="#d3937c"/>
+  <ellipse cx="900" cy="344" rx="9" ry="5" fill="#776c59"/>
+  <path d="M878 362Q874 365 872 371" stroke="#e4ae92" stroke-linecap="round" stroke-width="5" fill="none"/>
+
+  <g transform="translate(790 214)">
+    <path d="M19 11V33L43 13M233 11V34L210 12" fill="none" stroke="#be9168" stroke-linejoin="round" stroke-width="8"/>
+    <rect width="256" height="12" rx="5" fill="#c79b75"/>
+    <rect width="256" height="5" rx="3" fill="#e1ba91"/>
+    <g transform="translate(13 -30)"><use href="#mug"/></g>
+    <g transform="translate(66 -32)"><path d="M1 4L31 2L30 22Q29 31 16 30Q4 31 3 23Z" fill="#c18d71"/><path d="M30 7Q48 3 41 16Q38 22 31 21" fill="none" stroke="#c18d71" stroke-width="4"/></g>
+    <path d="M145 -21Q182 -12 221 -21Q218 -2 184 0Q153 0 145 -21Z" fill="#e2c399"/>
+    <path d="M143 -22Q182 -16 222 -22" fill="none" stroke="#af8566" stroke-width="4" stroke-linecap="round"/>
+  </g>
+  <!-- Basil leaves share the soft, green silhouettes of the garden outside. -->
+  <ellipse cx="1537" cy="399" rx="33" ry="4" fill="#c6a381"/>
+  <path d="M1517 367L1555 367L1550 396Q1538 402 1523 397Z" fill="#b87961"/>
+  <rect x="1514" y="362" width="44" height="10" rx="4" fill="#d19877"/>
+  <g stroke="#69866c" stroke-width="3" stroke-linecap="round" fill="none">
+    <path d="M1534 364Q1535 342 1523 329M1536 363Q1540 342 1553 327M1537 360L1539 317"/>
+  </g>
+  <g fill="#819f78">
+    <path d="M1532 348Q1510 348 1504 327Q1524 324 1532 348ZM1539 332Q1526 321 1531 304Q1546 309 1539 332ZM1546 344Q1550 320 1570 320Q1570 340 1546 344Z"/>
+  </g>
+  <path d="M1528 337Q1513 332 1516 316Q1535 319 1528 337ZM1538 354Q1536 337 1549 330Q1554 344 1538 354Z" fill="#a2b58b"/>
+  <path d="M1453 404Q1468 390 1498 388L1524 405Q1498 419 1490 452Q1472 461 1450 449Q1454 424 1453 404Z" fill="#d3a18a"/>
+  <path d="M1456 432Q1474 442 1497 433M1454 441Q1472 450 1494 441" stroke="#f2d5b5" stroke-width="4" fill="none"/>
+</svg>

@@ -176,9 +176,14 @@ export class NarratorRequests {
 
   /** The attempt ended unshown; returns whether to stop the channel (see narratorCancel). */
   cancel(channel: { readonly starts: number }): boolean {
-    const stop = narratorCancel(this.pending, channel);
+    const stop = this.waitingToStart(channel);
     this.pending = undefined;
     return stop;
+  }
+
+  /** A paused room can defer this playback while retaining the story's attempt. */
+  waitingToStart(channel: { readonly starts: number }): boolean {
+    return narratorCancel(this.pending, channel);
   }
 
   /**

@@ -622,15 +622,30 @@ export function shelfFloor(layout: RoomLayout): Point {
   return { x: box.x + box.width + PROP_TOUCH_MARGIN, y: FLOOR_TOP };
 }
 
+/** The preview shelf keeps the texture's canvas but leaves more bare wall beside the door. */
+export interface ShelfTouch {
+  readonly paintedWidth: number;
+  readonly maxRight: number;
+}
+
 /** The shelf's painted board and supports, with room for a small finger around them. */
-export function shelfSpot(layout: RoomLayout, masks: PartMasks, depth?: number): PropSpot {
+export function shelfSpot(
+  layout: RoomLayout,
+  masks: PartMasks,
+  depth?: number,
+  touch?: ShelfTouch,
+): PropSpot {
   const rect = propRect(layout, 'shelf');
+  const bounds = touch ? { ...rect, width: touch.paintedWidth } : rect;
+  const target = padded(bounds, BOX_TOUCH_MARGIN);
   return {
     id: 'shelf',
     art: [placedPart('shelf', depth ?? layout.props.shelf?.z ?? 0, masks, rect, { x: 0, y: 0 })],
     masks,
-    bounds: rect,
-    target: padded(rect, BOX_TOUCH_MARGIN),
+    bounds,
+    target: touch
+      ? { ...target, width: Math.min(target.width, touch.maxRight - target.x) }
+      : target,
   };
 }
 
