@@ -22,6 +22,7 @@ import {
   longestWait,
 } from './glasses';
 import { PlayClock } from './clock';
+import { narratorHintReply } from './hints';
 import { handAtHandOver, HAND_OVER_FACING, helenkaSpot, nearHand } from './helenka';
 import { anchorInRig, anchorInRoom } from './held';
 import { catReach, rigAnchor, walkArea, type TapResult } from './play';
@@ -408,6 +409,241 @@ describe('scene 2: the glasses', () => {
     expect(beat.handlesTap({ kind: 'helenka' })).toBe(true);
     beat.tap(DRESSER, 100);
     expect(beat.handlesTap({ kind: 'helenka' })).toBe(true);
+  });
+
+  it('lets a tap on her ask for the spoken clue while she searches', () => {
+    const beat = new GlassesBeat();
+    beat.enter(0);
+    const helenka = { kind: 'helenka' } as const;
+    const asked = beat.tap(helenka, 100);
+    expect(asked).toMatchObject([{ kind: 'helenka-nod' }, { kind: 'hint', hint: 'narrator' }]);
+    expect(beat.tap(helenka, 110)).toEqual([{ kind: 'helenka-nod' }]);
+    expect(beat.tap(DRESSER, 200)).toContainEqual({ kind: 'hint-cancel' });
+    expect(beat.tap(helenka, 210)).toEqual([
+      { kind: 'sound', sound: 'helenka-tender' },
+      { kind: 'helenka-nod' },
+    ]);
+
+    beat.report({ kind: 'basket-pushed' }, 1_000);
+    const clue = beat.tap(helenka, 1_100).find((effect) => effect.kind === 'hint');
+    expect(clue?.hint).toBe('narrator');
+    if (!clue) {
+      throw new Error('no spoken hint for the second search');
+    }
+    beat.report({ kind: 'hint-shown', hint: 'narrator', attempt: clue.attempt }, 1_100);
+    expect(beat.tap(helenka, 2_000)).toEqual([{ kind: 'helenka-nod' }]);
+  });
+
+  it('keeps the visual hint sequence when the requested clue cannot be heard', () => {
+    const beat = new GlassesBeat();
+    const helenka = { kind: 'helenka' } as const;
+    beat.enter(0);
+    const clue = beat.tap(helenka, 100).find((effect) => effect.kind === 'hint');
+    expect(clue).toMatchObject({ hint: 'narrator', direct: true });
+    if (!clue) {
+      throw new Error('no spoken hint to give up');
+    }
+    const reply = narratorHintReply(clue, 'unavailable');
+    expect(reply).toEqual({ kind: 'hint-given-up', attempt: clue.attempt });
+    if (reply) {
+      beat.report(reply, 100);
+    }
+    expect(beat.tap(helenka, 200)).toEqual([{ kind: 'helenka-nod' }]);
+    const first = GlassesTiming.firstHint;
+    expect(hints(run(beat, first, first + GlassesTiming.nextHint + 16))).toEqual([
+      'wiggle',
+      'look',
+    ]);
+  });
+
+  it('holds a clue requested on a touch until the audio unlocks', () => {
+    const beat = new GlassesBeat();
+    beat.enter(0);
+    const clue = beat.tap({ kind: 'helenka' }, 100).find((effect) => effect.kind === 'hint');
+    if (!clue) {
+      throw new Error('no spoken hint to retry');
+    }
+    expect(narratorHintReply(clue, 'locked')).toBeUndefined();
+    expect(narratorHintReply(clue, 'pending')).toBeUndefined();
+    const retry = beat
+      .update(100 + GlassesTiming.hintRetry)
+      .find((effect) => effect.kind === 'hint');
+    expect(retry).toEqual(clue);
+    expect(narratorHintReply(clue, 'played')).toEqual({
+      kind: 'hint-shown',
+      hint: 'narrator',
+      attempt: clue.attempt,
+    });
+    expect(narratorHintReply({ ...clue, final: true }, 'locked')).toEqual({
+      kind: 'hint-given-up',
+      attempt: clue.attempt,
+    });
+  });
+
+  it('lets timed visual clues go on while the touched clue’s file is pending', () => {
+    const beat = new GlassesBeat();
+    beat.enter(0);
+    const wiggleAt = GlassesTiming.firstHint;
+    const direct = beat
+      .tap({ kind: 'helenka' }, wiggleAt - GlassesTiming.hintRetry)
+      .find((effect) => effect.kind === 'hint');
+    if (!direct) {
+      throw new Error('no direct clue');
+    }
+    expect(narratorHintReply(direct, 'later')).toBeUndefined();
+    expect(hints(beat.update(wiggleAt - 1))).toEqual([]);
+    const due = beat.update(wiggleAt);
+    const wiggle = due.find((effect) => effect.kind === 'hint' && effect.hint === 'wiggle');
+    if (!wiggle || wiggle.kind !== 'hint') {
+      throw new Error('the timed wiggle did not run at its due time');
+    }
+    expect(due).toContainEqual(direct);
+    expect(wiggle.attempt).not.toBe(direct.attempt);
+    beat.report({ kind: 'hint-shown', hint: 'wiggle', attempt: wiggle.attempt }, wiggleAt);
+    const lookAt = wiggleAt + GlassesTiming.nextHint;
+    expect(hints(beat.update(lookAt - 1))).not.toContain('look');
+    expect(hints(beat.update(lookAt))).toContain('look');
+  });
+
+  it('keeps only the direct voice when the timed narrator slot comes due', () => {
+    const beat = new GlassesBeat();
+    beat.enter(0);
+    const narratorAt = GlassesTiming.firstHint + 2 * GlassesTiming.nextHint + 32;
+    run(beat, 0, narratorAt - GlassesTiming.hintRetry);
+    const direct = beat
+      .tap({ kind: 'helenka' }, narratorAt - GlassesTiming.hintRetry)
+      .find((effect) => effect.kind === 'hint');
+    if (!direct) {
+      throw new Error('no direct clue');
+    }
+    const due = beat.update(narratorAt).filter((effect) => effect.kind === 'hint');
+    expect(due).toEqual([direct]);
+  });
+
+  it.each([
+    { directAnswer: 'played', fallback: undefined, deadline: undefined },
+    { directAnswer: 'later', fallback: 'played', deadline: undefined },
+    { directAnswer: 'later', fallback: 'later', deadline: true },
+  ] as const)(
+    'keeps one timed fallback within its original window (direct: $directAnswer, fallback: $fallback)',
+    ({ directAnswer, fallback, deadline }) => {
+      const beat = new GlassesBeat();
+      beat.enter(0);
+      // Use the exact due frames for this schedule.
+      for (const at of [7_000, 14_000]) {
+        const visual = beat.update(at).find((effect) => effect.kind === 'hint');
+        if (!visual) {
+          throw new Error('no visual clue');
+        }
+        beat.report({ kind: 'hint-shown', hint: visual.hint, attempt: visual.attempt }, at);
+      }
+      const direct = beat.tap({ kind: 'helenka' }, 14_500).find((effect) => effect.kind === 'hint');
+      if (!direct) {
+        throw new Error('no direct clue');
+      }
+      expect(beat.update(21_000).filter((effect) => effect.kind === 'hint')).toEqual([direct]);
+      const final = { ...direct, final: true } as const;
+      expect(beat.update(22_500).filter((effect) => effect.kind === 'hint')).toEqual([final]);
+      const directReply = narratorHintReply(final, directAnswer);
+      if (directReply) {
+        beat.report(directReply, 22_500);
+      }
+
+      const timed = beat.update(23_000).find((effect) => effect.kind === 'hint');
+      expect(timed?.hint).toBe(fallback ? 'narrator' : undefined);
+      expect(timed?.direct).toBeUndefined();
+      if (timed && fallback) {
+        const reply = narratorHintReply(timed, fallback);
+        if (reply) {
+          beat.report(reply, 23_000);
+        }
+      }
+      expect(beat.update(28_999).find((effect) => effect.kind === 'hint')?.final).toBeUndefined();
+      expect(beat.update(29_000).find((effect) => effect.kind === 'hint')?.final).toBe(deadline);
+    },
+  );
+
+  it.each(['locked', 'unavailable'] as const)(
+    'lets a touch ask after the timed voice was %s and keeps the second round on schedule',
+    (initialAnswer) => {
+      const beat = new GlassesBeat();
+      const helenka = { kind: 'helenka' } as const;
+      beat.enter(0);
+      const timedAt = GlassesTiming.firstHint + 2 * GlassesTiming.nextHint + 32;
+      run(beat, 0, timedAt - 32);
+      const timed = beat.update(timedAt).find((effect) => effect.kind === 'hint');
+      if (!timed) {
+        throw new Error('no timed clue');
+      }
+      expect(timed.hint).toBe('narrator');
+      const skipped = narratorHintReply(timed, initialAnswer);
+      expect(skipped).toEqual({ kind: 'hint-skipped', attempt: timed.attempt });
+      if (skipped) {
+        beat.report(skipped, timedAt);
+      }
+
+      const tappedAt = timedAt + 500;
+      const direct = beat.tap(helenka, tappedAt).find((effect) => effect.kind === 'hint');
+      if (!direct) {
+        throw new Error('no direct clue after the silent round');
+      }
+      expect(direct).toMatchObject({ hint: 'narrator', direct: true });
+      expect(narratorHintReply(direct, 'locked')).toBeUndefined();
+      const retryAt = tappedAt + GlassesTiming.hintRetry;
+      expect(beat.update(retryAt)).toContainEqual(direct);
+      const heard = narratorHintReply(direct, 'played');
+      if (heard) {
+        beat.report(heard, retryAt);
+      }
+      expect(beat.tap(helenka, retryAt + 1)).toEqual([{ kind: 'helenka-nod' }]);
+
+      const second = timedAt + GlassesTiming.hintsAgain;
+      expect(hints(run(beat, second, second + 2 * GlassesTiming.nextHint + 32))).toEqual([
+        'wiggle',
+        'look',
+      ]);
+    },
+  );
+
+  it('a late direct request does not extend the last quiet pause', () => {
+    const beat = new GlassesBeat();
+    beat.enter(0);
+    const silence = (at: number): void => {
+      const clue = beat.update(at).find((effect) => effect.kind === 'hint');
+      if (!clue || clue.hint !== 'narrator') {
+        throw new Error('no timed clue');
+      }
+      const skipped = narratorHintReply(clue, 'locked');
+      if (skipped) {
+        beat.report(skipped, at);
+      }
+    };
+    const first = GlassesTiming.firstHint + 2 * GlassesTiming.nextHint + 32;
+    run(beat, 0, first - 32);
+    silence(first);
+    const second = first + GlassesTiming.hintsAgain;
+    const lastClue = second + 2 * GlassesTiming.nextHint + 32;
+    run(beat, second, lastClue - 32);
+    silence(lastClue);
+
+    const end = lastClue + GlassesTiming.hintsAgain;
+    expect(beat.tap({ kind: 'helenka' }, end - 20)).toContainEqual(
+      expect.objectContaining({ kind: 'hint', hint: 'narrator', direct: true }),
+    );
+    expect(
+      beat
+        .update(end)
+        .map(({ kind }) => kind)
+        .slice(-3),
+    ).toEqual(['hint-cancel', 'helenka-pose', 'push-basket']);
+  });
+
+  it('only nods when the timed clue already spoke', () => {
+    const beat = new GlassesBeat();
+    beat.enter(0);
+    const timedAt = GlassesTiming.firstHint + 2 * GlassesTiming.nextHint + 32;
+    expect(hints(run(beat, 0, timedAt))).toEqual(['wiggle', 'look', 'narrator']);
+    expect(beat.tap({ kind: 'helenka' }, timedAt + 500)).toEqual([{ kind: 'helenka-nod' }]);
   });
 
   it('gives the hints in order when nobody taps near the dresser, then again, gently', () => {

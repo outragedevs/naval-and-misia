@@ -2,6 +2,15 @@ import { expect, test, type Page } from '@playwright/test';
 import { KITCHEN_PATH } from '../playwright.config';
 import { SAFE_HEIGHT, SAFE_WIDTH } from '../src/game/layout';
 import { TEST_HOOK_PARAM } from '../src/test-hook';
+import {
+  audioClock,
+  decodedLengths,
+  exportedCueFiles,
+  hideSoundExport,
+  recordSoundStarts,
+  soundStartsOf,
+  startedOneOf,
+} from './audio';
 import { captureGame, pauseClock, runUntilWakeUpOver, wakeProgress } from './game';
 
 const PORTRAIT = { width: 390, height: 844 };
@@ -29,6 +38,7 @@ type KitchenProbe = Omit<SceneProbe, 'cats'> & {
   readonly hinted?: string;
   readonly rolling?: boolean;
   readonly clearing?: boolean;
+  readonly chestnutTurn?: string;
   readonly queued?: { readonly cat: string };
   readonly nut?: { readonly x: number; readonly y: number; readonly rotation: number };
   readonly cats?: Readonly<
@@ -74,6 +84,7 @@ async function state(page: Page, visible?: boolean) {
       armed: kitchen?.armed,
       rolling: kitchen?.rolling === true,
       clearing: kitchen?.clearing === true,
+      chestnutTurn: kitchen?.chestnutTurn,
       hint: kitchen?.hinted,
       navalCheering: kitchen?.cats?.naval.cheering === true,
       misiaCheering: kitchen?.cats?.misia.cheering === true,
@@ -109,12 +120,53 @@ async function step(page: Page, ms: number): Promise<void> {
   await page.clock.runFor(20);
 }
 
+/** Toy lines are recorded separately from story narration. */
+async function invitations(page: Page): Promise<string[]> {
+  return page.evaluate(() => {
+    const events: unknown = Reflect.get(window, 'e2eSoundEvents');
+    return Array.isArray(events)
+      ? events.flatMap((event: unknown) =>
+          Reflect.get(Object(event), 'type') === 'narrator-invite'
+            ? [String(Reflect.get(Object(event), 'line'))]
+            : [],
+        )
+      : [];
+  });
+}
+
+/** Record Web Audio starts together with any explicit calls that stop a decoded clip. */
+async function recordPlayback(page: Page): Promise<void> {
+  await recordSoundStarts(page);
+  await page.addInitScript(() => {
+    const stopped: number[] = [];
+    Reflect.set(window, 'soundStops', stopped);
+    // oxlint-disable-next-line typescript/unbound-method -- re-applied with the node as `this`
+    const stop = AudioBufferSourceNode.prototype.stop;
+    AudioBufferSourceNode.prototype.stop = function (...args) {
+      stopped.push(this.buffer?.duration ?? 0);
+      return stop.apply(this, args);
+    };
+  });
+}
+
+async function stoppedOneOf(page: Page, lengths: readonly number[]): Promise<boolean> {
+  return page.evaluate((takes) => {
+    const stopped: unknown = Reflect.get(window, 'soundStops');
+    return (
+      Array.isArray(stopped) &&
+      stopped.some(
+        (duration: unknown) =>
+          typeof duration === 'number' &&
+          takes.some((length) => Math.abs(length - duration) < 0.002),
+      )
+    );
+  }, lengths);
+}
+
 test.use({ hasTouch: true, isMobile: true, deviceScaleFactor: 3 });
 
 for (const viewport of [PORTRAIT, LANDSCAPE]) {
-  test(`walks and rolls the chestnut with either selected cat at ${viewport.width}×${viewport.height}`, async ({
-    page,
-  }) => {
+  async function openLivingRoom(page: Page): Promise<string[]> {
     await page.setViewportSize(viewport);
     if (viewport === PORTRAIT) {
       await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -126,6 +178,14 @@ for (const viewport of [PORTRAIT, LANDSCAPE]) {
     await page.goto(`${KITCHEN_PATH}?${TEST_HOOK_PARAM}`);
     await expect.poll(async () => (await state(page)).roomCats.length, { timeout: 30_000 }).toBe(2);
     await pauseClock(page);
+    return errors;
+  }
+
+  test(`visits the kitchen before and after the cats wake at ${viewport.width}×${viewport.height}`, async ({
+    page,
+  }) => {
+    await hideSoundExport(page);
+    const errors = await openLivingRoom(page);
 
     // A first visit can try the conspicuous door before either cat wakes.
     const morning = await state(page);
@@ -159,6 +219,18 @@ for (const viewport of [PORTRAIT, LANDSCAPE]) {
     await step(page, 80);
     const frozen = await state(page);
     expect(frozen.roomCats).toEqual(before.roomCats);
+    expect(frozen.kitchen).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
+  test(`walks and rolls the chestnut with either selected cat at ${viewport.width}×${viewport.height}`, async ({
+    page,
+  }) => {
+    const errors = await openLivingRoom(page);
+    const before = await state(page);
+    await tap(page, ROOM_DOOR);
+    await step(page, 80);
+    const frozen = await state(page);
     const start = frozen.nut;
     if (!start) {
       throw new Error('missing chestnut');
@@ -239,6 +311,210 @@ for (const viewport of [PORTRAIT, LANDSCAPE]) {
   });
 }
 
+test.describe('kitchen visits with exported narration', () => {
+  test.use({ serviceWorkers: 'block' });
+
+  test('keeps pending speech in the salon and lets audible speech finish through taps and doors', async ({
+    page,
+  }) => {
+    await page.setViewportSize(PORTRAIT);
+    await captureGame(page);
+    await recordPlayback(page);
+    let releaseWakeFile: (() => void) | undefined;
+    const wakeFile = new Promise<void>((resolve) => {
+      releaseWakeFile = resolve;
+    });
+    await page.route('**/audio/n-wake*.mp3', async (route) => {
+      await wakeFile;
+      await route.continue();
+    });
+    await page.clock.install();
+    await page.goto(`${KITCHEN_PATH}?${TEST_HOOK_PARAM}`);
+    await expect.poll(async () => (await state(page)).roomCats.length, { timeout: 30_000 }).toBe(2);
+    await pauseClock(page);
+    const files = await exportedCueFiles(page, ['n-wake']);
+    test.skip(!files?.length, 'the accepted narrator export is absent');
+    if (!files?.length) {
+      return;
+    }
+
+    try {
+      await tap(page, { x: 1250, y: 850 });
+      await step(page, 550);
+      const requests = await page.evaluate(() => {
+        const events: unknown = Reflect.get(window, 'e2eSoundEvents');
+        return Array.isArray(events)
+          ? events.filter((event: unknown) => Reflect.get(Object(event), 'line') === 'wake').length
+          : 0;
+      });
+      expect(requests).toBe(1);
+      await tap(page, ROOM_DOOR);
+      await step(page, 90);
+      expect(await state(page)).toMatchObject({ living: false, kitchen: true });
+    } finally {
+      releaseWakeFile?.();
+    }
+
+    const wake = await decodedLengths(page, files);
+    await step(page, 550);
+    expect(await startedOneOf(page, wake)).toBe(false);
+    await tap(page, KITCHEN_DOOR);
+    await step(page, 600);
+    await expect.poll(() => startedOneOf(page, wake)).toBe(true);
+    const [greeting] = await soundStartsOf(page, wake);
+    if (!greeting) {
+      throw new Error('the greeting did not start');
+    }
+    expect(await audioClock(page)).toBeLessThan(greeting.at + greeting.duration);
+
+    await tap(page, ROOM_DOOR);
+    await step(page, 60);
+    await tap(page, { x: 835, y: 712 });
+    await tap(page, { x: 1340, y: 712 });
+    await tap(page, KITCHEN_DOOR);
+    await step(page, 600);
+    await expect
+      .poll(() => audioClock(page))
+      .toBeGreaterThanOrEqual(greeting.at + greeting.duration);
+    expect(await soundStartsOf(page, wake)).toHaveLength(1);
+    expect(await stoppedOneOf(page, wake)).toBe(false);
+  });
+
+  test('plays the chestnut invitation to its natural end while the child waits', async ({
+    page,
+  }) => {
+    await page.setViewportSize(PORTRAIT);
+    await captureGame(page);
+    await recordPlayback(page);
+    await page.clock.install();
+    await page.goto(`${KITCHEN_PATH}?${TEST_HOOK_PARAM}`);
+    await expect.poll(async () => (await state(page)).roomCats.length, { timeout: 30_000 }).toBe(2);
+    await pauseClock(page);
+    const files = await exportedCueFiles(page, ['n-chestnut-invite']);
+    test.skip(!files?.length, 'the accepted chestnut narration is absent');
+    if (!files?.length) {
+      return;
+    }
+    const lengths = await decodedLengths(page, files);
+    await tap(page, ROOM_DOOR);
+    await step(page, 600);
+    await expect.poll(() => audioClock(page)).toBeGreaterThan(0.1);
+    await tap(page, { x: 835, y: 712 });
+    await step(page, 100);
+    await expect.poll(() => startedOneOf(page, lengths)).toBe(true);
+    const [first] = await soundStartsOf(page, lengths);
+    if (!first) {
+      throw new Error('the chestnut invitation did not start');
+    }
+    await expect.poll(() => audioClock(page)).toBeGreaterThanOrEqual(first.at + first.duration);
+    expect(await stoppedOneOf(page, lengths)).toBe(false);
+    expect(await state(page)).toMatchObject({ active: 'naval', armed: 'naval', rolling: false });
+
+    await tap(page, { x: 835, y: 712 });
+    await step(page, 250);
+    expect(await invitations(page)).toEqual(['chestnut-invite']);
+    expect(await soundStartsOf(page, lengths)).toHaveLength(1);
+  });
+
+  test('drops an unheard chestnut invitation on a fast swat, then offers the other cat once', async ({
+    page,
+  }) => {
+    await page.setViewportSize(PORTRAIT);
+    await captureGame(page);
+    await recordSoundStarts(page);
+    let releaseFirst: (() => void) | undefined;
+    const firstFile = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    await page.route('**/audio/n-chestnut-invite*.mp3', async (route) => {
+      await firstFile;
+      await route.continue();
+    });
+    await page.clock.install();
+    await page.goto(`${KITCHEN_PATH}?${TEST_HOOK_PARAM}`);
+    await expect.poll(async () => (await state(page)).roomCats.length, { timeout: 30_000 }).toBe(2);
+    await pauseClock(page);
+    const first = await exportedCueFiles(page, ['n-chestnut-invite']);
+    const turn = await exportedCueFiles(page, ['n-chestnut-turn']);
+    test.skip(!first?.length || !turn?.length, 'the accepted chestnut narration is absent');
+    if (!first?.length || !turn?.length) {
+      return;
+    }
+
+    try {
+      await tap(page, ROOM_DOOR);
+      await step(page, 600);
+      await expect.poll(() => audioClock(page)).toBeGreaterThan(0.1);
+      await tap(page, { x: 835, y: 712 });
+      await step(page, 100);
+      expect(await invitations(page)).toEqual(['chestnut-invite']);
+      await tap(page, { x: 978, y: 771 });
+    } finally {
+      releaseFirst?.();
+    }
+
+    const [firstLengths, turnLengths] = await Promise.all([
+      decodedLengths(page, first),
+      decodedLengths(page, turn),
+    ]);
+    await step(page, 950);
+    expect(await state(page)).toMatchObject({ rolling: false, misiaReacting: true });
+    await expect.poll(() => startedOneOf(page, turnLengths)).toBe(true);
+    expect(await startedOneOf(page, firstLengths)).toBe(false);
+
+    await tap(page, { x: 1340, y: 712 });
+    const { nut } = await state(page);
+    if (!nut) {
+      throw new Error('missing chestnut');
+    }
+    await tap(page, nut);
+    await step(page, 2_500);
+    expect(await invitations(page)).toEqual(['chestnut-invite', 'chestnut-turn']);
+  });
+});
+
+test('a replaced swat leaves the other-cat invitation for the first real roll', async ({
+  page,
+}) => {
+  await page.setViewportSize(PORTRAIT);
+  await captureGame(page);
+  await page.clock.install();
+  await page.goto(`${KITCHEN_PATH}?${TEST_HOOK_PARAM}`);
+  await expect.poll(async () => (await state(page)).roomCats.length, { timeout: 30_000 }).toBe(2);
+  await pauseClock(page);
+  await tap(page, ROOM_DOOR);
+  await step(page, 550);
+
+  const nut = { x: 978, y: 771 };
+  await tap(page, { x: 835, y: 712 });
+  await tap(page, { x: 444, y: 876 });
+  await step(page, 80);
+  await tap(page, { x: 1340, y: 712 });
+  await tap(page, nut);
+  expect(await state(page)).toMatchObject({ queued: 'misia', chestnutTurn: undefined });
+  await tap(page, { x: 1490, y: 855 });
+  await step(page, 2_500);
+  const before = await state(page);
+  expect(before).toMatchObject({ nut, rolling: false, chestnutTurn: undefined });
+  if (!before.naval) {
+    throw new Error('missing Naval');
+  }
+
+  await tap(page, { x: before.naval.x, y: before.naval.y - 80 });
+  expect(await state(page)).toMatchObject({ active: 'naval', armed: 'naval' });
+  await tap(page, nut);
+  await expect
+    .poll(
+      async () => {
+        await step(page, 100);
+        const { rolling, chestnutTurn } = await state(page);
+        return { rolling, chestnutTurn };
+      },
+      { intervals: [30], timeout: 8_000 },
+    )
+    .toEqual({ rolling: true, chestnutTurn: 'misia' });
+});
+
 test('keeps one explicitly requested swat for the other cat while the chestnut rolls', async ({
   page,
 }) => {
@@ -260,9 +536,15 @@ test('keeps one explicitly requested swat for the other cat while the chestnut r
     throw new Error('missing rolling chestnut');
   }
   expect(first.nut.x).toBeGreaterThan(1_030);
+  expect(first.chestnutTurn).toBe('misia');
   await tap(page, { x: 1340, y: 712 });
   await tap(page, first.nut);
-  expect(await state(page)).toMatchObject({ active: 'misia', armed: undefined, queued: 'misia' });
+  expect(await state(page)).toMatchObject({
+    active: 'misia',
+    armed: undefined,
+    queued: 'misia',
+    chestnutTurn: 'done',
+  });
   await step(page, 2_500);
   const end = await state(page);
   expect(end).toMatchObject({
@@ -272,6 +554,7 @@ test('keeps one explicitly requested swat for the other cat while the chestnut r
     rolling: false,
   });
   expect(end.nut?.x).toBeLessThan(1_100);
+  expect(await invitations(page)).not.toContain('chestnut-turn');
 
   if (!end.nut) {
     throw new Error('missing nut after the queued roll');

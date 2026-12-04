@@ -249,6 +249,29 @@ export class RoomProps {
       .setDepth(floorDepth(this.layout, yarnContact(at).y, this.fronts));
   }
 
+  /** A lull in free play: the yarn rocks in place, ready to roll at a tap. */
+  inviteYarn(): void {
+    if (!this.yarnTween) {
+      this.rockYarn(this.reducedMotion ? 0.1 : 0.3);
+    }
+  }
+
+  private rockYarn(amplitude: number): void {
+    const from = this.yarnAt;
+    const startTurn = this.yarnTurn;
+    this.yarnTween = this.counter(
+      Timing.rollMin,
+      'Sine.easeInOut',
+      (t) => {
+        this.placeYarn(from, startTurn + amplitude * Math.sin(Math.PI * 2 * t));
+      },
+      () => {
+        this.yarnTween = undefined;
+        this.over('yarn');
+      },
+    );
+  }
+
   /** Rolls the yarn ball away from the finger, from wherever it is now. */
   private rollYarn(tap: Point): void {
     this.yarnTween?.stop();
@@ -257,17 +280,7 @@ export class RoomProps {
     const roll = yarnRoll(this.layout, from, tap);
     if (roll.travel < 1) {
       // Nowhere to roll: it rocks where it lies, so the tap still shows.
-      this.yarnTween = this.counter(
-        Timing.rollMin,
-        'Sine.easeInOut',
-        (t) => {
-          this.placeYarn(from, startTurn + 0.3 * Math.sin(Math.PI * 2 * t));
-        },
-        () => {
-          this.yarnTween = undefined;
-          this.over('yarn');
-        },
-      );
+      this.rockYarn(0.3);
       return;
     }
     const duration = Math.max(Timing.rollMin, (roll.travel / Timing.rollSpeed) * 1000 * 1.6);

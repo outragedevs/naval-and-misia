@@ -435,8 +435,8 @@ type Stage = 'blocked' | 'pushing' | 'open' | 'fetching' | 'taking' | 'happy';
  * does its own part, whichever cat the child plays. A tap near the dresser
  * while a step goes on is heard but skips nothing. Once she has the glasses
  * she puts them on, delighted, and is happy; the beat is done then (scene 3
- * follows in a later beat). A tap on her is answered with a tender hum and a
- * nod throughout.
+ * follows in a later beat). A tap on her while she searches brings forward
+ * the narrator's clue. She nods at the tap, with a tender hum on other steps.
  */
 export class GlassesBeat extends QuietBeat {
   readonly id = 'glasses';
@@ -605,7 +605,9 @@ export class GlassesBeat extends QuietBeat {
 
   override tap(tap: StoryTap, now: number): StoryEffect[] {
     if (tap.kind === 'helenka') {
-      return helenkaAnswers();
+      return this.waiting()
+        ? [{ kind: 'helenka-nod' }, ...this.hints.askNarrator(now)]
+        : helenkaAnswers();
     }
     if (tap.kind !== 'dresser') {
       return [];

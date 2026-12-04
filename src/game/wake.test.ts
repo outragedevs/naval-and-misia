@@ -628,10 +628,10 @@ describe('the wake-up (WakeBeat)', () => {
     expect(scene.freePlay.done(scene.now)).toBe(true);
   });
 
-  it('never lets a pick line still asked for hold the story back', () => {
+  it('begins free play while its pick line waits and lets the entrance through when it gives up', () => {
     // The pick line takes its time (later until given up), yet free play is
     // the story's beat as soon as both cats are awake, and counts from then.
-    const scene = new Scene(() => 'later');
+    const scene = new Scene((line) => (line === 'wake' ? 'unavailable' : 'later'));
     scene.start();
     for (let i = 0; i < INTERACTIONS_BEFORE_HELENKA; i++) {
       scene.story.notice('yarn', scene.now + i * 5_000);
@@ -643,17 +643,32 @@ describe('the wake-up (WakeBeat)', () => {
     for (const thing of ['cup', 'box', 'sill'] as const) {
       scene.story.notice(thing, scene.now);
     }
-    // Enough played: free play ends once the child has been quiet a moment.
-    expect(scene.freePlay.done(scene.now)).toBe(false);
-    expect(scene.freePlay.done(scene.now + FREE_PLAY_STRETCH.quiet)).toBe(true);
-    // Free play is over: the pick line still asked for is dropped, so it
-    // cannot meet a later scene's lines.
+    // At the usual moment for the entrance the voice still has time to start.
     const cancels = scene.of('hint-cancel').length;
-    scene.run(FREE_PLAY_STRETCH.quiet + FRAME * 3);
+    scene.run(scene.now + FREE_PLAY_STRETCH.quiet + FRAME);
+    expect(scene.freePlay.done(scene.now)).toBe(false);
+    expect(scene.of('hint-cancel')).toHaveLength(cancels);
+    scene.run(WakeTiming.pickLineGiveUp + WakeTiming.lineRetry + FRAME);
+    expect(scene.freePlay.done(scene.now)).toBe(true);
     expect(scene.of('hint-cancel')).toHaveLength(cancels + 1);
     const asks = scene.of('narrator-line').length;
-    scene.run(WakeTiming.otherWakes + 5_000);
+    scene.run(scene.now + 5_000);
     expect(scene.of('narrator-line')).toHaveLength(asks);
+  });
+
+  it('does not use a pending pick line to extend the session gate', () => {
+    const scene = new Scene((line) => (line === 'wake' ? 'unavailable' : 'later'));
+    const gate = latestEnd(FREE_PLAY_STRETCH.rest);
+    scene.now = gate - 500;
+    scene.start();
+    scene.tap({ kind: 'cat', cat: 'naval' });
+    scene.tap({ kind: 'cat', cat: 'misia' });
+    scene.run(gate - FRAME);
+    expect(scene.freePlay.done(scene.now)).toBe(false);
+    expect(scene.of('hint-cancel')).toHaveLength(0);
+    scene.run(gate + FRAME);
+    expect(scene.freePlay.done(scene.now)).toBe(true);
+    expect(scene.of('hint-cancel')).toHaveLength(1);
   });
 
   it('wakes the other cat at once when it is tapped in the moment before it wakes', () => {

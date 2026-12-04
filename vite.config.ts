@@ -65,7 +65,7 @@ const PRECACHE_PLACEHOLDER = 'NAVAL_PRECACHE_MANIFEST';
 /** The module that exports the sound index's name (see `soundPlugins`). */
 const SOUND_INDEX_MODULE = 'virtual:sound-index';
 
-/** The prototype ships its own drawings and uses the game's no-audio path. */
+/** The prototype ships its own drawings under its preview base path. */
 function kitchenPreview(): Plugin {
   const module = 'virtual:kitchen-art';
   const resolved = `\0${module}`;
@@ -78,12 +78,7 @@ function kitchenPreview(): Plugin {
       const base = config.base ?? '/';
       const path = base.startsWith('.') ? '/' : new URL(base, 'http://vite.test').pathname;
       enabled = path === '/kuchnia' || path === '/kuchnia/';
-      // The public folder is for the game's sound export. A silent preview
-      // neither copies it nor advertises sound to the room's wake-up logic.
-      return {
-        ...(enabled ? { publicDir: false } : {}),
-        define: { 'import.meta.env.KITCHEN_PREVIEW': JSON.stringify(enabled) },
-      };
+      return { define: { 'import.meta.env.KITCHEN_PREVIEW': JSON.stringify(enabled) } };
     },
     resolveId(id) {
       return id === module || id === shelfModule ? `\0${id}` : undefined;

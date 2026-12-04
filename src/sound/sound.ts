@@ -14,6 +14,8 @@ import type { CatName } from '../game/art';
 import { cueUrls, parseSoundIndex } from './catalog';
 import { RoomAmbience } from './ambience';
 import { SoundEngine, type VoiceState } from './engine';
+import { INVITATIONS, type Invitation } from './cues';
+import { ToyInvitations } from './invitations';
 import {
   lineAvailability,
   NarratorRequests,
@@ -45,6 +47,12 @@ const narrator = new NarratorRequests();
 let indexAskedAt = 0;
 /** The room's ambience: it starts with audio, and changes with the room's light. */
 const roomAmbience = new RoomAmbience();
+
+const invitations = new ToyInvitations({
+  availability: (line) => narratorStatus(INVITATIONS[line], Channel.invitation).availability,
+  play: (line) => dispatch({ type: 'narrator-invite', line }),
+  dropWaiting: (line) => engine.dropWaiting(Channel.invitation, line),
+});
 
 /** Listeners to every sound event (the e2e test hook, src/test-hook.ts). */
 const listeners = new Set<(event: SoundEvent) => void>();
@@ -83,11 +91,15 @@ async function loadIndex(): Promise<void> {
 }
 
 /** Whether a narrator's line can be heard now (availability.ts), and the channel. */
-function narratorStatus(line: keyof typeof NARRATOR): {
+function narratorStatus(
+  cue: string,
+  channel: typeof Channel.narrator | typeof Channel.invitation = Channel.narrator,
+): {
   readonly availability: LineAvailability;
   readonly status: ReturnType<SoundEngine['lineStatus']>;
 } {
-  const status = engine.lineStatus(Channel.narrator, [NARRATOR[line]]);
+  const status = engine.lineStatus(channel, [cue]);
+  const other = channel === Channel.narrator ? Channel.invitation : Channel.narrator;
   const availability = lineAvailability({
     exported: import.meta.env.SOUND_EXPORTED,
     audio: status.audio,
@@ -96,7 +108,7 @@ function narratorStatus(line: keyof typeof NARRATOR): {
     unlocked: status.unlocked,
     known: status.known,
     running: started && status.running,
-    busy: status.busy,
+    busy: status.busy || engine.lineStatus(other, []).busy,
   });
   return { availability, status };
 }
@@ -300,6 +312,11 @@ export const gameSound = {
     dispatch({ type: 'comfort-purr-calm' });
   },
 
+  /** The companion jumps out of the box. */
+  comfortPurrEnded(): void {
+    dispatch({ type: 'comfort-purr-end' });
+  },
+
   /** Scene 5: a paw pats the sun patch. */
   sunCaught(): void {
     dispatch({ type: 'sun-catch' });
@@ -402,12 +419,31 @@ export const gameSound = {
     confirmOnly = false,
     within?: number,
   ): NarratorAnswer {
-    const { availability, status } = narratorStatus(line);
+    const cue = NARRATOR[line];
+    let { availability, status } = narratorStatus(cue);
+    if (!confirmOnly && availability !== 'never' && invitations.storyTakesPriority()) {
+      ({ availability, status } = narratorStatus(cue));
+    }
     const result = narrator.attempt(status, availability, attempt, confirmOnly);
+    invitations.storyWaiting(
+      !confirmOnly && result.answer !== 'played' && result.answer !== 'unavailable',
+    );
     if (result.play) {
       dispatch({ type: 'narrator', line, ...(within === undefined ? {} : { within }) });
     }
     return result.answer;
+  },
+
+  /** Offer each toy line once per session, while the scene says it is still relevant. */
+  narratorInvites(line: Invitation): void {
+    if (started) {
+      invitations.offer(line);
+    }
+  },
+
+  /** The invitation was acted on or left behind; audible speech finishes normally. */
+  narratorInvitationEnded(line: Invitation): void {
+    invitations.end(line);
   },
 
   /**
@@ -422,7 +458,7 @@ export const gameSound = {
     readonly startedByTouch: boolean;
   } {
     return {
-      availability: narratorStatus(line).availability,
+      availability: narratorStatus(NARRATOR[line]).availability,
       startedByTouch: engine.startedByLastGesture(),
     };
   },
@@ -432,10 +468,24 @@ export const gameSound = {
    * yet is dropped, so it never plays late, in another wait.
    */
   narratorCancel(): void {
+    invitations.storyWaiting(false);
     const status = engine.lineStatus(Channel.narrator, []);
     if (narrator.cancel(status)) {
       dispatch({ type: 'narrator-cancel' });
     }
+  },
+
+  /** Doorway: let audible narration finish. Unheard lines retry when their story resumes. */
+  roomPaused(destination: 'living' | 'kitchen'): void {
+    const status = engine.lineStatus(Channel.narrator, []);
+    const storyWaiting = narrator.waitingToStart(status);
+    invitations.changeRoom(destination === 'kitchen' && storyWaiting);
+    if (storyWaiting) {
+      dispatch({ type: 'narrator-cancel' });
+    }
+    engine.dropWaiting(Channel.helenkaVoice);
+    engine.setLivingRoomAudible(destination === 'living');
+    dispatch({ type: 'room-pause' });
   },
 
   /**
@@ -444,7 +494,9 @@ export const gameSound = {
    * next room's story).
    */
   roomLeft(): void {
+    invitations.reset();
     dispatch({ type: 'room-leave' });
+    engine.setLivingRoomAudible(true);
     narrator.leave();
   },
 };

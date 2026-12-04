@@ -20,6 +20,7 @@ import {
 } from './helenka';
 import { computeLayout } from './layout';
 import {
+  EVENING_PLAY_SPOTS,
   GoodNightBeat,
   heldBox,
   nearestSleeper,
@@ -37,7 +38,7 @@ import {
   toyBox,
   type NightClips,
 } from './night';
-import { catBodyBox, clearance, otherCat, tooClose, walkArea, type Point } from './play';
+import { catBodyBox, clearance, otherCat, tooClose, walkArea, walkRoute, type Point } from './play';
 import { centre, frontProps, insideRect, overlaps, propRect, sillSpot } from './props';
 import { resolvePose, worldMatrices } from './rig';
 import { roomProps, visibleArtRect } from './room';
@@ -117,6 +118,17 @@ describe('the rug', () => {
     expect(onRug(ROOM_LAYOUT, centre(rug))).toBe(true);
     expect(onRug(ROOM_LAYOUT, { x: rug.x + 4, y: rug.y + 4 })).toBe(false);
     expect(onRug(ROOM_LAYOUT, { x: rug.x - 4, y: rug.y + rug.height / 2 })).toBe(false);
+  });
+
+  it('lets either cat walk past the other after waking on the rug', () => {
+    expect(tooClose(EVENING_PLAY_SPOTS.naval, EVENING_PLAY_SPOTS.misia)).toBe(false);
+    for (const cat of CAT_NAMES) {
+      const start = EVENING_PLAY_SPOTS[cat];
+      const other = EVENING_PLAY_SPOTS[otherCat(cat)];
+      const farSide = { x: cat === 'naval' ? 1_450 : 560, y: 870 };
+      expect(onRug(ROOM_LAYOUT, start)).toBe(true);
+      expect(walkRoute(start, farSide, [other], AREAS[cat]).reached).toBe(true);
+    }
   });
 
   it('answers a tap beside the cats with the nearer one', () => {
@@ -404,6 +416,24 @@ describe('the good night', () => {
     expect(leaves - line).toBeGreaterThanOrEqual(CLIPS.line ?? 0);
   });
 
+  it('reserves time for the spoken goodbye ahead of an unusually long hum', () => {
+    const lineLength = 4_140;
+    const ordinary = player([], 'played', { ...CLIPS, line: lineLength }).until(gone);
+    const humAt = ordinary.when(sound('helenka-goodnight'));
+    const roomForEither = ordinary.log.find((effect) => effect.kind === 'narrator-line')?.within;
+    if (roomForEither === undefined) {
+      throw new Error('the finale did not give the goodbye a deadline');
+    }
+    const humLength = roomForEither + ordinary.when(isLine) - humAt - lineLength / 2;
+    const delayed = player([], 'played', { ...CLIPS, hum: humLength, line: lineLength }).until(
+      gone,
+    );
+    const hum = delayed.log.find(sound('helenka-goodnight'));
+    expect(hum && 'within' in hum && starts(humLength, hum.within)).toBe(false);
+    const line = delayed.log.find((effect) => effect.kind === 'narrator-line');
+    expect(line !== undefined && starts(lineLength, line.within)).toBe(true);
+  });
+
   it('never waits longer than its bounds for a sound', () => {
     const endless: NightClips = {
       window: 99_000,
@@ -518,9 +548,12 @@ describe('the good night', () => {
     never.until(gone);
     const dropped = never.when(({ kind }) => kind === 'voice-drop');
     const line = never.when(({ kind }) => kind === 'narrator-line');
+    const request = never.log.find(sound('helenka-goodnight'));
+    const timeForHum = request && 'within' in request ? (request.within ?? Infinity) : Infinity;
+    const wait = Math.min(NightTiming.hum + NightWaitMax.voice, timeForHum);
     expect(dropped).toBe(line);
-    expect(line - asked).toBeGreaterThanOrEqual(NightTiming.hum + NightWaitMax.voice);
-    expect(line - asked).toBeLessThan(NightTiming.hum + NightWaitMax.voice + 200);
+    expect(line - asked).toBeGreaterThanOrEqual(wait);
+    expect(line - asked).toBeLessThan(wait + 200);
     // A hum heard longer than her own time, but one that fits: waited for to its end.
     let begun = Infinity;
     const long = withVoice((clock) => voiceOf(clock, () => begun, 0, 9_000));
@@ -644,12 +677,11 @@ describe('the good night', () => {
     }
   });
 
-  it('answers every tap once they sleep, and nothing wakes them', () => {
+  it('answers taps while they sleep, and wakes for play only once she has gone', () => {
     const play = player().until(asleep);
-    for (let i = 0; i < 2; i++) {
-      expect(play.tap({ kind: 'cat', cat: 'misia' })).toEqual([
-        { kind: 'cat-sleepy', cat: 'misia' },
-      ]);
+    expect(play.tap({ kind: 'cat', cat: 'misia' })).toEqual([{ kind: 'cat-sleepy', cat: 'misia' }]);
+    for (const stage of [asleep, gone]) {
+      play.until(stage);
       expect(play.tap(FLOOR, { x: 1_400, y: 850 })).toEqual([{ kind: 'cat-stir', cat: 'misia' }]);
       expect(play.tap(FLOOR)).toEqual([{ kind: 'cat-stir', cat: 'misia' }]);
       for (const tap of [
@@ -665,8 +697,12 @@ describe('the good night', () => {
       // The bowl and the patch take no tap from the cats in front of them.
       expect(play.beat.handlesTap({ kind: 'bowl' })).toBe(false);
       expect(play.beat.handlesTap({ kind: 'sun-patch' })).toBe(false);
-      play.until(gone);
+      expect(play.beat.done(play.now)).toBe(false);
     }
+    expect(play.tap({ kind: 'cat', cat: 'misia' })).toEqual([{ kind: 'night-wake', cat: 'misia' }]);
+    expect(play.beat.done(play.now)).toBe(true);
+    expect(play.beat.handlesTap(FLOOR)).toBe(false);
+    expect(play.beat.handlesTap({ kind: 'cat', cat: 'naval' })).toBe(false);
   });
 
   it('answers a tap on Mrs Helenka with her hum, but never cuts her good night', () => {

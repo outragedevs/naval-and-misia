@@ -9,6 +9,7 @@ import {
   tooClose,
   walkArea,
   walkRoute,
+  walkTarget,
   type Point,
 } from './play';
 import { floorDepth, insideRect, rollTravel } from './props';
@@ -38,6 +39,32 @@ export const KITCHEN_CAT_START: Readonly<Record<CatName, Point>> = {
   naval: { x: 835, y: 792 },
   misia: { x: 1_340, y: 792 },
 };
+
+/** The painted worktop sits at y395–410; the tap area includes its apron. */
+export const KITCHEN_COUNTER_HIT: Rect = { x: 767, y: 372, width: 863, height: 126 };
+const COUNTER_SEATS = [
+  { x: 1064, y: 405, facing: 1 },
+  { x: 1370, y: 405, facing: -1 },
+] as const;
+
+/** Use the clearer seat nearest the tap, leaving any perched companion in place. */
+export function kitchenCounterSeat(x: number, occupiedX?: number) {
+  const [left, right] = COUNTER_SEATS;
+  if (occupiedX === left.x || (occupiedX !== right.x && x > (left.x + right.x) / 2)) {
+    return right;
+  }
+  return left;
+}
+
+/** A clear floor stance or landing directly below the counter, or just beside it. */
+export function kitchenCounterFloor(
+  cat: CatName,
+  x: number,
+  from: Point,
+  other: Point | undefined,
+): Point | undefined {
+  return walkTarget({ x, y: 660 }, from, other, kitchenWalkArea(cat));
+}
 
 /** Contact of the shell with the extended front paw in the cats' reach-under poses. */
 const PAW_REACH = { naval: 143, misia: 115 } as const;
@@ -76,7 +103,7 @@ export function chestnutDepth(y: number): number {
 export function chestnutSwat(
   cat: CatName,
   from: Point,
-  other: Point,
+  other: Point | undefined,
   nut: Point,
   facing: 1 | -1,
 ): ChestnutSwat | undefined {
@@ -87,12 +114,12 @@ export function chestnutSwat(
   const slope = floorSlope(row - from.y, dx);
   const otherReach = PAW_REACH[otherCat(cat)];
   const obstacle = (point: Point): number =>
-    Math.hypot((point.x - other.x) / otherReach, (point.y + PAW_ROW - other.y) / 42);
+    other ? Math.hypot((point.x - other.x) / otherReach, (point.y + PAW_ROW - other.y) / 42) : 1;
   const clearance = Math.min(1, obstacle(nut));
   const fits = (point: Point): boolean =>
     insideRect(CHESTNUT_FLOOR, point) && obstacle(point) >= clearance - 1e-6;
   const homeRow = clampToRect({ x: nut.x, y: row }, area).y;
-  const rows = [homeRow, other.y - SAME_ROW, other.y + SAME_ROW].filter(
+  const rows = (other ? [homeRow, other.y - SAME_ROW, other.y + SAME_ROW] : [homeRow]).filter(
     (y) => y >= row - PAW_BACK_REACH && y <= row + PAW_FRONT_REACH[cat],
   );
   const pullTowardFront = nut.y < CHESTNUT_FLOOR.y + CHESTNUT_FLOOR.height / 2;
@@ -105,9 +132,9 @@ export function chestnutSwat(
       const x = nut.x - pawFacing * PAW_REACH[cat];
       const stances = rows
         .map((y) => ({ x, y }))
-        .filter((point) => insideRect(area, point) && !tooClose(point, other));
+        .filter((point) => insideRect(area, point) && (!other || !tooClose(point, other)));
       const route = stances
-        .map((stance) => walkRoute(from, stance, [other], area))
+        .map((stance) => walkRoute(from, stance, other ? [other] : [], area))
         .find(({ reached }) => reached);
       if (!route) {
         continue;
@@ -134,13 +161,13 @@ export function chestnutSwat(
 export function planChestnutSwat(
   cat: CatName,
   from: Point,
-  companion: Point,
+  companion: Point | undefined,
   nut: Point,
   facing: 1 | -1,
 ): { readonly swat: ChestnutSwat; readonly sidestep?: readonly Point[] } | undefined {
   const direct = chestnutSwat(cat, from, companion, nut, facing);
-  if (direct && direct.travel >= MIN_ROLL) {
-    return { swat: direct };
+  if (!companion || (direct && direct.travel >= MIN_ROLL)) {
+    return direct && { swat: direct };
   }
   const area = kitchenWalkArea(otherCat(cat));
   const row = SAME_ROW + PAW_BACK_REACH;

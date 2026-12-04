@@ -42,6 +42,7 @@ import {
 } from './story';
 import type { Stance } from './glasses';
 import { clipWait } from './sun';
+import { NARRATOR_FILE_WAIT } from '../sound/narrator-wait';
 
 // ---------------------------------------------------------------------------
 // Timing
@@ -62,8 +63,8 @@ export const BowlTiming = {
   nudgeAfter: 1_600,
   /** Her hand in her pocket (as long as its rustle is heard, see BowlWaitMax). */
   pocket: 1_800,
-  /** The narrator's line may start this late after the first bite of the sharing, else it is dropped. */
-  lineGiveUp: 800,
+  /** The file may arrive while the cats still share; a stalled request gives up at this bound. */
+  lineGiveUp: NARRATOR_FILE_WAIT,
 } as const;
 
 /** The longest a stage waits for its sound to end, in milliseconds (clipWait). */
@@ -698,6 +699,9 @@ export class ShareBeat extends QuietBeat {
     if (event.kind === 'treat-eaten') {
       this.left = event.left;
       this.bitten = true;
+      if (this.stage === 'sharing' && this.left === 0) {
+        return this.lines.drop(now);
+      }
     }
     if (event.kind === 'bite-over' && this.stage === 'biting') {
       if (this.left > 0) {
@@ -708,10 +712,10 @@ export class ShareBeat extends QuietBeat {
       this.wantBite = this.wantShare = false;
       return this.serving === 'home' ? this.give() : [];
     }
-    if (event.kind === 'eating' && event.treats >= 2) {
+    if (event.kind === 'eating' && this.stage === 'sharing' && event.treats >= 2) {
       // The narrator counts one pair: only where there is one for each.
       return this.lines.ask(
-        { line: 'share', giveUp: BowlTiming.lineGiveUp, waitsForAudio: false },
+        { line: 'share', giveUp: BowlTiming.lineGiveUp, waitsForAudio: true },
         now,
       );
     }

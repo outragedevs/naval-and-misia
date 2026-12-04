@@ -53,6 +53,25 @@
     },
 
     {
+      "id": "n-yarn-invite",
+      "kind": "speech",
+      "scene": 1,
+      "text": "Spójrz, kłębek! Który kot go złapie?"
+    },
+    {
+      "id": "n-chestnut-invite",
+      "kind": "speech",
+      "scene": null,
+      "text": "Gdzie potoczy się kasztan?"
+    },
+    {
+      "id": "n-chestnut-turn",
+      "kind": "speech",
+      "scene": null,
+      "text": "Spróbujesz z drugim kotem?"
+    },
+
+    {
       "id": "cat-naval-meow",
       "kind": "cat",
       "scene": 1,

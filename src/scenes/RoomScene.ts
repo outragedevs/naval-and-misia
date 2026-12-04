@@ -57,6 +57,8 @@ import {
   shelfFloor,
   shelfSeat,
   windowsill,
+  yarnCentre,
+  yarnStart,
   type DresserStaging,
 } from '../game/props';
 import {
@@ -73,6 +75,7 @@ import {
   type Stance,
   type TurnPart,
 } from '../game/glasses';
+import { narratorHintReply } from '../game/hints';
 import { contactStance, FETCH_POSES, HAND_OVER_POSES, PUSH_POSES } from '../game/heads';
 import {
   atStance,
@@ -181,6 +184,8 @@ import {
   type Side,
 } from '../game/patch';
 import {
+  EVENING_PLAY_SPOTS,
+  EveningPlayBeat,
   GoodNightBeat,
   NightShow,
   placeSpot,
@@ -1088,6 +1093,7 @@ export class RoomScene extends Phaser.Scene {
           this.windowView?.isClosing() !== true &&
           this.keepsake?.isAppearing() !== true,
       ),
+      new EveningPlayBeat(),
     ]);
     this.bumpWalks = new BumpWalks(this.story);
     // The morning's ambience: the room (again) opens with the window closed.
@@ -1111,8 +1117,12 @@ export class RoomScene extends Phaser.Scene {
       }
     }
     this.registry.events.on(LAYOUT_EVENT, this.onLayoutChange);
+    if (KITCHEN_PREVIEW) {
+      this.events.on(Phaser.Scenes.Events.WAKE, this.resumeWalkSounds);
+    }
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.registry.events.off(LAYOUT_EVENT, this.onLayoutChange);
+      this.events.off(Phaser.Scenes.Events.WAKE, this.resumeWalkSounds);
       this.events.off(Phaser.Scenes.Events.RENDER, this.onRender);
       this.input.off(Phaser.Input.Events.POINTER_DOWN, this.onTap);
       this.input.off(Phaser.Input.Events.POINTER_UP, this.onRelease);
@@ -1371,6 +1381,23 @@ export class RoomScene extends Phaser.Scene {
     const helenka = this.helenka;
     for (const effect of effects) {
       switch (effect.kind) {
+        case 'yarn-rock':
+          this.props?.inviteYarn();
+          break;
+        case 'yarn-look': {
+          const companion = this.actor(otherName(this.active));
+          const yarn = yarnCentre(yarnStart(ROOM_LAYOUT));
+          if (companion.lookAt(yarn.x, this.scripted.has(companion.name))) {
+            this.apply(this.story.report({ kind: 'yarn-look-shown' }, this.playClock.now()));
+          }
+          break;
+        }
+        case 'yarn-invite':
+          gameSound.narratorInvites('yarn-invite');
+          break;
+        case 'yarn-invite-end':
+          gameSound.narratorInvitationEnded('yarn-invite');
+          break;
         case 'sound-end':
           if (effect.sound === 'stroke') {
             gameSound.strokeEnded();
@@ -1488,6 +1515,9 @@ export class RoomScene extends Phaser.Scene {
         case 'night-rest':
           this.startRest();
           break;
+        case 'night-wake':
+          this.wakeForEveningPlay(effect.cat);
+          break;
         case 'keepsake-take':
           this.takeKeepsake();
           break;
@@ -1585,10 +1615,21 @@ export class RoomScene extends Phaser.Scene {
           // The fetch's show is over: its turn may end now (STEP_TURN).
           this.turnPartOver('glasses-on');
           break;
-        case 'hint':
+        case 'hint': {
           // Counted only once it was shown; else asked for again later. The
           // last ask is answered at once either way, so the attempt is given
           // up before anything it set going can start.
+          const line = this.hintLine(effect.hint);
+          if (line) {
+            const reply = narratorHintReply(
+              effect,
+              gameSound.narratorHints(line, effect.attempt, effect.final === true),
+            );
+            if (reply) {
+              this.apply(this.story.report(reply, this.playClock.now()));
+            }
+            break;
+          }
           if (this.hint(effect.hint, effect.attempt, effect.final === true)) {
             this.apply(
               this.story.report(
@@ -1605,6 +1646,7 @@ export class RoomScene extends Phaser.Scene {
             );
           }
           break;
+        }
         case 'voice-drop':
           gameSound.dropVoice(effect.voice);
           break;
@@ -1717,10 +1759,22 @@ export class RoomScene extends Phaser.Scene {
     }
   };
 
+  private readonly resumeWalkSounds = (): void => {
+    for (const cat of this.cats) {
+      if (cat.isWalking()) {
+        gameSound.catWalking(cat.name);
+      }
+    }
+  };
+
   private readonly onTap = (pointer: Phaser.Input.Pointer): void => {
     // Only a tap or its primary-click equivalent plays; touch reports button 0.
     if (pointer.button !== 0 || (KITCHEN_PREVIEW && !this.sys.isActive())) {
       return;
+    }
+    const now = this.playClock.now();
+    if (this.story.current().id === 'free-play') {
+      this.apply(this.story.report({ kind: 'free-play-touch' }, now));
     }
     // Every touch-down is a tap of its own, judged against the frame on
     // screen: a resting palm costs at most one stray tap when it lands and
@@ -1752,6 +1806,12 @@ export class RoomScene extends Phaser.Scene {
       doorHit(point, KITCHEN_LAYOUT.livingRoomDoor) &&
       (!painted || painted.depth < KITCHEN_DOOR_DEPTH)
     ) {
+      // Leaving the room ends any press on the box. It may be lifted while
+      // our input is asleep, so settle the loop before it can return.
+      this.comfortFinger = undefined;
+      this.comfortCalm?.();
+      gameSound.roomPaused('kitchen');
+      gameSound.doorOpened();
       this.sys.sleep();
       this.scene.run(SceneKey.Kitchen, { masks: this.masks });
       return;
@@ -1772,7 +1832,7 @@ export class RoomScene extends Phaser.Scene {
     const tap: Tap = {
       result: tapped,
       ...(box && { box: box.kind }),
-      at: this.playClock.now(),
+      at: now,
       predictsBump,
       seq: this.tapSeq,
     };
@@ -2049,6 +2109,12 @@ export class RoomScene extends Phaser.Scene {
         this.props?.tap(prop, action.point, () => {
           this.notice(prop, false, tap.at);
         });
+        if (prop === 'yarn' && this.story.current().id === 'free-play') {
+          const cat = this.actor(this.active);
+          if (cat.isIdle()) {
+            cat.cheer();
+          }
+        }
         return false;
       }
       case 'wait': {
@@ -2675,6 +2741,7 @@ export class RoomScene extends Phaser.Scene {
     const finger = this.comfortFinger;
     const held = (): boolean =>
       finger !== undefined &&
+      this.comfortFinger === finger &&
       finger.press.held({
         id: finger.pointer.id,
         downTime: finger.pointer.downTime,
@@ -2724,6 +2791,7 @@ export class RoomScene extends Phaser.Scene {
           if (this.comfortCalm === calm) {
             this.comfortCalm = undefined;
           }
+          gameSound.comfortPurrEnded();
           this.comeOut(child, hider, landing);
         };
         child.hold('sleep', ComfortTiming.lie, purrOn);
@@ -3311,8 +3379,8 @@ export class RoomScene extends Phaser.Scene {
 
   /**
    * Both cats go to the rug, the child's cat first, and lie down together.
-   * From now on the story has them for good (TapQueue rule 5): whatever they
-   * were on their way to do is dropped, and taps on them are only answered.
+   * The story has them until the child wakes them again (TapQueue rule 5).
+   * They drop any earlier movement tap as they go to the rug.
    */
   private startRest(): void {
     const first = this.actor(this.active);
@@ -3351,12 +3419,30 @@ export class RoomScene extends Phaser.Scene {
         this.claimed.clear();
         this.props?.steadyBox();
         this.apply(this.story.report({ kind: 'cats-asleep' }, this.playClock.now()));
-        // Their turn is over; they stay the story's (scripted, taken over).
+        // Their turn is over; the story keeps them while they sleep.
         for (const sleeper of both) {
           this.turnPartOver(sleeper.name);
         }
       });
     }
+  }
+
+  /** The selected cat and its companion get up with room to walk. */
+  private wakeForEveningPlay(selected: CatName): void {
+    this.active = selected;
+    // The box becomes a toy on the dresser, freeing the windowsill perch.
+    this.keepsake?.makeToy();
+    this.requestStep(CAT_NAMES, () => {
+      // The cats answer taps while their rise finishes. Movement waits until
+      // both are up, so each cat has room to walk past the other.
+      for (const cat of this.cats) {
+        this.waiting.giveBack(cat.name);
+        cat.wake(EVENING_PLAY_SPOTS[cat.name], () => {
+          this.scripted.delete(cat.name);
+          this.turnPartOver(cat.name);
+        });
+      }
+    });
   }
 
   /** The box with two holes is in Mrs Helenka's hands, in front of her. */
@@ -3389,24 +3475,14 @@ export class RoomScene extends Phaser.Scene {
 
   /**
    * A hint while the child has not found the glasses (scene 2), not tapped
-   * the box (scene 4), the sun patch (scene 5) or the bowl (scene 6). Returns whether it was shown now: a cat gives
-   * its look only at rest (on the floor or the windowsill). The narrator's
-   * line waits only for short-lived states; when it cannot be heard now
-   * (audio still locked, no exported audio) it is skipped, so the hints
-   * never stall.
+   * the box (scene 4), the sun patch (scene 5) or the bowl (scene 6). A cat
+   * gives its look only at rest (on the floor or the windowsill).
    */
   private hint(hint: StoryHint, attempt: number, final: boolean): boolean {
-    const line = this.hintLine(hint);
-    // Every kind under one rule (answerHint): the last ask only confirms.
     return answerHint(final, {
-      begun: () =>
-        line !== undefined
-          ? // The narrator's line has begun only once its voice has started
-            // (availability.ts); the confirm-only ask asks for nothing new.
-            gameSound.narratorHints(line, attempt, true) === 'played'
-          : this.hintBegun?.hint === hint && this.hintBegun.attempt === attempt,
+      begun: () => this.hintBegun?.hint === hint && this.hintBegun.attempt === attempt,
       start: () => {
-        const shown = this.startHint(hint, attempt);
+        const shown = this.startHint(hint);
         if (shown) {
           this.hintBegun = { hint, attempt };
         }
@@ -3439,11 +3515,7 @@ export class RoomScene extends Phaser.Scene {
   }
 
   /** Starts a hint now if it can be shown; returns whether it was. */
-  private startHint(hint: StoryHint, attempt: number): boolean {
-    const line = this.hintLine(hint);
-    if (line !== undefined) {
-      return gameSound.narratorHints(line, attempt) !== 'later';
-    }
+  private startHint(hint: StoryHint): boolean {
     switch (hint) {
       case 'wiggle': {
         const shown = this.dresser?.wiggle() ?? false;

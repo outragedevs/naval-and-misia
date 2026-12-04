@@ -13,8 +13,8 @@ negotiable; every feature, scene and line of dialogue must follow them.
 5. **No on-screen text.** Only a narrator speaks, briefly and rarely.
    Characters do not speak words: cats meow and purr, humans mumble.
 6. **Mischief is welcome.** Cat mischief is allowed and fun; nobody scolds.
-7. **Short sessions with a natural end.** A session lasts 5–10 minutes and ends
-   on its own: the day ends, the cats go to sleep.
+7. **Short sessions with a natural end.** After 5–10 minutes the day ends
+   quietly and the cats go to sleep. A tap on a sleeping cat resumes play.
 8. **Teach by doing, not by lecturing.** Empathy, sharing, attentiveness and
    caring are experienced, never explained.
 9. **Tap only.** Large touch targets. Holding a finger may enrich an
