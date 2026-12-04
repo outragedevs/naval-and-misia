@@ -99,9 +99,10 @@ cat or a prop; transparent parts of a drawing never count. Only off all art do
 the generous margins around cats, then props, apply, and then the floor. Taps
 during a reaction are kept or pass softly; nothing can get stuck.
 
-## Kitchen prototype
+## Kitchen
 
-The [kitchen preview](https://i.shr.al/kuchnia/) opens in the living room.
+The [full game](https://i.shr.al/) and the
+[kitchen preview](https://i.shr.al/kuchnia/) open in the living room.
 Tap the open doorway to visit the kitchen.
 Tap Naval or Misia, then tap a spot on the floor to walk there.
 Tap the kitchen worktop to jump up with the selected cat, then tap the floor
@@ -109,11 +110,13 @@ to jump down. There is room for both cats on the worktop.
 To roll the chestnut, tap a cat and then the chestnut. Choose the other cat
 and tap the chestnut again to keep playing.
 Use the kitchen doorway to resume the living room where you left it.
-The preview uses the same exported audio as the main game. The narrator
-finishes the current line over taps and sound effects.
+The narrator finishes the current line over taps and sound effects.
 
-Run `BASE_PATH=/kuchnia/ npm run dev` and open `/kuchnia/` locally,
-or build for that path with `BASE_PATH=/kuchnia/ npm run build`.
+Run `npm run build:full` to build the full game for the origin root. It
+includes the kitchen and uses the existing local keepsake from the living room.
+Run `BASE_PATH=/kuchnia/ npm run dev` and open `/kuchnia/` locally, or build
+for that path with `BASE_PATH=/kuchnia/ npm run build`. The preview remembers
+the keepsake only until the page closes or reloads.
 
 ## Target devices
 
@@ -156,17 +159,18 @@ To build for a sub-path, set `BASE_PATH`, for example
 
 ## Scripts
 
-| Script                 | Purpose                                            |
-| ---------------------- | -------------------------------------------------- |
-| `npm run dev`          | Start the Vite dev server                          |
-| `npm run build`        | Type-check and build the production bundle         |
-| `npm run preview`      | Serve the production bundle locally                |
-| `npm run typecheck`    | Run the TypeScript compiler without emitting files |
-| `npm run lint`         | Lint with oxlint, including type-aware rules       |
-| `npm run format`       | Format all files with Prettier                     |
-| `npm run format:check` | Check formatting                                   |
-| `npm test`             | Run unit tests with Vitest                         |
-| `npm run test:e2e`     | Build, serve and smoke-test with Playwright        |
+| Script                 | Purpose                                             |
+| ---------------------- | --------------------------------------------------- |
+| `npm run dev`          | Start the Vite dev server                           |
+| `npm run build`        | Type-check and build the living-room bundle         |
+| `npm run build:full`   | Type-check and build both rooms for the origin root |
+| `npm run preview`      | Serve the production bundle locally                 |
+| `npm run typecheck`    | Run the TypeScript compiler without emitting files  |
+| `npm run lint`         | Lint with oxlint, including type-aware rules        |
+| `npm run format`       | Format all files with Prettier                      |
+| `npm run format:check` | Check formatting                                    |
+| `npm test`             | Run unit tests with Vitest                          |
+| `npm run test:e2e`     | Build, serve and smoke-test with Playwright         |
 
 The exported sound is private and not in the repository, so CI and a clean
 checkout test a silent game, while a machine with `public/audio/` tests it

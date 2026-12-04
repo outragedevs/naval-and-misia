@@ -102,3 +102,14 @@ For each character the export script writes, under
 ## Free tools only
 
 Hand-written SVG, resvg, ImageMagick, ffmpeg and python3 (standard library).
+
+Use Blender selectively when it helps the artist achieve a specific result,
+such as coordinating a cat's paws, body and tail through a jump. For simple
+motions that the existing rig already supports, animate the rig in Phaser.
+Judge the result in the game's camera at phone size.
+
+For the standalone [box jump comparison](../../preview/jump/README.md), the
+project owner requested a Blender take of Naval jumping into the box. The
+artist animates the existing illustrated parts in Blender and packs the
+rendered frames with Pillow for playback in Phaser. The editable scene and
+reproduction instructions live in [art/cats/blender-jump](../../art/cats/blender-jump/README.md).

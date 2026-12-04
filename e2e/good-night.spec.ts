@@ -10,7 +10,7 @@ import {
   type Route,
 } from '@playwright/test';
 import kitchenLayout from '../art/kitchen/layout.json' with { type: 'json' };
-import { E2E_OUT_DIR, KITCHEN_PATH } from '../playwright.config';
+import { E2E_FULL_GAME_DIR, E2E_OUT_DIR, KITCHEN_PATH } from '../playwright.config';
 import { LATE_LIGHT_SETTLED, LATE_LIGHT_WARMED, LATE_LOAD_TIMEOUT } from '../src/scenes/late-svg';
 import { BOWL_ROW, longestBowlWait } from '../src/game/bowl';
 import { KEEPSAKE_KEY } from '../src/game/keepsake';
@@ -79,6 +79,18 @@ const activities = (state: RoomState): string[] => state.cats.map(({ activity })
 async function tapSleeper(game: Opened, name: 'naval' | 'misia'): Promise<void> {
   const { x, y } = SLEEP_SPOTS[name];
   await game.tap({ x, y: y - 30 });
+}
+
+/** Goes through both doors using the room's art coordinates. */
+async function visitKitchen(page: Page, game: Opened): Promise<void> {
+  const { livingRoomDoor, kitchenDoor } = kitchenLayout;
+  const kitchenActive = () => page.evaluate(() => window.e2eRoom?.scene.isActive('Kitchen'));
+  await game.tap({ x: livingRoomDoor.x + livingRoomDoor.width / 2, y: livingRoomDoor.y + 250 });
+  await page.clock.runFor(90);
+  expect(await kitchenActive()).toBe(true);
+  await game.tap({ x: kitchenDoor.x + kitchenDoor.width / 2, y: kitchenDoor.y + 260 });
+  await page.clock.runFor(90);
+  expect(await kitchenActive()).toBe(false);
 }
 
 /** The room as it stays after the good night. */
@@ -446,19 +458,7 @@ test.describe('scene 7: good night', () => {
     await until(page, gone, DUSK_MAX + ASLEEP_MAX + GONE_MAX, 500);
     await expectNight(page);
 
-    const visit = async (): Promise<void> => {
-      const { livingRoomDoor, kitchenDoor } = kitchenLayout;
-      const kitchenActive = () =>
-        page.evaluate(() => window.e2eRoom?.scene.isActive('Kitchen') === true);
-      await game.tap({ x: livingRoomDoor.x + livingRoomDoor.width / 2, y: livingRoomDoor.y + 250 });
-      await page.clock.runFor(90);
-      expect(await kitchenActive()).toBe(true);
-      await game.tap({ x: kitchenDoor.x + kitchenDoor.width / 2, y: kitchenDoor.y + 260 });
-      await page.clock.runFor(90);
-      expect(await kitchenActive()).toBe(false);
-    };
-
-    await visit();
+    await visitKitchen(page, game);
     await expectNight(page);
     await tapSleeper(game, 'misia');
     // A floor tap during the rise is carried out once both cats are up.
@@ -470,11 +470,33 @@ test.describe('scene 7: good night', () => {
       8_000,
     );
     expect(playing).toMatchObject({ active: 'misia', light: 'evening', keepsake: 'toy' });
-    await visit();
+    await visitKitchen(page, game);
     await game.tap({ x: 1_300, y: FLOOR.y });
     await until(page, (state) => resting(state) && catIn(state, 'misia').at.x === 1_300, 8_000);
     expect(await remembered(page)).toBeNull();
     expect(game.problems).toEqual([]);
+  });
+
+  test('the full game remembers the box after visiting the kitchen and reloading', async ({
+    page,
+  }) => {
+    const host = await startHost(
+      fileURLToPath(new URL(`../${E2E_FULL_GAME_DIR}`, import.meta.url)),
+    );
+    try {
+      const game = await openAt(page, 'good-night', { origin: host.url });
+      expect(await remembered(page)).toBeNull();
+      await until(page, gone, DUSK_MAX + ASLEEP_MAX + GONE_MAX, 500);
+      await expectNight(page);
+      await visitKitchen(page, game);
+      expect(await remembered(page)).toBe('1');
+      await page.reload();
+      await freshRoom(page);
+      expect(await roomState(page)).toMatchObject({ keepsake: 'toy', light: 'morning' });
+      expect(game.problems).toEqual([]);
+    } finally {
+      await host.close();
+    }
   });
 
   test('goes on from scene 6 to the end state with no tap at all', async ({ page }) => {

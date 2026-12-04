@@ -2,7 +2,7 @@ import Phaser from 'phaser';
 import { BootScene } from '../scenes/BootScene';
 import { KitchenScene } from '../scenes/KitchenScene';
 import { RoomScene } from '../scenes/RoomScene';
-import { KITCHEN_PREVIEW } from './kitchen';
+import { KITCHEN_ENABLED } from './kitchen';
 import type { Layout } from './layout';
 
 /**
@@ -73,6 +73,6 @@ export function createGameConfig(
       powerPreference: 'low-power',
       maxTextures: MAX_TEXTURES,
     },
-    scene: KITCHEN_PREVIEW ? [BootScene, RoomScene, KitchenScene] : [BootScene, RoomScene],
+    scene: KITCHEN_ENABLED ? [BootScene, RoomScene, KitchenScene] : [BootScene, RoomScene],
   };
 }
