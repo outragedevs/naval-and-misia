@@ -10,6 +10,11 @@ export default defineConfig({
   envDir: false,
   publicDir: false,
   server: { fs: { deny: DEV_FS_DENY } },
+  resolve: {
+    alias: {
+      'virtual:room-shelf': `${fileURLToPath(new URL('../../art/room/props/shelf.svg', import.meta.url))}?no-inline`,
+    },
+  },
   plugins: [
     {
       name: 'jump-preview-without-audio',
