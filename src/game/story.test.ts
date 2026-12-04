@@ -397,6 +397,8 @@ const TABLE: readonly {
   { tap: prop('windowsill'), cats: REST, action: 'climb', thing: 'sill' },
   { tap: prop('windowsill'), cats: NAVAL_ON_SILL, action: 'react', thing: 'sill' },
   { tap: prop('windowsill'), cats: NAVAL_IN_AIR, action: 'wait', thing: 'sill' },
+  { tap: prop('shelf'), cats: REST, action: 'none', thing: 'shelf' },
+  { tap: prop('shelf'), cats: NAVAL_ON_SILL, action: 'perch-jump', thing: 'shelf' },
   { tap: { kind: 'cat', cat: 'naval' }, cats: NAVAL_ON_SILL, action: 'react', thing: 'sill' },
   { tap: { kind: 'cat', cat: 'naval' }, cats: NAVAL_IN_AIR, action: 'react', thing: 'sill' },
   {
@@ -450,12 +452,19 @@ const TAP_KINDS: Record<TapResult['kind'], true> = {
   floor: true,
   none: true,
 };
-const PROPS: Record<PropId, true> = { yarn: true, cup: true, box: true, windowsill: true };
+const PROPS: Record<PropId, true> = {
+  yarn: true,
+  cup: true,
+  box: true,
+  windowsill: true,
+  shelf: true,
+};
 const ACTION_KINDS: Record<TapAction['kind'], true> = {
   react: true,
   walk: true,
   climb: true,
   'box-enter': true,
+  'perch-jump': true,
   descend: true,
   prop: true,
   wait: true,

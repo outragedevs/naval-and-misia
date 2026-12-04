@@ -27,7 +27,7 @@ import {
 } from './play';
 
 /** Things the child does in free play that count towards the story's pacing. */
-export type Interaction = 'yarn' | 'cup' | 'box' | 'sill' | 'headbump';
+export type Interaction = 'yarn' | 'cup' | 'box' | 'sill' | 'shelf' | 'headbump';
 
 /**
  * The countable thing a tap went to, by what the finger hit, whatever the tap
@@ -70,6 +70,8 @@ export function tappedThing(
           return 'cup';
         case 'box':
           return 'box';
+        case 'shelf':
+          return 'shelf';
         case 'windowsill':
           return 'sill';
       }
@@ -78,8 +80,11 @@ export function tappedThing(
       if (cats[tap.cat].onSill === true) {
         return 'sill';
       }
-      if (cats[tap.cat].onBox === true) {
+      if (cats[tap.cat].onBox === true || cats[tap.cat].elevated === 'box-top') {
         return 'box';
+      }
+      if (cats[tap.cat].elevated === 'shelf') {
+        return 'shelf';
       }
       return tap.cat === otherCat(active) ? 'headbump' : undefined;
     case 'floor':
@@ -127,6 +132,7 @@ function endsInHeadbump(
     case 'react':
     case 'climb':
     case 'box-enter':
+    case 'perch-jump':
     case 'prop':
     case 'none':
       return false;

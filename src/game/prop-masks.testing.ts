@@ -39,6 +39,7 @@ function standIn(name: (typeof HIT_DRAWINGS)[number]) {
     case 'box':
     case 'box-front':
     case 'windowsill':
+    case 'shelf':
     case 'dresser-front':
     case 'basket':
     case 'glasses-peek':

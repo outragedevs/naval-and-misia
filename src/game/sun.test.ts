@@ -24,7 +24,7 @@ import {
   type Point,
 } from './play';
 import { planStep } from './step-walk';
-import { frontProps, propRect } from './props';
+import { boxTopSeat, frontProps, propRect } from './props';
 import { blendPoses, resolvePose, type PoseState } from './rig';
 import { drawnParts, paintedBounds } from './shape';
 import { QuietBeat, Story, type StoryEffect, type StoryHint, type StoryTap } from './story';
@@ -309,6 +309,23 @@ describe('scene 3: where things are', () => {
       const seat = boxSeat(ROOM_LAYOUT, cat);
       expect(jumpPoint(launch, seat, boxJumpLift(launch, seat, rim), 0.75).y).toBeLessThan(rim);
     }
+  });
+
+  it.each([550, 575])('approaches the roof from the side with a companion at x=%i', (x) => {
+    const area = AREAS.naval;
+    const front = boxLaunch(ROOM_LAYOUT, area).at;
+    const roof = boxTopSeat(ROOM_LAYOUT);
+    const from = { x: 900, y: 800 };
+    const other = { x, y: 800 };
+    expect(boxApproach(from, front, other, area)).toBeUndefined();
+    const route = boxApproach(from, front, other, area, roof);
+    const launch = route?.points.at(-1);
+    if (!launch) {
+      throw new Error('no clear route beside the box');
+    }
+    expect(route?.reached).toBe(true);
+    expect(launch.x).toBeGreaterThanOrEqual(other.x + MIN_CAT_GAP);
+    expect(tooClose(launch, other)).toBe(false);
   });
 
   it('jumps into the box only from right in front of it: else it waits for the other cat', () => {

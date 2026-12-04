@@ -4106,6 +4106,12 @@ const layoutBoxFront = (() => {
 
 /** Art points and areas of scenes 3 and 4 (layout.json `box`, `window-sash-*`, `sun-patch`). */
 const SunProbe = {
+  /** The roof's thin painted surface, and the finger margin just above it. */
+  boxTop: { x: 510, y: 485 },
+  aboveBoxTop: { x: 580, y: 464 },
+  /** Exposed shelf to the right of both the cup and a perched cat. */
+  shelf: { x: 664, y: 346 },
+  aboveShelf: { x: 685, y: 320 },
   /** The right wall of the cardboard box, clear of a cat hiding inside: a tap on the box. */
   boxWall: { x: 600, y: 560 },
   /** The box's opening, where the hiding companion shows. */
@@ -4311,6 +4317,70 @@ async function timeUntilGust(page: Page): Promise<number> {
   });
 }
 
+test.describe('perch jumps on a phone', () => {
+  const phone = viewports[0] ?? { width: 375, height: 667 };
+  test.use({ hasTouch: true, isMobile: true, deviceScaleFactor: 3, viewport: phone });
+
+  for (const cat of ['naval', 'misia'] as const) {
+    test(`${cat} jumps directly to the cup shelf and comes back down`, async ({ page }) => {
+      const problems = watchErrors(page);
+      const canvas = await openGame(page, phone, { stepped: true });
+      const view = artView(phone);
+      await wakeCats(page, canvas, view);
+      const look = framed(page, canvas, view);
+      const tap = (point: { x: number; y: number }) => touchArt(page, canvas, view, point);
+      const other = cat === 'naval' ? 'misia' : 'naval';
+      const theirStart = await groundOf(page, other);
+      if (cat === 'misia') {
+        await tap(Probe.misiaTorso);
+      }
+
+      const from = cat === 'naval' ? 'box-top' : 'sill';
+      const perched = (state: SunState, perch: string) =>
+        state.cats.some(
+          (actor) =>
+            actor.name === cat &&
+            actor.perch === perch &&
+            actor.rest === 'sit' &&
+            (actor.activity === 'idle' || actor.activity === 'fidgeting'),
+        );
+      await tap(cat === 'naval' ? SunProbe.aboveBoxTop : Probe.sill);
+      await advanceUntil(page, (state) => perched(state, from), WALK_DONE);
+      const launch = await groundOf(page, cat);
+      if (from === 'box-top') {
+        expect(launch).toEqual({ x: 471, y: 485 });
+      }
+      await tap(cat === 'naval' ? SunProbe.shelf : SunProbe.aboveShelf);
+      expect(await turnState(page, cat)).toMatchObject({ activity: 'jumping', perch: 'shelf' });
+      expect(await groundOf(page, cat)).toEqual(launch);
+      await advanceUntil(page, (state) => perched(state, 'shelf'), 2_000, 100);
+      expect(await groundOf(page, cat)).toEqual({ x: 482, y: 340 });
+
+      // The upright cup still takes taps on its painted body beside the cat.
+      const [upright = 0] = await look([{ area: Probe.cupOnShelf, matches: isCup }]);
+      expect(upright).toBeGreaterThan(10);
+      const beforeCup = (await soundEvents(page)).length;
+      await tap({ x: 577, y: 303 });
+      await advance(page, 1_600);
+      expect((await soundEvents(page)).slice(beforeCup).map(({ type }) => type)).toContain(
+        'cup-fall',
+      );
+      const [leftOnShelf = 1] = await look([{ area: Probe.cupOnShelf, matches: isCup }]);
+      expect(leftOnShelf).toBe(0);
+      expect(perched(await sunState(page), 'shelf')).toBe(true);
+
+      const exit = { x: 844, y: 858 };
+      await tap(exit);
+      expect(await turnState(page, cat)).toMatchObject({ activity: 'jumping', perch: 'floor' });
+      await advance(page, WALK_DONE);
+      const landed = await groundOf(page, cat);
+      expect(Math.hypot(landed.x - exit.x, landed.y - exit.y)).toBeLessThan(5);
+      expect(await groundOf(page, other)).toEqual(theirStart);
+      expect(problems).toEqual([]);
+    });
+  }
+});
+
 test.describe('scenes 3 and 4: sun and gust, comforting', () => {
   const viewport = viewports[2] ?? { width: 1280, height: 800 };
 
@@ -4372,6 +4442,49 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
     }
 
     expect(problems).toEqual([]);
+  });
+
+  test('the cat on the box roof comes down around the scared companion', async ({ page }) => {
+    const { canvas, view } = await openAtSun(page, viewport);
+    const tap = (point: { x: number; y: number }) => tapArt(page, canvas, view, point);
+    const select = async (name: 'naval' | 'misia') => {
+      const { x, y } = await groundOf(page, name);
+      await tap({ x, y: y - 85 });
+      expect((await sunState(page)).active).toBe(name);
+    };
+    // Misia stays in the way while scared; Naval cannot ask her to move first.
+    await tap({ x: 1300, y: 865 });
+    await advance(page, 3900);
+    await select('misia');
+    await tap({ x: 650, y: 736 });
+    await advance(page, 3900);
+    const companion = await groundOf(page, 'misia');
+    expect(companion.x).toBeCloseTo(650, 0);
+    expect(companion.y).toBeCloseTo(736, 0);
+    await select('naval');
+    await tap(SunProbe.boxTop);
+    const onRoof = await advanceUntil(
+      page,
+      (state) => navalIn(state)?.perch === 'box-top' && navalIn(state)?.activity === 'idle',
+      6_000,
+      80,
+    );
+    expect(onRoof.stage).not.toBe('hiding');
+    await advanceUntil(
+      page,
+      (state) =>
+        state.stage === 'hiding' &&
+        navalIn(state)?.activity === 'jumping' &&
+        navalIn(state)?.perch === 'floor',
+      SCENE_3_MAX,
+      80,
+    );
+    expect(await groundOf(page, 'misia')).toEqual(companion);
+    const hidden = await advanceUntil(page, (state) => state.beat === 'comforting', SCENE_3_MAX);
+    expect(navalIn(hidden)?.perch).toBe('floor');
+    expect(hidden.cats.find((cat) => cat.name === 'misia')?.perch).toBe('box');
+    await tapArt(page, canvas, view, SunProbe.boxOpeningTap);
+    await advanceUntil(page, freePlayAgain, COMFORT_MAX);
   });
 
   test('scene 4: one tap on the box comforts the companion; free play goes on', async ({
@@ -4452,13 +4565,22 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
       const heard = (await soundEvents(page)).length;
 
       if (cat === 'naval') {
+        // The exposed roof does not ask the cat inside to come out or steal selection.
+        await tapArt(page, canvas, view, { x: otherBefore.x, y: otherBefore.y - 85 });
+        expect((await sunState(page)).active).toBe(other);
+        await tapArt(page, canvas, view, { x: 600, y: 486 });
+        const roofBlocked = await sunState(page);
+        expect(roofBlocked.active).toBe(other);
+        expect(seated(roofBlocked)).toBe(true);
         await tapArt(page, canvas, view, SunProbe.boxWall);
         await advanceUntil(page, (state) => at(state)?.activity === 'jumping', 2_000, 50);
         expect(await jumpCues(heard)).toEqual(['jump']);
-        // The departing cat still reserves the box. Quick taps on its wall
-        // and opening neither wobble the box nor queue another visit.
+        // The departing cat still reserves the box, roof included. Quick taps
+        // neither wobble the box nor queue another visit.
         await tapArt(page, canvas, view, SunProbe.boxWall);
         await tapOpening();
+        await tapArt(page, canvas, view, { x: 600, y: 486 });
+        expect((await turnState(page, 'naval')).queued).toBeUndefined();
         await advance(page, 100);
         expect(at(await sunState(page))?.activity).toBe('jumping');
         expect((await boxTailState(page)).visible).toBe(false);
