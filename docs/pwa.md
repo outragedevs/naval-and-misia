@@ -7,16 +7,16 @@ host (design principle 10).
 
 ## Pieces
 
-| Piece                                                 | Where                                        |
-| ----------------------------------------------------- | -------------------------------------------- |
-| Web app manifest (name, colours, icons)               | `src/pwa/manifest.ts`                        |
-| Service worker                                        | `src/pwa/sw.ts`                              |
-| Precache list, cache names, hash check, Range answers | `src/pwa/precache.ts`, `src/pwa/range.ts`    |
-| Request routing (which strategy per request)          | `src/pwa/route.ts`                           |
-| Answering requests (cache, network, refill)           | `src/pwa/serve.ts`                           |
-| Registration and hand-over (production builds only)   | `src/pwa/register.ts`, `src/pwa/handover.ts` |
-| Build glue                                            | `pwaPlugin` in `vite.config.ts`              |
-| Icons, favicon, iOS meta tags                         | `index.html`, `art/icon/export/`             |
+| Piece                                                   | Where                                                              |
+| ------------------------------------------------------- | ------------------------------------------------------------------ |
+| Web app manifest (name, colours, icons)                 | `src/pwa/manifest.ts`                                              |
+| Service worker                                          | `src/pwa/sw.ts`                                                    |
+| Precache list, cache names, hash check, Range answers   | `src/pwa/precache.ts`, `src/pwa/range.ts`                          |
+| Request routing (which strategy per request)            | `src/pwa/route.ts`                                                 |
+| Answering requests (cache, network, refill)             | `src/pwa/serve.ts`                                                 |
+| Version check, registration and hand-over (builds only) | `src/pwa/register.ts`, `src/pwa/handover.ts`, `src/pwa/release.ts` |
+| Build glue                                              | `pwaPlugin` in `vite.config.ts`                                    |
+| Icons, favicon, iOS meta tags                           | `index.html`, `art/icon/export/`                                   |
 
 The icons come from the `artist` role (`art/icon/`). The build copies them
 unchanged into `assets/` with hashed names; nothing is resized or redrawn.
@@ -33,14 +33,17 @@ unchanged into `assets/` with hashed names; nothing is resized or redrawn.
    each rebuild of `vite build --watch`), lists the files this build wrote (the bundle:
    chunks, `index.html`, the icons, the manifest; and the copied public
    folder, listed by Vite's own copy rules, so a symlink in `public/` counts
-   as the file it points to), without `sw.js`, source maps and dotfiles, hashes each file
+   as the file it points to), without worker scripts, `version.json`, source maps and dotfiles, hashes each file
    (SHA-256) and injects the list of paths with their hashes and a version (a
    hash over all paths, their contents and the worker code itself as
    emitted, before the injection) into `sw.js`. The version names the cache,
    so no two different worker scripts ever share a cache; the same inputs
    always give the same version. The output directory is
    never scanned: files that already lie there, for example another deploy in
-   `other/`, never enter the list.
+   `other/`, never enter the list;
+4. writes that same verified worker script under `sw-<version>.js`, then
+   writes `version.json` with that version. Each output goes next to
+   `index.html`. The two worker URLs support the same registration scope.
 
 All URLs in the manifest are relative (`start_url` and `scope` are `./`), so
 the same build works at `/` and under a sub-path (`BASE_PATH`, or `vite build --base`, e.g. GitHub
@@ -54,10 +57,9 @@ is the resolved `start_url`, i.e. the deploy root (`https://host/other/` for a
 (`allowImportingTsExtensions` in `tsconfig.node.json`), so the config also
 loads with Vite's native config loader (`vite build --configLoader native`).
 
-`sw.js` must be a classic script with no imports: the build fails if it is
-not. Code shared by the page and the worker would be split into a common
-chunk, so `register.ts` imports only `handover.ts`, which the worker never
-imports.
+`sw.js` must be a classic script with no imports. The build checks this before
+writing the two worker files. The page and worker have separate modules so
+Vite keeps the entire worker in that script.
 
 ## How the worker answers
 
@@ -74,7 +76,8 @@ imports.
   (for example a host that answers a missing file with `index.html` and
   status `200`), the install fails and the previous version stays in charge.
   A file is checked before it is stored, so wrong contents never reach the
-  cache. Scripts (`.js`, `.mjs`) must also arrive with a JavaScript
+  cache. The version in a versioned worker's URL must match its precache
+  manifest. Scripts (`.js`, `.mjs`) must also arrive with a JavaScript
   content type and the page with `text/html`, else the install fails and a
   refill does not store them: the browser refuses a module with the wrong
   type even when the bytes are right. Every file is fetched and checked
@@ -235,7 +238,8 @@ still runs, only not offline.
 The cache only ever holds this version's precached files, each a complete
 (`200`), same-origin, unredirected response whose contents match the build's
 hash, so an error page, a fallback page or a partial response never ends up in
-it. Requests to other hosts, other methods and `sw.js` itself are not handled.
+it. Requests to other hosts, other methods, `sw.js` and the release marker
+are passed through to the network.
 
 ## Where to deploy
 
@@ -248,6 +252,21 @@ up the cleanup (only game pages need a record), and its requests inside the
 scope go through the worker (its own files are not in the precache, so they
 come from the network).
 
+Publish `version.json` with the rest of each build. When deploying files
+individually, publish it after the assets, entry page and worker scripts.
+Serve it with `Cache-Control: no-store` where the host permits this. The page
+also adds a fresh query value to every check so a CDN which keys its cache
+by query serves the current marker. Keep `sw.js` fresh during migration for
+visitors with a pre-versioning install. Those visitors need the legacy
+worker URL to receive the first version-aware build.
+
+To roll back, republish a complete earlier versioned release and publish its
+`version.json` last. To restore game content from before versioning, build
+that content with the current version-aware page and worker. If the marker
+disappears during a deployment, installed games keep their verified release.
+The files at `index.html` and `sw.js` can still agree with each other while a
+CDN serves old content, so they cannot signal a rollback by themselves.
+
 ## Updates
 
 Every deployed version takes over by itself, without closing a tab or the app:
@@ -255,16 +274,29 @@ once a new build is completely downloaded and checked, its worker takes over
 at once, whatever is open and whatever records exist. A running game is kept
 safe by keeping and finding its files, never by making the new build wait.
 
-1. On every start, and whenever the page becomes visible again (a
-   home-screen app often resumes instead of starting), the page asks the
-   browser to check for a new `sw.js` (`registration.update()`; the browser
-   also checks on navigations). `sw.js` is fetched past the HTTP cache
-   (`updateViaCache: 'none'`), and the build changes its bytes whenever any
-   file changes, because the precache list with its hashes is inside it.
-2. A new `sw.js` installs in the background: it fetches and hash-checks the
-   complete new build into a new cache. If any file is missing or different
-   (a rollout still in progress), the install fails, nothing changes, the
-   page is not reloaded, and the next start tries again.
+1. On every online start or reload, the page fetches its own scope's
+   `version.json` with `cache: 'no-store'` and a fresh query value. It also
+   checks in the background when the page becomes visible again. An
+   unchanged version uses the existing registration and cache. When the
+   marker names a new release, the page registers `sw-<version>.js` for the
+   same scope with `updateViaCache: 'none'`. A distinct worker path reaches
+   the new release even if the CDN still serves an older copy of `sw.js`.
+   The page requests worker updates only when it reads a valid marker.
+   A first visit can play online while it waits for a future check to find
+   a marker. Browsers can still check existing fixed-URL installations
+   independently, so the migration requires a current `sw.js`.
+2. The new worker fetches and hash-checks the complete build into a new
+   cache. Before taking over it asks for a fresh marker, including when
+   the browser fetched it from the legacy URL. If a file is missing or
+   different, or the host no longer advertises this build, the previous
+   worker stays active and the next start checks again.
+   During a returning visit the game waits for a successful hand-over before
+   enabling taps or starting the story. It starts from the verified cache
+   if the marker is unavailable (3-second request limit), the install
+   fails, or the startup check exceeds 20 seconds. An offline start and an
+   initial visit without this deploy's worker can begin immediately. When
+   the game has to wait longer than 300 ms, it shows the app icon until
+   gameplay starts.
 3. Once the new build is completely stored, the new worker calls
    `skipWaiting()` and normally activates at once. Chromium sometimes loses
    that call under load: the worker then stays installed and waiting until
@@ -289,41 +321,31 @@ safe by keeping and finding its files, never by making the new build wait.
    `mousedown` since it loaded, and the cats still sleep: the story can also
    start by itself, after its hints) reloads once on its own when
    its controller changes from this deploy's own worker to a newer one, and
-   opens in the new build. A first install taking control is not a change of
-   build, also when the page was controlled before by another deploy's worker
-   whose scope covers it (the root deploy's, for a page under `/other/`).
+   opens in the new build. When another deploy's worker covers the page
+   (the root deploy's worker for a page under `/other/`), this deploy's
+   worker can claim it without reloading it.
    An update can also finish between the fetch of the page's HTML and the
    start of its script (another tab or the browser ran it); then no
    `controllerchange` reaches the page. So at its start, and when its
    worker changes, the page asks its worker a question
    (`naval-i-misia:build?`, answered on a `MessageChannel`); the answer says whether the page's record
    names an older build, and if so it reloads the same way (once, only if
-   untouched). Without an answer within 2 seconds nothing happens. The game opens with
-   sleeping cats waiting for a first tap, so this happens in that opening
-   moment. Taps that arrive while the page is reloading are kept from the
-   game. A page in play is never reloaded: it takes the new build at its next
-   reload or start, which then needs no extra reload, because the new worker
-   is already in charge.
+   untouched). Without an answer within 2 seconds the page proceeds without
+   one. Taps during the startup check or hand-over cannot start play in the
+   cached build. A page already in play keeps its current build when a
+   background check activates an update. The new worker serves the new build
+   on the next reload or start.
 5. No loop: the page marks its automatic reload in `sessionStorage` (one key,
    `naval-i-misia:auto-reload`, removed by the next load), and a page loaded
    by an automatic reload never reloads on its own again. So there is at
    most one automatic reload per load the user started, even on a host that
-   serves a different `sw.js` on every request. Where `sessionStorage`
+   reports a different version on every check. Where `sessionStorage`
    cannot be used, the page never reloads on its own; it takes the new build
    at its next start.
 
-So, online, a returning visitor whose cached build is older than the
-host's sees the cached build start at once and, as soon as the new build is
-downloaded and verified (the time one full download takes), one automatic
-reload into the new build. If the child taps first, this visit stays on the
-cached build and the next reload or start opens the new one directly. A
-plain reload of an open page behaves the same as a start. Offline, the cached
-build starts and nothing changes until a start that is online.
-
-The start never waits for the network: the entry page always comes from the
-cache (see How the worker answers), so a stalled or slow host cannot hold up
-the start at all; it can only delay the hand-over to the moment the new build
-is completely downloaded.
+The entry page still comes from the cache. An unchanged release needs only
+the small marker request and a local reply from the worker before play.
+A new release takes one verified download and one automatic navigation.
 
 Why this is safe although earlier versions avoided `skipWaiting()` on
 purpose: a new worker that activates under a running game used to mean
@@ -336,10 +358,10 @@ other caches, and the previous build's cache, every cache an open page uses
 and, while any open page is unknown, every cache stays. What it costs: the
 previous build's cache stays on the device until the next build takes over.
 
-The first deploy of this hand-over, over a worker without any page records,
-takes over at once like every other one. Only the old page itself does not
-know how to reload: it shows the new build after one reload or reopening,
-without closing a tab.
+The first release with version checking still supplies the legacy `sw.js`.
+Its build answer identifies that release when installed at the legacy URL.
+A matching marker moves the registration to the versioned URL in the
+background. The game keeps the same verified cache and does not reload.
 
 Known limits of this design:
 
@@ -357,9 +379,10 @@ Known limits of this design:
   is kept for a day, but its cache only as the previous generation.
 - A page in play keeps its build until its next reload or start, also when an
   installed app is resumed from the background mid-play.
-- If the child taps before the new build is downloaded, that visit stays on
-  the old build. Where `sessionStorage` cannot be used, no page reloads on its
-  own.
+- If an update exceeds the startup budget, play can start with the cached
+  build while the install finishes. A later reload uses the new build once
+  it activates. Where `sessionStorage` cannot be used, automatic reloads are
+  disabled.
 - If the browser evicts an old cache, its open page falls back to the network,
   where the old files may be gone.
 - Two overlapping updates: a cleanup can delete the cache that a rollback is
@@ -393,7 +416,8 @@ what the build wrote, not from a scan of the output directory.
   `audio/` (the shape the build's sound check accepts, see
   docs/sound/sound-guide.md), and checks that the precache list has the page,
   bundles, icons, manifest, the audio and other public files (also
-  `sounds/meow#2.mp3`) but nothing of `other/`. Two smaller builds check that
+  `sounds/meow#2.mp3`) but nothing of `other/`. It verifies both worker
+  URLs have the same script and the marker names their build. Two smaller builds check that
   a symlinked public file is listed (skipped where the system refuses to
   create symlinks, e.g. Windows without that right) and that the list lands
   in the `sw.js` that was written when `build.rolldownOptions.output.dir`
@@ -449,6 +473,16 @@ what the build wrote, not from a scan of the output directory.
   - the same in one cold start of a persistent browser profile (an installed
     app started from the home screen);
   - a reload of an open game in play lands in the new build;
+  - a touch-screen reload reaches the new build even when the host still
+    serves old bytes at `sw.js`, including for a deploy in `/other/`. A
+    touch during the install cannot start stale play, checking the same
+    marker again does not download the build again, and the newly cached
+    build starts offline;
+  - a missing marker leaves the installed version in charge even when the
+    unversioned page and worker serve older matching bytes. Publishing the
+    earlier release's marker lets the next reload roll back to that release;
+  - a rollback published while an install finishes leaves the restored
+    version in charge, even if the displaced install verified all its files;
   - a game in play (tapped once) is not reloaded when the next build
     activates, and its fetch of `index.html` still gets its own build's page
     (the only file in which the two builds differ), while a page opened in
@@ -460,11 +494,10 @@ what the build wrote, not from a scan of the output directory.
     directly, and the previous build's cache stays;
   - offline (page and host unreachable), the cached build starts although a
     new one is deployed, and nothing reloads;
-  - a new worker whose install hangs (the host never answers its fetch of the
-    page) does not hold up the start: the cached build runs and nothing
-    reloads;
-  - a host that serves a different `sw.js` on every request causes exactly
-    one automatic reload: the reloaded page sees yet another worker activate
+  - if the host never answers the installing worker's fetch of the page,
+    the cached build starts after the startup budget;
+  - a host that reports a new release on successive checks causes exactly
+    one automatic reload. The reloaded page sees another worker activate
     and stays;
   - a game whose story started by itself, without any input, is not reloaded
     when the next build activates;

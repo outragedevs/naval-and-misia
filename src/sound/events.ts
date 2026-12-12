@@ -4,6 +4,7 @@
  * `engine.ts` carries the actions out. Times are in seconds.
  */
 import { CAT_NAMES, type CatName } from '../game/art';
+import type { GardenChime } from '../game/garden';
 import {
   CAT_VOICE,
   Cue,
@@ -106,6 +107,7 @@ export type SoundEvent =
   | { readonly type: 'comfort-purr-end' }
   /** Scene 5: a paw pats the sun patch. */
   | { readonly type: 'sun-catch' }
+  | { readonly type: 'garden-chime'; readonly note: GardenChime }
   /** Scene 6: the bowl is set down on the floor, later nudged a little along it. */
   | { readonly type: 'bowl-down' }
   | { readonly type: 'bowl-nudge' }
@@ -189,6 +191,10 @@ export interface PlayAction {
    * Ignored by loops.
    */
   readonly offset: number;
+  /** Multiplier for the sample's normal speed and pitch. */
+  readonly playbackRate?: number;
+  /** Approved take names without file hashes or extensions, when only some fit this action. */
+  readonly variantNames?: readonly string[];
   /**
    * Seconds after it was due by which the sound must have ended, or null.
    * When its file is there to start, a sound that would end later (its late
@@ -348,6 +354,7 @@ export const Channel = {
   window: 'window',
   gust: 'gust',
   patch: 'patch',
+  chime: (note: GardenChime) => `chime:${note}`,
   bowl: 'bowl',
   eatTwo: 'eat-two',
   treat: 'treat',
@@ -355,6 +362,11 @@ export const Channel = {
   lick: (cat: CatName) => `lick:${cat}`,
   keepsake: 'keepsake',
 } as const;
+
+// Takes 1 and 2 ring around 1047 Hz. The other sun catches use different pitches.
+const CHIME_TAKES = [`${Cue.sunCatch}-1`, `${Cue.sunCatch}-2`];
+// Transpose both compatible takes to the same three notes.
+const CHIME_RATES = { low: 2 ** (-4 / 12), mid: 1, high: 2 ** (3 / 12) };
 
 function play(
   channel: string,
@@ -590,6 +602,17 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
       return [stop(Channel.comfortPurr, Timing.purrPart)];
     case 'sun-catch':
       return [play(Channel.patch, [Cue.sunCatch])];
+    case 'garden-chime':
+      return [
+        play(Channel.chime(event.note), [Cue.sunCatch], {
+          playbackRate: CHIME_RATES[event.note],
+          variantNames: CHIME_TAKES,
+          level: 0.35,
+          // Use the opening strike and its decay before the later paw sounds.
+          hold: 0.56,
+          fadeOut: 0.17,
+        }),
+      ];
     case 'bowl-down':
       return [play(Channel.bowl, [Cue.bowlDown], { offset: Timing.bowlDownOffset })];
     case 'bowl-nudge':
@@ -683,6 +706,9 @@ export function actionsFor(event: SoundEvent, random: () => number): SoundAction
         stop(Channel.window, Timing.leave),
         stop(Channel.gust, Timing.leave),
         stop(Channel.patch, Timing.leave),
+        stop(Channel.chime('low'), Timing.leave),
+        stop(Channel.chime('mid'), Timing.leave),
+        stop(Channel.chime('high'), Timing.leave),
         stop(Channel.bowl, Timing.leave),
         stop(Channel.treat, Timing.leave),
         stop(Channel.keepsake, Timing.leave),

@@ -1,6 +1,11 @@
 {
   "canvas": [2000, 1000],
-  "safeArea": { "x": 360, "y": 100, "width": 1280, "height": 800 },
+  "safeArea": {
+    "x": 360,
+    "y": 100,
+    "width": 1280,
+    "height": 800
+  },
   "background": {
     "file": "kitchen-bg.svg",
     "sideMargin": 16,
@@ -33,5 +38,30 @@
     "width": 70,
     "height": 58,
     "contact": [35, 53]
+  },
+  "faucet": {
+    "file": "faucet.svg",
+    "x": 1120,
+    "y": 320,
+    "width": 64,
+    "height": 80,
+    "hit": {
+      "x": -30,
+      "y": -26,
+      "width": 111,
+      "height": 77
+    },
+    "handleHit": {
+      "x": 32,
+      "y": 49,
+      "width": 39,
+      "height": 27
+    },
+    "stream": {
+      "x": 0,
+      "y": 30,
+      "width": 19,
+      "height": 46
+    }
   }
 }

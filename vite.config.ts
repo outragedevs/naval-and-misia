@@ -24,6 +24,7 @@ import {
   type BuiltFile,
   type PrecacheManifest,
 } from './src/pwa/precache.ts';
+import { VERSION_FILE, versionedWorkerFile } from './src/pwa/release.ts';
 import {
   AUDIO_INDEX,
   builtIndexName,
@@ -53,10 +54,14 @@ const PRECACHE_PLACEHOLDER = 'NAVAL_PRECACHE_MANIFEST';
 /** The module that exports the sound index's name (see `soundPlugins`). */
 const SOUND_INDEX_MODULE = 'virtual:sound-index';
 
-/** The full game and the kitchen preview ship the kitchen drawings. */
+/** The full game and the room previews ship the optional room drawings. */
 function kitchenArt(): Plugin {
   const module = 'virtual:kitchen-art';
   const resolved = `\0${module}`;
+  const gardenModule = 'virtual:garden-art';
+  const resolvedGarden = `\0${gardenModule}`;
+  const orchardModule = 'virtual:orchard-art';
+  const resolvedOrchard = `\0${orchardModule}`;
   const shelfModule = 'virtual:room-shelf';
   const resolvedShelf = `\0${shelfModule}`;
   let enabled = false;
@@ -65,7 +70,7 @@ function kitchenArt(): Plugin {
     config(config, { mode }) {
       const base = config.base ?? '/';
       const path = base.startsWith('.') ? '/' : new URL(base, 'http://vite.test').pathname;
-      const preview = path === '/kuchnia' || path === '/kuchnia/';
+      const preview = /^\/(?:kuchnia|ogrod)\/?$/.test(path);
       enabled = preview || (mode === 'full' && path === '/');
       return {
         define: {
@@ -75,20 +80,81 @@ function kitchenArt(): Plugin {
       };
     },
     resolveId(id) {
-      return id === module || id === shelfModule ? `\0${id}` : undefined;
+      return id === module || id === gardenModule || id === orchardModule || id === shelfModule
+        ? `\0${id}`
+        : undefined;
     },
     load(id) {
       if (id === resolvedShelf) {
         const path = enabled ? '/art/kitchen/living-room-shelf.svg' : '/art/room/props/shelf.svg';
         return `export { default } from '${path}?no-inline';`;
       }
+      if (id === resolvedOrchard) {
+        return enabled
+          ? `export { default as background } from '/art/orchard/orchard-bg.svg?no-inline';
+export { default as top } from '/art/orchard/orchard-top.svg?no-inline';
+export { default as bottom } from '/art/orchard/orchard-bottom.svg?no-inline';
+export { default as exit } from '/art/orchard/door-to-garden.svg?no-inline';
+export { default as nightBackground } from '/art/orchard/orchard-night-bg.svg?no-inline';
+export { default as nightTop } from '/art/orchard/orchard-night-top.svg?no-inline';
+export { default as nightBottom } from '/art/orchard/orchard-night-bottom.svg?no-inline';
+export { default as nightExit } from '/art/orchard/door-to-garden-night.svg?no-inline';
+export { default as log } from '/art/orchard/log.svg?no-inline';
+export { default as boat } from '/art/orchard/boat.svg?no-inline';
+export { default as lily } from '/art/orchard/lily.svg?no-inline';
+export { default as frog } from '/art/orchard/frog.svg?no-inline';
+export { default as pear } from '/art/orchard/pear.svg?no-inline';
+export { default as basket } from '/art/orchard/basket.svg?no-inline';
+export { default as basketFront } from '/art/orchard/basket-front.svg?no-inline';
+export { default as ripple } from '/art/orchard/ripple.svg?no-inline';`
+          : 'export {};';
+      }
+      if (id === resolvedGarden) {
+        return enabled
+          ? `export { default as background } from '/art/garden/garden-bg.svg?no-inline';
+export { default as top } from '/art/garden/garden-top.svg?no-inline';
+export { default as bottom } from '/art/garden/garden-bottom.svg?no-inline';
+export { default as nightBackground } from '/art/garden/garden-night-bg.svg?no-inline';
+export { default as nightTop } from '/art/garden/garden-night-top.svg?no-inline';
+export { default as nightBottom } from '/art/garden/garden-night-bottom.svg?no-inline';
+export { default as lantern } from '/art/garden/lantern.svg?no-inline';
+export { default as lanternGlow } from '/art/garden/lantern-glow.svg?no-inline';
+export { default as firefly } from '/art/garden/firefly.svg?no-inline';
+export { default as exit } from '/art/garden/door-to-kitchen.svg?no-inline';
+export { default as orchardGate } from '/art/orchard/gate-to-orchard.svg?no-inline';
+export { default as orchardGateNight } from '/art/orchard/gate-to-orchard-night.svg?no-inline';
+export { default as bench } from '/art/garden/bench.svg?no-inline';
+export { default as flowerStems } from '/art/garden/flowers-stems.svg?no-inline';
+export { default as flowerHeads } from '/art/garden/flowers-heads.svg?no-inline';
+export { default as can } from '/art/garden/watering-can.svg?no-inline';
+export { default as drops } from '/art/garden/watering-drops.svg?no-inline';
+export { default as butterflyLeft } from '/art/garden/butterfly-left.svg?no-inline';
+export { default as butterflyRight } from '/art/garden/butterfly-right.svg?no-inline';
+export { default as butterflyBody } from '/art/garden/butterfly-body.svg?no-inline';
+export { default as bird } from '/art/garden/bird.svg?no-inline';
+export { default as chimeMount } from '/art/garden/chime-mount.svg?no-inline';
+export { default as chimeLow } from '/art/garden/chime-low.svg?no-inline';
+export { default as chimeMid } from '/art/garden/chime-mid.svg?no-inline';
+export { default as chimeHigh } from '/art/garden/chime-high.svg?no-inline';`
+          : 'export {};';
+      }
       if (id !== resolved) {
         return undefined;
       }
       return enabled
         ? `export { default as background } from '/art/kitchen/kitchen-bg.svg?no-inline';
+export { default as top } from '/art/garden/kitchen-top.svg?no-inline';
+export { default as bottom } from '/art/garden/kitchen-bottom.svg?no-inline';
 export { default as entry } from '/art/kitchen/door-to-kitchen.svg?no-inline';
 export { default as exit } from '/art/kitchen/door-to-living-room.svg?no-inline';
+export { default as gardenEntry } from '/art/garden/door-to-garden.svg?no-inline';
+export { default as faucet } from '/art/kitchen/faucet.svg?no-inline';
+export { default as faucetStream } from '/art/garden/faucet-stream.svg?no-inline';
+export { default as bubble } from '/art/garden/bubble.svg?no-inline';
+export { default as bubbleRose } from '/art/garden/bubble-rose.svg?no-inline';
+export { default as bubblePop } from '/art/garden/bubble-pop.svg?no-inline';
+export { default as mousePeeking } from '/art/mouse/peeking.svg?no-inline';
+export { default as mouseRolling } from '/art/mouse/rolling.svg?no-inline';
 export { default as chestnut } from '/art/kitchen/chestnut.svg?no-inline';`
         : 'export {};';
     },
@@ -234,7 +300,14 @@ function pwaPlugin(): Plugin {
         if (/^\s*(import|export)\b/m.test(code)) {
           throw new Error(`pwa: ${SERVICE_WORKER_FILE} must be a classic script`);
         }
-        writeFileSync(workerPath, parts.join(JSON.stringify(precache)));
+        const worker = parts.join(JSON.stringify(precache));
+        writeFileSync(workerPath, worker);
+        writeFileSync(join(outDir, versionedWorkerFile(precache.version)), worker);
+        // Publish the pointer after the script it names has been written.
+        writeFileSync(
+          join(outDir, VERSION_FILE),
+          `${JSON.stringify({ version: precache.version })}\n`,
+        );
       },
     },
   };

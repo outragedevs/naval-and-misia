@@ -2,7 +2,7 @@
  * Decides how the service worker answers a request. Pure, so it can be unit
  * tested without a browser.
  */
-import { PAGE_FILE, SERVICE_WORKER_FILE, type PrecacheEntry } from './precache';
+import { PAGE_FILE, SERVICE_WORKER_FILE, VERSION_FILE, type PrecacheEntry } from './precache';
 
 export { PAGE_FILE };
 
@@ -59,7 +59,7 @@ export function routeRequest({ url, method, mode, scope }: RouteInput): Route {
   if (mode === 'navigate') {
     return isEntryPath(path) ? 'page' : 'pass';
   }
-  if (path === SERVICE_WORKER_FILE) {
+  if (path === SERVICE_WORKER_FILE || path === VERSION_FILE) {
     return 'pass';
   }
   return 'file';

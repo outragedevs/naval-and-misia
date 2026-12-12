@@ -43,12 +43,15 @@
   </g>
 
   <!-- A wide tiled worktop draws the eye across to the sink and its casement. -->
+  <g transform="translate(177 0) scale(.77 1)">
   <rect x="777" y="306" width="841" height="114" rx="4" fill="url(#tiles)"/>
   <g opacity=".72">
     <use href="#tile-sprig" x="864" y="334"/><use href="#tile-sprig" x="992" y="385"/>
     <use href="#tile-sprig" x="1120" y="334"/><use href="#tile-sprig" x="1312" y="385"/>
     <use href="#tile-sprig" x="1440" y="334"/><use href="#tile-sprig" x="1568" y="385"/>
   </g>
+  </g>
+  <g transform="translate(-115 0)">
   <rect x="1102" y="122" width="379" height="179" rx="8" fill="#c2946c"/>
   <rect x="1107" y="126" width="368" height="169" rx="7" fill="#e9c79d"/>
   <g clip-path="url(#window)">
@@ -66,7 +69,9 @@
   <rect x="1092" y="284" width="397" height="16" rx="6" fill="#ba8964"/>
   <rect x="1090" y="282" width="401" height="8" rx="4" fill="#e4bd91"/>
 
+  </g>
   <!-- Joinery: shadow plinth, faded sage doors, small brass cup pulls. -->
+  <g transform="translate(177 0) scale(.77 1)">
   <path d="M789 404H1609V592L1590 610H797Z" fill="#769186"/>
   <rect x="802" y="579" width="779" height="27" fill="#657f73"/>
   <path d="M788 423H1591V580Q1591 589 1582 589H795Z" fill="#9db0a0"/>
@@ -84,11 +89,13 @@
   </g>
   <path d="M767 409L786 395H1614L1630 403L1613 421H773Z" fill="#ebc298"/>
   <path d="M772 410L1607 411L1630 403L1625 416L1608 426H775Q767 423 772 410Z" fill="#b98761"/>
+  </g>
+  <g transform="translate(-115 0)">
   <path d="M1161 395Q1201 388 1273 393L1284 399Q1238 408 1157 401Z" fill="#a69c85"/>
   <path d="M1173 396Q1223 391 1262 395L1266 398Q1218 403 1173 400Z" fill="#797f71"/>
-  <path d="M1274 392V346C1274 326 1244 326 1244 344V351" fill="none" stroke="#638c83" stroke-width="9" stroke-linecap="round"/>
-  <path d="M1282 393V381L1293 377" fill="none" stroke="#79998a" stroke-width="5" stroke-linecap="round"/>
 
+  </g>
+  <g transform="translate(-24 0)">
   <!-- Enamel kettle; a curled handle and a short raised spout. -->
   <ellipse cx="901" cy="399" rx="56" ry="6" fill="#bea27e"/>
   <path d="M869 360L843 341Q837 338 839 346L854 377L870 382Z" fill="#ae675a"/>
@@ -100,6 +107,8 @@
   <ellipse cx="900" cy="344" rx="9" ry="5" fill="#776c59"/>
   <path d="M878 362Q874 365 872 371" stroke="#e4ae92" stroke-linecap="round" stroke-width="5" fill="none"/>
 
+  </g>
+  <g transform="translate(153 0) scale(.76 1)">
   <g transform="translate(790 214)">
     <path d="M19 11V33L43 13M233 11V34L210 12" fill="none" stroke="#be9168" stroke-linejoin="round" stroke-width="8"/>
     <rect width="256" height="12" rx="5" fill="#c79b75"/>
@@ -109,6 +118,8 @@
     <path d="M145 -21Q182 -12 221 -21Q218 -2 184 0Q153 0 145 -21Z" fill="#e2c399"/>
     <path d="M143 -22Q182 -16 222 -22" fill="none" stroke="#af8566" stroke-width="4" stroke-linecap="round"/>
   </g>
+  </g>
+  <g transform="translate(-185 0)">
   <!-- Basil leaves share the soft, green silhouettes of the garden outside. -->
   <ellipse cx="1537" cy="399" rx="33" ry="4" fill="#c6a381"/>
   <path d="M1517 367L1555 367L1550 396Q1538 402 1523 397Z" fill="#b87961"/>
@@ -122,4 +133,5 @@
   <path d="M1528 337Q1513 332 1516 316Q1535 319 1528 337ZM1538 354Q1536 337 1549 330Q1554 344 1538 354Z" fill="#a2b58b"/>
   <path d="M1453 404Q1468 390 1498 388L1524 405Q1498 419 1490 452Q1472 461 1450 449Q1454 424 1453 404Z" fill="#d3a18a"/>
   <path d="M1456 432Q1474 442 1497 433M1454 441Q1472 450 1494 441" stroke="#f2d5b5" stroke-width="4" fill="none"/>
+  </g>
 </svg>

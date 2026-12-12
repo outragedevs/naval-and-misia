@@ -3,17 +3,12 @@
  * dev server never gets one. Failures are silent apart from a console warning:
  * the game runs the same without it, only not offline.
  *
- * Every start, and every time the page becomes visible again, asks the
- * browser to check for a new sw.js. A new build installs in the background
- * and activates as soon as it is complete (a waiting worker is asked to:
- * `SKIP_WAITING`). If play has not begun
- * yet, the page then reloads once on its own into the new build; a game
- * in play is never reloaded and keeps the files of its own build until its
- * next reload or start (docs/pwa.md, see ./handover.ts).
+ * A returning page checks the release marker before it starts gameplay.
+ * When a new build is available, the worker verifies it before taking
+ * over and the page reloads once. Slow or failed checks leave the cached
+ * game playable. A game in play keeps the files of its own build.
  *
- * Imports only ./handover, which the worker does not import: a module shared
- * with the worker would become a chunk that the worker, a classic script,
- * cannot load.
+ * The classic worker imports neither of these page modules.
  */
 import {
   ANSWER_TIMEOUT,
@@ -29,29 +24,55 @@ import {
   startedOnOlderBuild,
   takeReloadMark,
 } from './handover';
+import {
+  isOwnWorker,
+  parseVersion,
+  SERVICE_WORKER_FILE,
+  VERSION_FILE,
+  versionedWorkerFile,
+} from './release';
 
-/** `SERVICE_WORKER_FILE` in ./precache (not imported, see above). */
-const SERVICE_WORKER_FILE = 'sw.js';
+/** How long to wait for the small release marker on an unresponsive connection. */
+const MARKER_TIMEOUT = 3_000;
+/** How long a returning page waits for a verified new build before opening the cached game. */
+const STARTUP_TIMEOUT = 20_000;
+/** Avoid flashing the splash for a fast release check. */
+const SPLASH_DELAY = 300;
 
 const session = (): Storage => window.sessionStorage;
 
 /**
- * Set up at once, before the game can see a tap or a worker can take over.
- * `ownWorker` is the URL of this deploy's sw.js: only a change away from a
- * controller with that URL replaces an older build of this deploy. A page
- * under another deploy's scope (`/other/` inside the root deploy's) starts
- * out controlled by that deploy's worker; its own worker taking over is a
- * first install, nothing to reload for.
+ * Set up before the game can see a tap or a worker can take over. When this
+ * deploy already controls the page, keep early taps from starting old play
+ * before the release check has finished. A page under another deploy's
+ * scope has no build of its own to replace when its first worker claims it.
  */
-function watchHandover(container: ServiceWorkerContainer, ownWorker: string): void {
+function watchHandover(container: ServiceWorkerContainer, base: URL) {
   const autoReloaded = takeReloadMark(session);
-  const isOwn = (): boolean => container.controller?.scriptURL === ownWorker;
-  let controlled = isOwn();
+  let previous = container.controller;
+  const waitOnStartup = isOwnWorker(previous, base) && !autoReloaded;
+  let starting = waitOnStartup;
   let reloading = false;
+  const answers = new WeakMap<ServiceWorker, Promise<unknown>>();
+  const versions = new WeakMap<ServiceWorker, string>();
+
+  const readBuild = (controller: ServiceWorker): Promise<unknown> => {
+    let answer = answers.get(controller);
+    if (!answer) {
+      answer = askBuild(controller).then((value) => {
+        const version = parseVersion(value);
+        if (version) {
+          versions.set(controller, version);
+        }
+        return value;
+      });
+      answers.set(controller, answer);
+    }
+    return answer;
+  };
 
   const onInput = (event: Event): void => {
-    if (reloading) {
-      // The page is about to go: the game does not get this tap.
+    if (starting || reloading) {
       event.stopImmediatePropagation();
       return;
     }
@@ -83,46 +104,66 @@ function watchHandover(container: ServiceWorkerContainer, ownWorker: string): vo
   // taken the page over before this script ran (its HTML came from the older
   // build, the update finished meanwhile): no `controllerchange` reaches the
   // page then. Its worker knows.
-  const ask = (): void => {
+  const ask = (): Promise<unknown> => {
     const controller = container.controller;
-    if (reloading || !controller || !isOwn()) {
-      return;
+    if (reloading || !controller || !isOwnWorker(controller, base)) {
+      return Promise.resolve(null);
     }
-    void askBuild(controller).then((answer) => {
+    return readBuild(controller).then((answer) => {
       if (startedOnOlderBuild(answer) && container.controller === controller) {
         reloadIfAllowed(true);
       }
+      return answer;
     });
   };
 
-  container.addEventListener('controllerchange', () => {
-    const replacedController = controlled;
-    controlled = isOwn();
-    reloadIfAllowed(replacedController);
-    ask();
-  });
+  const noticeController = (): void => {
+    const current = container.controller;
+    if (previous === current) {
+      return;
+    }
+    const previousVersion = previous ? versions.get(previous) : undefined;
+    const sameBuild =
+      previousVersion &&
+      current?.scriptURL === new URL(versionedWorkerFile(previousVersion), base).href;
+    reloadIfAllowed(!sameBuild && isOwnWorker(previous, base) && isOwnWorker(current, base));
+    previous = current;
+    void ask();
+  };
+  container.addEventListener('controllerchange', noticeController);
 
-  ask();
+  return {
+    waitOnStartup,
+    initialAnswer: ask(),
+    readBuild,
+    finish(startGame: () => void): void {
+      // The new controller can be visible before WebKit dispatches its event.
+      noticeController();
+      starting = false;
+      if (!reloading) {
+        startGame();
+      }
+    },
+  };
 }
 
 /** The worker's answer to `BUILD_QUESTION`; `null` without one in time. */
 function askBuild(worker: ServiceWorker): Promise<unknown> {
   return new Promise((resolve) => {
     const channel = new MessageChannel();
-    const timer = window.setTimeout(() => {
-      resolve(null);
-    }, ANSWER_TIMEOUT);
-    channel.port1.addEventListener('message', (event: MessageEvent<unknown>) => {
+    const finish = (answer: unknown): void => {
       window.clearTimeout(timer);
-      resolve(event.data);
-    });
+      channel.port1.close();
+      resolve(answer);
+    };
+    const timer = window.setTimeout(() => finish(null), ANSWER_TIMEOUT);
+    channel.port1.addEventListener('message', (event: MessageEvent<unknown>) => finish(event.data));
     channel.port1.start();
     try {
       // The build's only game script: its name carries a hash of its content.
       worker.postMessage({ type: BUILD_QUESTION, script: import.meta.url }, [channel.port2]);
     } catch {
-      window.clearTimeout(timer);
-      resolve(null);
+      finish(null);
     }
   });
 }
@@ -136,18 +177,21 @@ function askBuild(worker: ServiceWorker): Promise<unknown> {
  * reload into it in this visit. Asked once more after `SKIP_WAITING_RETRY`
  * if it is still waiting. Harmless when the worker has activated already.
  */
-function askWaitingToActivate(registration: ServiceWorkerRegistration): void {
+function askWaitingToActivate(
+  registration: ServiceWorkerRegistration,
+  expectedUrl: () => string | undefined,
+): () => void {
   const asked = new WeakSet<ServiceWorker>();
   const ask = (): void => {
     // `?? null`: a partial registration may lack the slot altogether.
     const waiting = registration.waiting ?? null;
-    if (!waiting || asked.has(waiting)) {
+    if (!waiting || waiting.scriptURL !== expectedUrl() || asked.has(waiting)) {
       return;
     }
     asked.add(waiting);
     postSkipWaiting(waiting);
     window.setTimeout(() => {
-      if (registration.waiting === waiting) {
+      if (registration.waiting === waiting && waiting.scriptURL === expectedUrl()) {
         postSkipWaiting(waiting);
       }
     }, SKIP_WAITING_RETRY);
@@ -166,7 +210,7 @@ function askWaitingToActivate(registration: ServiceWorkerRegistration): void {
   registration.addEventListener('updatefound', () => {
     watch(registration.installing);
   });
-  ask();
+  return ask;
 }
 
 function postSkipWaiting(worker: ServiceWorker): void {
@@ -188,58 +232,202 @@ function isUsableRegistration(value: unknown): value is ServiceWorkerRegistratio
     typeof value === 'object' &&
     value !== null &&
     typeof Reflect.get(value, 'addEventListener') === 'function' &&
-    typeof Reflect.get(value, 'update') === 'function'
+    typeof Reflect.get(value, 'removeEventListener') === 'function'
   );
 }
 
-async function register(base: string): Promise<ServiceWorkerRegistration | null> {
+async function register(
+  container: ServiceWorkerContainer,
+  base: URL,
+  script: string,
+): Promise<ServiceWorkerRegistration | null> {
   let registration: unknown;
   try {
-    registration = await navigator.serviceWorker.register(`${base}${SERVICE_WORKER_FILE}`, {
-      scope: base,
+    registration = await container.register(script, {
+      scope: base.href,
       updateViaCache: 'none',
     });
   } catch (error: unknown) {
     console.warn('Service worker registration failed', error);
     return null;
   }
-  if (!isUsableRegistration(registration)) {
-    // Nothing to watch or update: the game runs the same, only not offline.
-    return null;
-  }
-  askWaitingToActivate(registration);
-  await checkForUpdate(registration);
-  return registration;
+  return isUsableRegistration(registration) ? registration : null;
 }
 
 /**
- * Asks the browser for a new sw.js, unless a first install is already
- * running. Fails when offline, which is normal for a game started from the
- * home screen.
+ * Ask the origin for the release pointer instead of the worker at a fixed
+ * URL: a CDN may still serve an old sw.js even with updateViaCache set to
+ * 'none'. The nonce also bypasses shared HTTP caches for the marker.
  */
-async function checkForUpdate(registration: ServiceWorkerRegistration): Promise<void> {
-  if (registration.active) {
-    await registration.update().catch(() => undefined);
+async function latestVersion(base: URL): Promise<string | null> {
+  const address = new URL(VERSION_FILE, base);
+  address.searchParams.set('check', `${Date.now()}-${Math.random()}`);
+  const abort = new AbortController();
+  const timer = window.setTimeout(() => abort.abort(), MARKER_TIMEOUT);
+  try {
+    const response = await fetch(address, {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      redirect: 'error',
+      signal: abort.signal,
+    });
+    return response.ok ? parseVersion(await response.json()) : null;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
   }
 }
 
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  const base = import.meta.env.BASE_URL;
-  watchHandover(
-    navigator.serviceWorker,
-    new URL(`${base}${SERVICE_WORKER_FILE}`, window.location.href).href,
+function workerFor(
+  registration: ServiceWorkerRegistration,
+  url: string,
+): ServiceWorker | undefined {
+  return [registration.installing, registration.waiting, registration.active].find(
+    (worker): worker is ServiceWorker => worker?.scriptURL === url,
   );
-  window.addEventListener('load', () => {
-    void register(base).then((registration) => {
-      if (!registration) {
+}
+
+interface ReleaseInstall {
+  readonly url: string;
+  readonly registration: ServiceWorkerRegistration;
+}
+
+function waitForController(
+  container: ServiceWorkerContainer,
+  { url, registration }: ReleaseInstall,
+  signal: AbortSignal,
+): Promise<void> {
+  return new Promise((resolve) => {
+    let worker: ServiceWorker | undefined;
+    const finish = (): void => {
+      worker?.removeEventListener('statechange', check);
+      registration.removeEventListener('updatefound', check);
+      container.removeEventListener('controllerchange', check);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    const check = (): void => {
+      if (container.controller?.scriptURL === url || worker?.state === 'redundant') {
+        finish();
         return;
       }
-      // A home-screen app often resumes instead of starting again.
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'visible') {
-          void checkForUpdate(registration);
-        }
+      const candidate = workerFor(registration, url);
+      if (candidate && candidate !== worker) {
+        worker?.removeEventListener('statechange', check);
+        worker = candidate;
+        worker.addEventListener('statechange', check);
+      }
+    };
+    if (signal.aborted) {
+      finish();
+      return;
+    }
+    registration.addEventListener('updatefound', check);
+    container.addEventListener('controllerchange', check);
+    signal.addEventListener('abort', finish);
+    check();
+  });
+}
+
+/** Starts gameplay after checking a previously installed game for a newer release. */
+export function startWithLatestBuild(startGame: () => void, showSplash: () => void): void {
+  let container: ServiceWorkerContainer | undefined;
+  if (import.meta.env.PROD) {
+    try {
+      container = navigator.serviceWorker;
+    } catch {
+      // Some browser contexts expose the property but deny access to it.
+    }
+  }
+  if (!container) {
+    startGame();
+    return;
+  }
+  const base = new URL(import.meta.env.BASE_URL, window.location.href);
+  if (base.origin !== window.location.origin) {
+    startGame();
+    return;
+  }
+  const legacy = new URL(SERVICE_WORKER_FILE, base).href;
+  const handover = watchHandover(container, base);
+  const watched = new WeakMap<ServiceWorkerRegistration, () => void>();
+  let announced: string | undefined;
+  const watch = (registration: ServiceWorkerRegistration | null): void => {
+    if (!registration) {
+      return;
+    }
+    let ask = watched.get(registration);
+    if (!ask) {
+      ask = askWaitingToActivate(registration, () => announced);
+      watched.set(registration, ask);
+    }
+    ask();
+  };
+
+  const findRelease = async (): Promise<ReleaseInstall | null> => {
+    if (!navigator.onLine) {
+      return null;
+    }
+    const version = await latestVersion(base);
+    if (!version) {
+      announced = undefined;
+      return null;
+    }
+    const existing = await container.getRegistration(base.href);
+    // getRegistration can return a registration of the origin root when
+    // the page is a new deploy inside it.
+    const own = existing?.scope === base.href ? existing : null;
+    const legacyWorker = own?.active?.scriptURL === legacy ? own.active : null;
+    const legacyAnswer = legacyWorker ? await handover.readBuild(legacyWorker) : null;
+    const url = new URL(versionedWorkerFile(version), base).href;
+    announced = url;
+    watch(own);
+    // A matching active worker is not enough when another release is about to replace it.
+    const newest = own?.installing ?? own?.waiting ?? own?.active;
+    const registration =
+      own && newest?.scriptURL === url ? own : await register(container, base, url);
+    watch(registration);
+    // Pin an already-installed version without holding up gameplay.
+    if (container.controller === legacyWorker && parseVersion(legacyAnswer) === version) {
+      return null;
+    }
+    return registration ? { url, registration } : null;
+  };
+
+  let checking: Promise<ReleaseInstall | null> | null = null;
+  const check = (): Promise<ReleaseInstall | null> => {
+    checking ??= findRelease()
+      .catch(() => null)
+      .finally(() => {
+        checking = null;
       });
-    });
+    return checking;
+  };
+  // A home-screen app often resumes the existing page instead of opening it again.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      void check();
+    }
+  });
+  const requested = check();
+  if (!handover.waitOnStartup || !navigator.onLine) {
+    handover.finish(startGame);
+    return;
+  }
+  const limit = new AbortController();
+  const timer = window.setTimeout(() => limit.abort(), STARTUP_TIMEOUT);
+  const splash = window.setTimeout(showSplash, SPLASH_DELAY);
+  const ready = Promise.all([
+    handover.initialAnswer,
+    requested.then((install) => install && waitForController(container, install, limit.signal)),
+  ]);
+  const fallback = new Promise<void>((resolve) =>
+    limit.signal.addEventListener('abort', () => resolve(), { once: true }),
+  );
+  void Promise.race([ready, fallback]).then(() => {
+    window.clearTimeout(timer);
+    window.clearTimeout(splash);
+    handover.finish(startGame);
   });
 }

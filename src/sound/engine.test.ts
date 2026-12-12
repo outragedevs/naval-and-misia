@@ -120,6 +120,9 @@ const CHESTNUT_INVITE = 'chestnut-invite.ogg';
 const NIGHT_PURR = 'night-purr.ogg';
 const EAT_TWO = 'eat-two.ogg';
 const HELENKA_STEPS = 'helenka-steps.ogg';
+const SUN_CATCH_FIRST = 'obj-sun-catch-1.0123456789ab.mp3';
+const SUN_CATCH_SECOND = 'obj-sun-catch-2.123456789abc.mp3';
+const SUN_CATCH_UNPITCHED = 'obj-sun-catch-3.23456789abcd.mp3';
 /** A third ambience, only for a second handover while one waits. */
 const OTHER = 'other.ogg';
 const OTHER_CUE = 'amb-other';
@@ -142,6 +145,18 @@ const CATALOG: SoundCatalog = new Map([
   ],
   [Cue.purrTwo, { kind: 'cat', loop: true, variants: [{ url: NIGHT_PURR, loop: LOOP }] }],
   [Cue.eatTwo, { kind: 'cat', loop: false, variants: [{ url: EAT_TWO, loop: null }] }],
+  [
+    Cue.sunCatch,
+    {
+      kind: 'object',
+      loop: false,
+      variants: [
+        { url: SUN_CATCH_FIRST, loop: null },
+        { url: SUN_CATCH_UNPITCHED, loop: null },
+        { url: SUN_CATCH_SECOND, loop: null },
+      ],
+    },
+  ],
   [
     Cue.helenkaSteps,
     { kind: 'human', loop: false, variants: [{ url: HELENKA_STEPS, loop: null }] },
@@ -241,6 +256,49 @@ async function morningPlaying(): Promise<SoundEngine> {
   expect(voiceOf(MORNING).source.startedAt).toBeDefined();
   return engine;
 }
+
+it('rotates compatible chime samples at each note’s pitch on the effects bus', async () => {
+  const engine = await unlocked();
+  const strike = async (note: 'low' | 'mid' | 'high') => {
+    engine.run(actionsFor({ type: 'garden-chime', note }, () => 0.9));
+    downloads.get(SUN_CATCH_FIRST)?.arrive();
+    downloads.get(SUN_CATCH_SECOND)?.arrive();
+    await settle();
+  };
+  await strike('low');
+  await strike('mid');
+  await strike('high');
+  await strike('low');
+  await strike('mid');
+  await strike('high');
+  expect(downloads.has(SUN_CATCH_UNPITCHED)).toBe(false);
+  const ringing = context.sources.filter((source) =>
+    source.buffer?.name?.startsWith('obj-sun-catch'),
+  );
+  expect(ringing.map((source) => source.playbackRate.value)).toEqual([
+    2 ** (-4 / 12),
+    1,
+    2 ** (3 / 12),
+    2 ** (-4 / 12),
+    1,
+    2 ** (3 / 12),
+  ]);
+  for (const [index, first] of ringing.slice(0, 3).entries()) {
+    expect(new Set([first.buffer?.name, ringing[index + 3]?.buffer?.name])).toEqual(
+      new Set([SUN_CATCH_FIRST, SUN_CATCH_SECOND]),
+    );
+  }
+  const effect = ringing[0]?.output?.output;
+  expect(effect).toBeInstanceOf(FakeGain);
+  expect(ringing.every((source) => source.output?.output === effect)).toBe(true);
+  expect(effect?.output?.output).toBe(context.destination);
+  engine.run(actionsFor({ type: 'room-pause' }, () => 0.9));
+  expect(ringing.slice(3).map((source) => source.stoppedAt)).toEqual([
+    Timing.leave + 0.01,
+    Timing.leave + 0.01,
+    Timing.leave + 0.01,
+  ]);
+});
 
 describe('narration in the mix', () => {
   it('ducks ambience and action feedback for the line without interrupting it', async () => {

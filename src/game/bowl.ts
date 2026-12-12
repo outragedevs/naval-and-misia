@@ -487,6 +487,8 @@ export class ShareBeat extends QuietBeat {
   /** Taps kept for when they can be carried out: one bite, the sharing. */
   private wantBite = false;
   private wantShare = false;
+  /** A pending visit can ask for sharing before departure; a later movement can replace it. */
+  private shareForDoor = false;
   /** Whether the running bite has eaten its treat. */
   private bitten = false;
   /** When the child's cat gives the bowl its first nudge (once); Infinity: not due. */
@@ -512,7 +514,7 @@ export class ShareBeat extends QuietBeat {
     this.companionCat = undefined;
     this.gathered = this.bowlSet = false;
     this.left = TREATS;
-    this.wantBite = this.wantShare = this.nudged = false;
+    this.wantBite = this.wantShare = this.shareForDoor = this.nudged = false;
     this.nudgeAt = Infinity;
     return [
       { kind: 'helenka-face', facing: 1 },
@@ -650,7 +652,7 @@ export class ShareBeat extends QuietBeat {
 
   /** The next thing after the serving or a bite: what was tapped meanwhile, else a wait. */
   private wait(now: number, first = false): StoryEffect[] {
-    if (this.wantShare) {
+    if (this.wantShare || this.shareForDoor) {
       return this.share();
     }
     if (this.wantBite) {
@@ -677,12 +679,23 @@ export class ShareBeat extends QuietBeat {
 
   private share(): StoryEffect[] {
     this.stage = 'sharing';
-    this.wantBite = this.wantShare = false;
+    this.wantBite = this.wantShare = this.shareForDoor = false;
     this.nudgeAt = Infinity;
     return [...this.hints.stop(), { kind: 'share' }];
   }
 
   override report(event: StoryReport, now: number): StoryEffect[] {
+    if (event.kind === 'door-request') {
+      if (this.stage === 'waiting') {
+        return this.share();
+      }
+      this.shareForDoor ||= this.keeps();
+      return [];
+    }
+    if (event.kind === 'door-request-ended') {
+      this.shareForDoor = false;
+      return [];
+    }
     const hinted = this.stage === 'waiting' ? this.hints.report(event, now) : undefined;
     if (hinted) {
       return hinted;
@@ -709,7 +722,7 @@ export class ShareBeat extends QuietBeat {
       }
       // All eaten: Mrs Helenka has a treat for the companion.
       this.stage = 'giving';
-      this.wantBite = this.wantShare = false;
+      this.wantBite = this.wantShare = this.shareForDoor = false;
       return this.serving === 'home' ? this.give() : [];
     }
     if (event.kind === 'eating' && this.stage === 'sharing' && event.treats >= 2) {
@@ -792,7 +805,7 @@ export class ShareBeat extends QuietBeat {
 
   /** A kept bite or sharing comes next: newer walks wait until it is over. */
   owesStep(): boolean {
-    return this.wantBite || this.wantShare;
+    return this.wantBite || this.wantShare || this.shareForDoor;
   }
 
   /** What has happened so far, for tests. */

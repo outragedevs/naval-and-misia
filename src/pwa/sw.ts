@@ -24,8 +24,8 @@
  *   breaks a request the network can answer (src/pwa/serve.ts). Range
  *   requests are answered from the cache (Safari media).
  *
- * Updates: the browser's update check fetches a new sw.js; the new worker
- * precaches and verifies the complete new build, then activates at once. If
+ * Updates: the page registers the worker script named by the release marker;
+ * the worker precaches and verifies the complete build, then activates. If
  * the browser loses that skipWaiting, the page asks again (`SKIP_WAITING`).
  * A running game keeps the files it was built with; a page that has not been
  * touched yet reloads into the new build (src/pwa/register.ts).
@@ -54,11 +54,13 @@ import {
   recordForRefill,
   type InstallRecord,
   PAGE_FILE,
+  SERVICE_WORKER_FILE,
   precacheFetchUrl,
   precacheUrl,
   type PrecacheManifest,
   SKIP_WAITING_INSTALL_PAUSE,
   SKIP_WAITING_RETRIES,
+  VERSION_FILE,
 } from './precache';
 import { isEntryPath, routeRequest, scopePath } from './route';
 import {
@@ -97,6 +99,7 @@ interface ClientsLike {
 }
 
 interface WorkerScope {
+  readonly location: { readonly href: string };
   readonly registration: ServiceWorkerRegistration;
   readonly clients: ClientsLike;
   /** This worker itself; not in every browser (Safari before 16.4, say). */
@@ -157,6 +160,32 @@ function openInstalls(): Promise<Cache> {
   return caches.open(INSTALL_REGISTRY);
 }
 
+/** Confirms that this build is still published after its files have been verified. */
+async function confirmPublishedRelease(): Promise<void> {
+  const marker = new URL(VERSION_FILE, SCOPE);
+  marker.searchParams.set('install', `${Date.now()}-${Math.random()}`);
+  const abort = new AbortController();
+  const timeout = setTimeout(() => abort.abort(), 3_000);
+  try {
+    const response = await fetch(marker.href, {
+      cache: 'no-store',
+      credentials: 'same-origin',
+      redirect: 'error',
+      signal: abort.signal,
+    });
+    const release: unknown = response.ok ? await response.json() : null;
+    if (
+      typeof release !== 'object' ||
+      release === null ||
+      Reflect.get(release, 'version') !== PRECACHE.version
+    ) {
+      throw new Error('Service worker release is not published');
+    }
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 /**
  * Fetches every file of this deploy (the page from the scope URL), bypassing
  * the HTTP cache and refusing redirects, and checks it; only when every file
@@ -174,6 +203,14 @@ function openInstalls(): Promise<Cache> {
  * added to, never overwritten or deleted.
  */
 async function precache(): Promise<void> {
+  const script = worker.location.href;
+  if (
+    script !== new URL(SERVICE_WORKER_FILE, SCOPE).href &&
+    script !== new URL(`sw-${PRECACHE.version}.js`, SCOPE).href
+  ) {
+    // A rollout must not install a different build under the advertised URL.
+    throw new Error('Service worker release does not match its script URL');
+  }
   const created = !(await caches.has(CACHE));
   ownInstall = { started: Date.now(), tie: Math.random() };
   await installWithRecord({
@@ -189,8 +226,8 @@ async function precache(): Promise<void> {
         await (await openInstalls()).delete(RECORD_URL);
       },
     },
-    install: async () =>
-      installBuild(
+    install: async () => {
+      await installBuild(
         PRECACHE.files.map((entry) => ({ entry, key: precacheUrl(entry.path, SCOPE) })),
         (entry) =>
           fetch(precacheFetchUrl(entry.path, SCOPE), {
@@ -199,7 +236,9 @@ async function precache(): Promise<void> {
             redirect: 'error',
           }),
         await caches.open(CACHE),
-      ),
+      );
+      await confirmPublishedRelease();
+    },
     deleteCache: () => caches.delete(CACHE),
   });
 }
@@ -459,7 +498,7 @@ worker.addEventListener('message', (event) => {
       .then(() => BUILDS.lookup(clientId))
       .then((build) => {
         const older = build !== null && build !== CACHE ? build : null;
-        port.postMessage({ older } satisfies BuildAnswer);
+        port.postMessage({ older, version: PRECACHE.version } satisfies BuildAnswer);
       })
       .then(cleanUp),
   );

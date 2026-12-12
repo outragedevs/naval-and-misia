@@ -143,6 +143,7 @@ describe('precache list of a build', () => {
     expect(paths).toContain('manifest.webmanifest');
     expect(paths.some((path) => /^assets\/index-[^/]+\.js$/.test(path))).toBe(true);
     expect(paths.some((path) => /^assets\/icon-192-[^/]+\.png$/.test(path))).toBe(true);
+    expect(paths.some((path) => /^assets\/apple-touch-icon-[^/]+\.png$/.test(path))).toBe(true);
     expect(paths).toEqual(expect.arrayContaining([`audio/${audioFile}`, 'sounds/meow#2.mp3']));
     expect(paths.some((path) => /^audio\/index-[0-9a-f]{12}\.json$/.test(path))).toBe(true);
     expect(paths).not.toContain('audio/index.json');
@@ -164,26 +165,76 @@ describe('precache list of a build', () => {
   it('leaves out files that were already in the output directory', () => {
     expect(paths.filter((path) => path.startsWith('other/') || path === 'stray.txt')).toEqual([]);
   });
+
+  it('publishes the matching version marker and keeps both worker URLs out of the precache', () => {
+    const outDir = join(dir, 'out');
+    const legacy = readFileSync(join(outDir, 'sw.js'), 'utf8');
+    const version = /"version":"([0-9a-f]{16})"/.exec(legacy)?.[1];
+    expect(version).toBeDefined();
+    const marker: unknown = JSON.parse(readFileSync(join(outDir, 'version.json'), 'utf8'));
+    expect(marker).toEqual({ version });
+    const versioned = `sw-${version}.js`;
+    expect(readFileSync(join(outDir, versioned), 'utf8')).toBe(legacy);
+    expect(paths).not.toContain('version.json');
+    expect(paths).not.toContain('sw.js');
+    expect(paths).not.toContain(versioned);
+  });
 });
 
-describe('kitchen in the full game', () => {
-  it('precaches the kitchen at the origin root without changing the classic build', async () => {
+describe('optional rooms', () => {
+  it('precaches the optional rooms in the full game and both room previews', async () => {
     const { dir, remove } = tempDir('full-game');
     try {
       const full = join(dir, 'full');
       const classic = join(dir, 'classic');
+      const kitchen = join(dir, 'kitchen');
+      const garden = join(dir, 'garden');
       const publicDir = join(dir, 'public');
       await buildInto({ outDir: full, publicDir, base: '/', mode: 'full' });
       await buildInto({ outDir: classic, publicDir, base: '/' });
-      const kitchenPath = /^assets\/(kitchen-bg|door-to-kitchen|door-to-living-room|chestnut)-/;
+      await buildInto({ outDir: kitchen, publicDir, base: '/kuchnia/' });
+      await buildInto({ outDir: garden, publicDir, base: '/ogrod/' });
+      const optionalPath =
+        /^assets\/(kitchen-(?:bg|top|bottom)|door-to-(?:kitchen|living-room|garden(?:-night)?)|chestnut|garden-(?:night-)?(?:bg|top|bottom)|bench|flowers-stems|flowers-heads|watering-(?:can|drops)|butterfly-(?:left|right|body)|bird|chime-(?:mount|low|mid|high)|faucet(?:-stream)?|bubble(?:-rose|-pop)?|lantern(?:-glow)?|firefly|orchard-(?:night-)?(?:bg|top|bottom)|gate-to-orchard(?:-night)?|log|boat|lily|frog|pear|basket-front|ripple|peeking|rolling)-[\w-]{8}\.svg$/;
+      const orchardBasket = readFileSync(join(ROOT, 'art', 'orchard', 'basket.svg'));
+      const basketPath = /^assets\/basket-[\w-]{8}\.svg$/;
+      const roomPictures = (outDir: string) =>
+        precachedPaths(join(outDir, 'sw.js'))
+          .filter(
+            (path) =>
+              optionalPath.test(path) ||
+              (basketPath.test(path) && readFileSync(join(outDir, path)).equals(orchardBasket)),
+          )
+          .toSorted();
+      const fullPictures = roomPictures(full);
+      expect(fullPictures).toHaveLength(55);
       expect(
-        precachedPaths(join(full, 'sw.js')).filter((path) => kitchenPath.test(path)),
-      ).toHaveLength(4);
+        fullPictures.filter((path) => /^assets\/faucet-[\w-]{8}\.svg$/.test(path)),
+      ).toHaveLength(1);
       expect(
-        precachedPaths(join(classic, 'sw.js')).filter((path) => kitchenPath.test(path)),
-      ).toEqual([]);
+        fullPictures.filter((path) => /^assets\/(?:peeking|rolling)-/.test(path)),
+      ).toHaveLength(2);
+      expect(fullPictures.filter((path) => path.startsWith('assets/garden-night-'))).toHaveLength(
+        3,
+      );
+      expect(
+        fullPictures.filter((path) => path.startsWith('assets/door-to-kitchen-')),
+      ).toHaveLength(2);
+      expect(fullPictures.filter((path) => path.startsWith('assets/orchard-'))).toHaveLength(6);
+      expect(
+        fullPictures.filter((path) => path.startsWith('assets/gate-to-orchard-')),
+      ).toHaveLength(2);
+      expect(fullPictures.filter((path) => path.startsWith('assets/door-to-garden-'))).toHaveLength(
+        3,
+      );
+      expect(roomPictures(kitchen)).toEqual(fullPictures);
+      expect(roomPictures(garden)).toEqual(fullPictures);
+      expect(roomPictures(classic)).toEqual([]);
       expect(readFileSync(join(full, 'index.html'), 'utf8')).toContain(
         'href="/manifest.webmanifest"',
+      );
+      expect(readFileSync(join(garden, 'index.html'), 'utf8')).toContain(
+        'href="/ogrod/manifest.webmanifest"',
       );
     } finally {
       remove();

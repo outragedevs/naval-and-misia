@@ -9,6 +9,7 @@ import {
   KITCHEN_DOOR_DEPTH,
   KITCHEN_FLOOR_EDGE,
   KITCHEN_FLOOR_TOP,
+  KITCHEN_GARDEN_DOOR,
   KITCHEN_LAYOUT,
   kitchenCounterFloor,
   kitchenCounterSeat,
@@ -18,29 +19,46 @@ import {
 } from '../game/kitchen';
 import type { Layout } from '../game/layout';
 import { maskPainted, type AlphaMask, type PartMasks } from '../game/mask';
-import { drawnHit, otherCat, resolveTap, walkRoute, walkTarget, type Point } from '../game/play';
+import {
+  drawnHit,
+  FIRST_ACTIVE_CAT,
+  otherCat,
+  resolveTap,
+  walkRoute,
+  walkTarget,
+  type Point,
+} from '../game/play';
 import { insideRect } from '../game/props';
 import { LAYOUT_KEY, readLayout } from '../game/responsive';
 import { edgeFill, parseColor, visibleArtRect } from '../game/room';
 import { gameSound } from '../sound/sound';
 import { CatActor } from './CatActor';
+import { WindupMouse } from './WindupMouse';
+import {
+  arriveThroughDoor,
+  leaveThroughDoor,
+  type DoorArrival,
+  type DoorwayPath,
+} from './door-travel';
 import { shareFrameTime } from './frame-time';
 import { freezeWhileHidden } from './freeze';
+import { gardenArtReady, loadGardenArt, removeGardenArt } from './garden-art';
 import { SceneKey } from './keys';
-import { kitchenKey } from './kitchen-art';
+import { kitchenKey, retryKitchenDecorations } from './kitchen-art';
+import { KitchenBubbles } from './KitchenBubbles';
 import { readTextureMasks } from './masks';
 import { viewOf } from './RigView';
 
 const LAYOUT_EVENT = `changedata-${LAYOUT_KEY}`;
-const [width, height] = KITCHEN_LAYOUT.canvas;
-if (width === undefined || height === undefined) {
+const [canvasWidth, canvasHeight] = KITCHEN_LAYOUT.canvas;
+if (canvasWidth === undefined || canvasHeight === undefined) {
   throw new Error('Incomplete kitchen art geometry');
 }
 const BACKGROUND = {
   x: 0,
   y: 0,
-  width,
-  height,
+  width: canvasWidth,
+  height: canvasHeight,
   side_margin: KITCHEN_LAYOUT.background.sideMargin,
 };
 const EDGES = {
@@ -48,18 +66,35 @@ const EDGES = {
   bottom: { color: KITCHEN_LAYOUT.background.bottom, opacity: 1 },
 };
 
+const TO_LIVING: DoorwayPath = {
+  threshold: {
+    x: KITCHEN_LAYOUT.kitchenDoor.threshold[0] ?? 545,
+    y: KITCHEN_LAYOUT.kitchenDoor.threshold[1] ?? 608,
+  },
+  floor: { naval: { x: 668, y: 796 }, misia: { x: 838, y: 675 } },
+};
+const TO_GARDEN: DoorwayPath = {
+  threshold: { x: 1552, y: 602 },
+  floor: { naval: { x: 1275, y: 785 }, misia: { x: 1495, y: 672 } },
+};
+type KitchenExit = typeof SceneKey.Room | typeof SceneKey.Garden;
+type BackgroundLayer = 'top' | 'background' | 'bottom';
+
 type KitchenOrder =
   | { readonly kind: 'floor'; readonly cat: CatName; readonly point: Point }
   | { readonly kind: 'counter'; readonly cat: CatName; readonly point: Point }
   | { readonly kind: 'chestnut'; readonly cat: CatName; readonly selection: number };
 
-/** The kitchen is an optional pause in the day. Both scenes keep their own poses and clocks. */
+/** The kitchen keeps its toy between visits. Both cats arrive together through the door. */
 export class KitchenScene extends Phaser.Scene {
   private cats!: Record<CatName, CatActor>;
+  private bubbles!: KitchenBubbles;
+  private windupMouse!: WindupMouse;
   private nut!: Phaser.GameObjects.Image;
   private nutMask: AlphaMask | undefined;
   private edges: Phaser.GameObjects.Image[] = [];
   private edgePaint!: Phaser.GameObjects.Graphics;
+  private backgroundKeys: BackgroundLayer[] = [];
   private masks: Readonly<Record<CatName, PartMasks>> = { naval: {}, misia: {} };
   private active: CatName | undefined;
   private armed: CatName | undefined;
@@ -73,13 +108,21 @@ export class KitchenScene extends Phaser.Scene {
   private rolling = false;
   private clearing = false;
   private reducedMotion = false;
+  private arrival: DoorArrival | undefined;
+  private leavingFor: KitchenExit | undefined;
+  private exitRequests = 0;
+  private crossing = false;
+  private gardenDoorReady = false;
+  private waitingForGarden = false;
+  private gardenArtRequest: AbortController | undefined;
 
   constructor() {
     super(SceneKey.Kitchen);
   }
 
-  init(data: { readonly masks?: Readonly<Record<CatName, PartMasks>> }): void {
-    this.masks = data.masks ?? { naval: {}, misia: {} };
+  init(data: DoorArrival | undefined): void {
+    this.arrival = data?.from ? data : undefined;
+    this.masks = data?.masks ?? { naval: {}, misia: {} };
   }
 
   create(): void {
@@ -93,13 +136,15 @@ export class KitchenScene extends Phaser.Scene {
     this.queued = undefined;
     this.rolling = false;
     this.clearing = false;
+    this.leavingFor = undefined;
+    this.crossing = false;
+    this.waitingForGarden = false;
     this.reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     this.edgePaint = this.add.graphics().setDepth(-2);
-    this.add
-      .image(0, 0, kitchenKey('background'))
-      .setOrigin(0, 0)
-      .setDisplaySize(BACKGROUND.width, BACKGROUND.height)
-      .setDepth(-1);
+    this.backgroundKeys = [];
+    for (const key of ['top', 'background', 'bottom'] as const) {
+      this.addBackground(key);
+    }
     const door = KITCHEN_LAYOUT.kitchenDoor;
     this.add
       .image(door.x, door.y, kitchenKey('exit'))
@@ -107,7 +152,11 @@ export class KitchenScene extends Phaser.Scene {
       .setDisplaySize(door.width, door.height)
       .setDepth(KITCHEN_DOOR_DEPTH);
 
+    this.gardenDoorReady = false;
+    this.addGardenDoor();
+
     this.cats = { naval: this.seatCat('naval'), misia: this.seatCat('misia') };
+    this.bubbles = new KitchenBubbles(this, this.reducedMotion, (x) => this.watchBubbles(x));
     const { x, y } = CHESTNUT_START;
     const { width: nutWidth, height: nutHeight } = KITCHEN_LAYOUT.chestnut;
     this.nut = this.add
@@ -116,14 +165,26 @@ export class KitchenScene extends Phaser.Scene {
       .setDepth(chestnutDepth(y))
       .setName('chestnut');
     this.nutMask = readTextureMasks(this.textures, { chestnut: kitchenKey('chestnut') }).chestnut;
+    this.windupMouse = new WindupMouse(this, SceneKey.Kitchen, {
+      cats: () => Object.values(this.cats),
+      props: () => [this.nut.getBounds()],
+      active: () => this.cats[this.active ?? this.arrival?.active ?? FIRST_ACTIVE_CAT],
+      reducedMotion: this.reducedMotion,
+    });
 
     this.input.on(Phaser.Input.Events.POINTER_DOWN, this.onTap);
     this.registry.events.on(LAYOUT_EVENT, this.onLayoutChange);
-    this.events.on(Phaser.Scenes.Events.WAKE, this.resumeWalkingSound);
+    this.textures.on(Phaser.Textures.Events.ADD, this.onArtAdded);
+    this.events.on(Phaser.Scenes.Events.WAKE, this.reenter);
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
       this.input.off(Phaser.Input.Events.POINTER_DOWN, this.onTap);
       this.registry.events.off(LAYOUT_EVENT, this.onLayoutChange);
-      this.events.off(Phaser.Scenes.Events.WAKE, this.resumeWalkingSound);
+      this.textures.off(Phaser.Textures.Events.ADD, this.onArtAdded);
+      this.events.off(Phaser.Scenes.Events.WAKE, this.reenter);
+      this.bubbles.clear();
+      this.gardenArtRequest?.abort();
+      this.gardenArtRequest = undefined;
+      removeGardenArt(this.textures);
       for (const cat of Object.values(this.cats)) {
         cat.destroy();
       }
@@ -135,7 +196,56 @@ export class KitchenScene extends Phaser.Scene {
     }
     shareFrameTime(this);
     freezeWhileHidden(this);
+    if (this.arrival) {
+      this.walkIn(this.arrival, this.arrival.selected === true);
+    } else {
+      this.bubbles.invite();
+    }
   }
+
+  private addBackground(key: BackgroundLayer): void {
+    if (this.backgroundKeys.includes(key) || !this.textures.exists(kitchenKey(key))) {
+      return;
+    }
+    this.backgroundKeys.push(key);
+    const { x, y, width, height } = this.backgroundBounds(key);
+    this.add
+      .image(x, y, kitchenKey(key))
+      .setOrigin(0, 0)
+      .setDisplaySize(width, height)
+      .setDepth(-1);
+  }
+
+  private addGardenDoor(): void {
+    const key = kitchenKey('gardenEntry');
+    if (this.gardenDoorReady || !this.textures.exists(key)) {
+      return;
+    }
+    const { x, y, width, height } = KITCHEN_GARDEN_DOOR;
+    this.add
+      .image(x, y, key)
+      .setOrigin(0, 0)
+      .setDisplaySize(width, height)
+      .setDepth(KITCHEN_DOOR_DEPTH);
+    this.gardenDoorReady = true;
+  }
+
+  private readonly onArtAdded = (key: string): void => {
+    if (key === kitchenKey('top') || key === kitchenKey('bottom')) {
+      this.addBackground(key === kitchenKey('top') ? 'top' : 'bottom');
+      const layout = readLayout(this.registry);
+      if (layout) {
+        this.onLayoutChange(undefined, layout);
+      }
+    } else if (key === kitchenKey('gardenEntry')) {
+      this.addGardenDoor();
+    } else if (key === kitchenKey('faucet') || key === kitchenKey('faucetStream')) {
+      this.bubbles.attachArt();
+      if ((this.sys.isActive() || this.sys.isPaused()) && !this.crossing && !this.leavingFor) {
+        this.bubbles.invite();
+      }
+    }
+  };
 
   private seatCat(name: CatName): CatActor {
     const cat = new CatActor(
@@ -154,14 +264,97 @@ export class KitchenScene extends Phaser.Scene {
     return cat;
   }
 
-  private readonly resumeWalkingSound = (): void => {
-    if (this.moving && this.cats[this.moving].isWalking()) {
-      gameSound.catWalking(this.moving);
+  private readonly reenter = (_scene: Phaser.Scenes.Systems, arrival?: DoorArrival): void => {
+    if (arrival) {
+      this.walkIn(arrival, true);
     }
   };
 
+  private walkIn(arrival: DoorArrival, chooseCat: boolean): void {
+    retryKitchenDecorations(this.textures);
+    this.arrival = arrival;
+    this.active = chooseCat ? arrival.active : undefined;
+    this.armed = undefined;
+    this.hinted = undefined;
+    this.crossing = true;
+    arriveThroughDoor(
+      this.cats,
+      arrival.from === SceneKey.Garden ? TO_GARDEN : TO_LIVING,
+      arrival.active,
+      () => {
+        this.crossing = false;
+        if (this.active) {
+          viewOf(this, this.active).setFocus(true);
+        }
+        this.bubbles.invite();
+      },
+    );
+  }
+
+  override update(): void {
+    if (this.waitingForGarden && !this.gardenArtRequest) {
+      this.waitingForGarden = false;
+      if (gardenArtReady(this.textures)) {
+        this.requestExit(SceneKey.Garden);
+      } else {
+        this.windupMouse.gardenUnavailable();
+      }
+    }
+    this.windupMouse.sync(!this.crossing && !this.leavingFor);
+    const destination = this.leavingFor;
+    if (
+      !destination ||
+      this.crossing ||
+      this.rolling ||
+      Object.values(this.cats).some((cat) => cat.isJumping())
+    ) {
+      return;
+    }
+    this.crossing = true;
+    this.moving = undefined;
+    this.clearing = false;
+    if (this.active) {
+      viewOf(this, this.active).setFocus(false);
+    }
+    this.armed = undefined;
+    const active = this.active ?? this.arrival?.active ?? FIRST_ACTIVE_CAT;
+    const path = destination === SceneKey.Room ? TO_LIVING : TO_GARDEN;
+    leaveThroughDoor(
+      this.cats,
+      path,
+      active,
+      kitchenWalkArea,
+      (cat, other) =>
+        kitchenCounterFloor(cat.name, cat.getPosition().x, cat.getPosition(), other) ??
+        path.floor[cat.name],
+      () => {
+        this.leavingFor = undefined;
+        gameSound.roomPaused(destination === SceneKey.Room ? 'living' : 'kitchen');
+        this.sys.sleep();
+        this.scene.run(destination, {
+          from: SceneKey.Kitchen,
+          active,
+          masks: this.masks,
+        } satisfies DoorArrival);
+      },
+    );
+  }
+
+  private requestExit(destination: KitchenExit): void {
+    if (this.leavingFor === destination) {
+      return;
+    }
+    this.leavingFor = destination;
+    this.exitRequests += 1;
+    this.queued = undefined;
+    this.bubbles.clear();
+    gameSound.narratorInvitationEnded('chestnut-invite');
+    gameSound.narratorInvitationEnded('chestnut-turn');
+    gameSound.doorOpened();
+  }
+
   private readonly onTap = (pointer: Phaser.Input.Pointer): void => {
-    if (!this.sys.isActive() || pointer.button !== 0) {
+    if (!this.sys.isActive() || pointer.button !== 0 || this.crossing) {
       return;
     }
     const point = { x: pointer.worldX, y: pointer.worldY };
@@ -181,11 +374,33 @@ export class KitchenScene extends Phaser.Scene {
       (!painted || this.nut.depth >= painted.depth);
     const nearNut = Math.hypot(point.x - this.nut.x, point.y - this.nut.y) <= 75;
     const nearSwat = this.armed !== undefined && nearNut;
-    if (!onNut && !nearSwat && !painted && doorHit(point, KITCHEN_LAYOUT.kitchenDoor)) {
-      gameSound.roomPaused('living');
-      gameSound.doorOpened();
-      this.sys.sleep();
-      this.scene.wake(SceneKey.Room);
+    const exit = doorHit(point, KITCHEN_LAYOUT.kitchenDoor)
+      ? SceneKey.Room
+      : this.gardenDoorReady && doorHit(point, KITCHEN_GARDEN_DOOR)
+        ? SceneKey.Garden
+        : undefined;
+    if (exit && !onNut && !nearSwat && !painted) {
+      if (exit === SceneKey.Garden && (this.gardenArtRequest || !gardenArtReady(this.textures))) {
+        this.leavingFor = undefined;
+        this.waitingForGarden = true;
+        if (!this.gardenArtRequest) {
+          const request = new AbortController();
+          this.gardenArtRequest = request;
+          void loadGardenArt(this, request).finally(() => {
+            if (this.gardenArtRequest === request) {
+              this.gardenArtRequest = undefined;
+            }
+          });
+        }
+      } else {
+        this.waitingForGarden = false;
+        this.requestExit(exit);
+      }
+      return;
+    }
+    // A later tap can lead the cats elsewhere while the garden drawing is still on its way.
+    this.waitingForGarden = false;
+    if (!painted && !onNut && this.bubbles.tap(point)) {
       return;
     }
     const result = onNut ? undefined : (painted?.result ?? resolveTap(point, cats));
@@ -208,11 +423,23 @@ export class KitchenScene extends Phaser.Scene {
     if (this.active && insideRect(KITCHEN_COUNTER_HIT, point)) {
       gameSound.narratorInvitationEnded('chestnut-turn');
       this.request({ kind: 'counter', cat: this.active, point });
-    } else if (this.active && point.y >= KITCHEN_FLOOR_EDGE) {
+    } else if (
+      !painted &&
+      !this.windupMouse.tap(point) &&
+      this.active &&
+      point.y >= KITCHEN_FLOOR_EDGE
+    ) {
       gameSound.narratorInvitationEnded('chestnut-turn');
       this.request({ kind: 'floor', cat: this.active, point });
     }
   };
+
+  private watchBubbles(x: number): void {
+    const cat = this.cats[this.active ?? this.arrival?.active ?? FIRST_ACTIVE_CAT];
+    if (this.moving === cat.name || !cat.lookAt(x, false)) {
+      cat.cheer();
+    }
+  }
 
   private hintAtChestnut(): void {
     if (this.hinted && this.cats[this.hinted].isReacting()) {
@@ -255,6 +482,7 @@ export class KitchenScene extends Phaser.Scene {
 
   /** One cat moves at a time; a new aim of the same walking cat can redirect it. */
   private request(order: KitchenOrder): boolean {
+    this.leavingFor = undefined;
     if (
       this.moving &&
       (this.moving !== order.cat ||
@@ -358,9 +586,11 @@ export class KitchenScene extends Phaser.Scene {
       return false;
     }
     this.moving = cat.name;
+    const exitRequests = this.exitRequests;
     cat.jumpTo(landing, 'floor', () => {
       gameSound.jumpEnded(cat.name);
-      if (this.queued?.cat === cat.name) {
+      // An exit tap discarded the walk that originally sent this cat down.
+      if (this.exitRequests !== exitRequests || this.queued?.cat === cat.name) {
         return this.finished(cat.name);
       }
       this.moving = undefined;
@@ -460,7 +690,7 @@ export class KitchenScene extends Phaser.Scene {
       return;
     }
     this.chestnutTurn = 'done';
-    if (name === swatter || this.moving || this.armed) {
+    if (name === swatter || this.moving || this.armed || this.leavingFor) {
       return;
     }
     const cat = this.cats[name];
@@ -474,6 +704,11 @@ export class KitchenScene extends Phaser.Scene {
     this.nut.setPosition(x, y).setDepth(chestnutDepth(y));
   }
 
+  private backgroundBounds(key: BackgroundLayer) {
+    const y = key === 'top' ? -BACKGROUND.height : key === 'bottom' ? BACKGROUND.height : 0;
+    return { ...BACKGROUND, y };
+  }
+
   private readonly onLayoutChange = (_parent: unknown, layout: Layout): void => {
     const view = visibleArtRect(ROOM_LAYOUT, layout.world);
     const camera = this.cameras.main;
@@ -484,33 +719,40 @@ export class KitchenScene extends Phaser.Scene {
     for (const image of this.edges) {
       image.destroy();
     }
-    const fill = edgeFill(BACKGROUND, EDGES, view);
+    const top = this.backgroundKeys.includes('top') ? -BACKGROUND.height : 0;
+    const bottom = this.backgroundKeys.includes('bottom')
+      ? 2 * BACKGROUND.height
+      : BACKGROUND.height;
+    const fill = edgeFill({ ...BACKGROUND, y: top, height: bottom - top }, EDGES, view);
     for (const band of fill.bands) {
       this.edgePaint
         .fillStyle(band.color, band.alpha)
         .fillRect(band.x, band.y, band.width, band.height);
     }
     camera.setBackgroundColor(parseColor(EDGES.bottom.color));
-    const key = kitchenKey('background');
-    const texture = this.textures.get(key);
-    const source = texture.getSourceImage();
-    this.edges = fill.stretches.map((strip) => {
-      const frame = `column-${strip.sourceX}`;
-      if (!texture.has(frame)) {
-        texture.add(
-          frame,
-          0,
-          Math.floor((strip.sourceX * source.width) / BACKGROUND.width),
-          0,
-          1,
-          source.height,
-        );
-      }
-      return this.add
-        .image(strip.x, 0, key, frame)
-        .setOrigin(0, 0)
-        .setDisplaySize(strip.width, BACKGROUND.height)
-        .setDepth(-2);
+    this.edges = this.backgroundKeys.flatMap((layer) => {
+      const key = kitchenKey(layer);
+      const texture = this.textures.get(key);
+      const source = texture.getSourceImage();
+      const bounds = this.backgroundBounds(layer);
+      return edgeFill(bounds, EDGES, view).stretches.map((strip) => {
+        const frame = `column-${strip.sourceX}`;
+        if (!texture.has(frame)) {
+          texture.add(
+            frame,
+            0,
+            Math.floor((strip.sourceX * source.width) / bounds.width),
+            0,
+            1,
+            source.height,
+          );
+        }
+        return this.add
+          .image(strip.x, bounds.y, key, frame)
+          .setOrigin(0, 0)
+          .setDisplaySize(strip.width, bounds.height)
+          .setDepth(-2);
+      });
     });
   };
 }

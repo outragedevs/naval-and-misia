@@ -24,6 +24,7 @@ import {
 } from '../src/pwa/precache';
 import { longestWait } from '../src/game/wake';
 import { SKIP_WAITING } from '../src/pwa/handover';
+import { isOwnWorker, VERSION_FILE, versionedWorkerFile } from '../src/pwa/release';
 import { TEST_HOOK_PARAM } from '../src/test-hook';
 import { startHost, type TestHost } from './host';
 import { colorDistance, rgb, samplePixels } from './pixels';
@@ -352,15 +353,14 @@ test('plays the exported sound offline from the worker cache', async ({
 /** Waits until a page's controlling worker is the one registered for `scope`. */
 async function expectControlledBy(page: Page, scope: string): Promise<void> {
   await expect
-    .poll(
-      () =>
-        page.evaluate(() => {
-          const controller = navigator.serviceWorker.controller;
-          return controller?.state === 'activated' ? controller.scriptURL : 'none';
-        }),
-      SETTLE,
-    )
-    .toBe(new URL('sw.js', scope).href);
+    .poll(async () => {
+      const worker = await page.evaluate(() => {
+        const controller = navigator.serviceWorker.controller;
+        return controller?.state === 'activated' ? { scriptURL: controller.scriptURL } : null;
+      });
+      return isOwnWorker(worker, new URL(scope));
+    }, SETTLE)
+    .toBe(true);
 }
 
 /** How many files a build's worker lists for its precache. */
@@ -670,10 +670,10 @@ test('a failed install that finds its cache already there leaves it untouched', 
     // keeps the name on purpose, to check the guard behind that: an install
     // whose cache already exists (one of its hashes is wrong here) fails
     // without overwriting or deleting that cache.
-    const worker = await (await fetch(new URL('sw.js', host.url))).text();
+    const worker = (await currentBuild(host)).worker;
     expect(worker).toMatch(precacheEntry('index.html'));
     host.replace(
-      '/sw.js',
+      `/${versionedWorkerFile(workerVersion(worker))}`,
       `${worker.replace(precacheEntry('index.html'), JSON.stringify({ path: 'index.html', sha256: '0'.repeat(64) }))}\n// changed\n`,
     );
     expect(await checkForUpdate(page)).toBe('redundant');
@@ -804,6 +804,146 @@ test('a stalled network does not hold up the start', async ({
   await expectGameShown(page);
   expect(stalled.map((route) => route.request().url())).toEqual([]);
   await context.unrouteAll({ behavior: 'ignoreErrors' });
+});
+
+test('a matching marker pins a legacy worker without reloading the game', async ({
+  context,
+}, testInfo) => {
+  skipUnlessWebgl(testInfo.project.metadata);
+  await withHost(async (host) => {
+    host.replace(`/${VERSION_FILE}`, null);
+    const page = await openGame(context, host.url);
+    // A first visit without the marker can play online and does not
+    // install a worker at the unversioned URL.
+    expect(await page.evaluate(() => navigator.serviceWorker.getRegistration())).toBeUndefined();
+    expect(host.requests.some((request) => request.path === '/sw.js')).toBe(false);
+    // Simulate an existing pre-versioning install upgrading via its old URL.
+    const version = workerVersion((await currentBuild(host)).worker);
+    host.replace(`/${VERSION_FILE}`, JSON.stringify({ version }));
+    await page.evaluate(async () => {
+      await navigator.serviceWorker.register('./sw.js', { scope: './', updateViaCache: 'none' });
+    });
+    await expectControlledBy(page, host.url);
+    const script = new URL('sw.js', host.url).href;
+    expect(await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toBe(script);
+    const cachesBefore = await appCaches(page);
+    const loads = countLoads(page);
+
+    // Publishing the marker for an installed build pins its URL. The
+    // identical release uses the same cache and needs no automatic reload.
+    await page.reload();
+    await expectGameShown(page);
+    const pinned = new URL(versionedWorkerFile(version), host.url).href;
+    await expect
+      .poll(() => page.evaluate(() => navigator.serviceWorker.controller?.scriptURL), SETTLE)
+      .toBe(pinned);
+    expect(await appCaches(page)).toEqual(cachesBefore);
+    expect(loads()).toBe(1);
+
+    // A coherent legacy build may be visible through stale CDN paths while
+    // the marker is temporarily unavailable. The pin protects the game.
+    const stale = await nextBuild(host, { missingScript: false });
+    host.replace('/', stale.page);
+    host.replace('/index.html', stale.page);
+    host.replace('/sw.js', stale.worker);
+    host.replace(`/${VERSION_FILE}`, null);
+    await page.reload();
+    await expectGameShown(page);
+    expect(await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toBe(pinned);
+    await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(0, SETTLE);
+    expect(loads()).toBe(2);
+    await expectOfflineStart(page, context, host.url);
+  });
+});
+
+test('a rollback follows the published release marker', async ({ context }, testInfo) => {
+  skipUnlessWebgl(testInfo.project.metadata);
+  await withHost(async (host) => {
+    const first = { ...(await currentBuild(host)), missing: null };
+    const firstVersion = workerVersion(first.worker);
+    const page = await openGame(context, host.url);
+    await expectControlledBy(page, host.url);
+
+    const newer = await nextBuild(host, { missingScript: false, newScript: true });
+    const newerVersion = workerVersion(newer.worker);
+    serveBuild(host, newer);
+    await page.reload();
+    await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(1, SETTLE);
+    await expectGameShown(page);
+    const newerScript = new URL(versionedWorkerFile(newerVersion), host.url).href;
+    expect(await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toBe(
+      newerScript,
+    );
+
+    // Both unversioned URLs serve the old build, but the marker is missing.
+    // A rollout with stale edge files can produce exactly this combination.
+    serveBuild(host, first);
+    host.replace(`/${VERSION_FILE}`, null);
+    const loads = countLoads(page);
+    await page.reload();
+    await expectGameShown(page);
+    await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(1);
+    expect(await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toBe(
+      newerScript,
+    );
+    expect(loads()).toBe(1);
+
+    // The marker explicitly advertises the rollback. Its worker uses the
+    // versioned URL even if the cached sw.js still serves the newer code.
+    host.replace('/sw.js', {
+      body: newer.worker,
+      maxAge: 14_400,
+      contentType: 'text/javascript',
+    });
+    host.replace(`/${VERSION_FILE}`, JSON.stringify({ version: firstVersion }));
+    await page.reload();
+    const rolledBackScript = new URL(versionedWorkerFile(firstVersion), host.url).href;
+    await expect
+      .poll(
+        () =>
+          page.evaluate(() => navigator.serviceWorker.controller?.scriptURL).catch(() => undefined),
+        SETTLE,
+      )
+      .toBe(rolledBackScript);
+    await expectGameShown(page);
+    await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(0, SETTLE);
+    expect(await pageFetch(page, './index.html')).toBe(first.page);
+    expect(loads()).toBe(3);
+  });
+});
+
+test('a rollback stops a superseded worker after its download', async ({ context }, testInfo) => {
+  skipUnlessWebgl(testInfo.project.metadata);
+  await withHost(async (host) => {
+    const first = { ...(await currentBuild(host)), missing: null };
+    const page = await openGame(context, host.url);
+    await expectControlledBy(page, host.url);
+    const firstCache = await appCaches(page);
+    const active = await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL);
+    const superseded = await nextBuild(host, { missingScript: false });
+    const installingUrl = new URL(versionedWorkerFile(workerVersion(superseded.worker)), host.url)
+      .href;
+    let restored = false;
+    await context.route(
+      (url) => url.pathname === `/${VERSION_FILE}`,
+      async (route) => {
+        if (route.request().serviceWorker()?.url() === installingUrl) {
+          serveBuild(host, first);
+          restored = true;
+        }
+        await route.continue();
+      },
+    );
+    serveBuild(host, superseded);
+    const loads = countLoads(page);
+    await page.reload();
+    await expect.poll(() => restored, SETTLE).toBe(true);
+    await expectGameShown(page);
+    await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(0, SETTLE);
+    expect(await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toBe(active);
+    expect(await appCaches(page)).toEqual(firstCache);
+    expect(loads()).toBe(1);
+  });
 });
 
 test('a returning visitor online gets the new build in the same visit', async ({
@@ -952,6 +1092,103 @@ test('a reload of an open page lands in the new build', async ({ context }, test
     expect(loads()).toBeLessThanOrEqual(2);
   });
 });
+
+for (const base of ['', SUB_PATH.slice(1)]) {
+  test(`one touch-device reload upgrades with an old sw.js at /${base}`, async ({
+    browser,
+  }, testInfo) => {
+    skipUnlessWebgl(testInfo.project.metadata);
+    await withHost(async (host) => {
+      const context = await browser.newContext({ hasTouch: true, viewport: VIEWPORT });
+      try {
+        const scope = new URL(base, host.url).href;
+        const page = await openGame(context, host.url);
+        await expectControlledBy(page, host.url);
+        if (base) {
+          await page.goto(scope);
+          await expectGameShown(page);
+          await expectControlledBy(page, scope);
+        }
+
+        const original = await (await fetch(new URL('sw.js', scope))).text();
+        const next = await nextBuild(host, { missingScript: false, newScript: true, base });
+        serveBuild(host, next, base);
+        host.replace(`/${base}sw.js`, {
+          body: original,
+          maxAge: 14_400,
+          contentType: 'text/javascript',
+        });
+        const version = workerVersion(next.worker);
+        const markerChecks: string[] = [];
+        page.on('request', (request) => {
+          const url = new URL(request.url());
+          if (url.pathname === `/${base}${VERSION_FILE}`) {
+            markerChecks.push(url.searchParams.get('check') ?? '');
+          }
+        });
+
+        // Hold one network fetch by the installing worker so the first
+        // touch arrives before the new build has finished installing.
+        const install: { proceed?: () => void } = {};
+        const supplied = new Promise<void>((resolve) => {
+          install.proceed = resolve;
+        });
+        let intercepted = false;
+        await context.route(scope, async (route) => {
+          if (route.request().serviceWorker()) {
+            intercepted = true;
+            await supplied;
+          }
+          await route.continue();
+        });
+        const loads = countLoads(page);
+        try {
+          await page.reload({ waitUntil: 'domcontentloaded' });
+          await expect.poll(() => intercepted, SETTLE).toBe(true);
+          await expect(page.locator('#game canvas')).toHaveCount(0);
+          await expect(page.locator('#game-loading')).toBeVisible();
+          await page.touchscreen.tap(VIEWPORT.width / 2, VIEWPORT.height / 2);
+        } finally {
+          install.proceed?.();
+        }
+
+        await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(1, SETTLE);
+        await expectGameShown(page);
+        await expect(page.locator('#game-loading')).toBeHidden();
+        expect(loads()).toBe(2);
+        const versionedUrl = new URL(versionedWorkerFile(version), scope).href;
+        expect(await page.evaluate(() => navigator.serviceWorker.controller?.scriptURL)).toBe(
+          versionedUrl,
+        );
+        expect(await pageFetch(page, './index.html')).toBe(next.page);
+        const installed = await appCaches(page);
+        expect(installed).toContain(cacheName(scope, version));
+
+        // The next check still bypasses the marker cache, but an unchanged
+        // version never re-downloads the precache or reloads a second time.
+        const since = host.requests.length;
+        await page.reload();
+        await expectGameShown(page);
+        expect(loads()).toBe(3);
+        const requests = host.requests.slice(since);
+        expect(requests.some((request) => request.path === `/${base}${VERSION_FILE}`)).toBe(true);
+        expect(requests.filter((request) => request.path === `/${base}`)).toEqual([]);
+        if (base) {
+          expect(requests.filter((request) => request.path === `/${VERSION_FILE}`)).toEqual([]);
+        }
+        expect(await appCaches(page)).toEqual(installed);
+        expect(markerChecks.length).toBeGreaterThanOrEqual(2);
+        expect(markerChecks).not.toContain('');
+        expect(new Set(markerChecks).size).toBe(markerChecks.length);
+        await expectOfflineStart(page, context, scope);
+        await expect(page.locator(NEXT_BUILD_MARKER)).toHaveCount(1);
+        expect(loads()).toBe(4);
+      } finally {
+        await context.close();
+      }
+    });
+  });
+}
 
 /**
  * Opens the game in a new page of `context`, lets the child touch it, then
@@ -1417,7 +1654,7 @@ test('a stalled install of a new build does not hold up the start', async ({
   });
 });
 
-test('a host with a different sw.js on every request causes at most one automatic reload', async ({
+test('a host publishing another version on every check causes at most one automatic reload', async ({
   context,
 }, testInfo) => {
   skipUnlessWebgl(testInfo.project.metadata);
@@ -1426,16 +1663,20 @@ test('a host with a different sw.js on every request causes at most one automati
     await expectControlledBy(first, host.url);
     await first.close();
 
-    // Every fetch of sw.js gets a new worker (a new version of the next
-    // build), as a host that stamps each answer would serve it.
+    // The marker changes after the page and the installer have both checked
+    // the next release. The third release has the same page and its own cache.
     const next = await nextBuild(host, { missingScript: false });
-    host.replace('/', next.page);
-    host.replace('/index.html', next.page);
-    let workers = 0;
-    host.replace('/sw.js', () => {
-      workers += 1;
-      return `${next.worker.replace(/"version":"[0-9a-f]+"/, `"version":"${sha256(`${next.page}${workers}`).slice(0, 16)}"`)}\n// ${workers}\n`;
-    });
+    const nextVersion = workerVersion(next.worker);
+    const thirdVersion = sha256(`${next.worker}\n// Third release`).slice(0, 16);
+    serveBuild(host, next);
+    host.replace(
+      `/${versionedWorkerFile(thirdVersion)}`,
+      next.worker.replace(`"version":"${nextVersion}"`, `"version":"${thirdVersion}"`),
+    );
+    let checks = 0;
+    host.replace(`/${VERSION_FILE}`, () =>
+      JSON.stringify({ version: ++checks <= 2 ? nextVersion : thirdVersion }),
+    );
 
     const page = await context.newPage();
     await watchPageLife(page);
@@ -1448,7 +1689,7 @@ test('a host with a different sw.js on every request causes at most one automati
     await expect.poll(async () => (await pageLife(page)).settledChanges, SETTLE).toBeGreaterThan(0);
     expect((await pageLife(page)).unloading).toBe(false);
     expect(loads()).toBe(2);
-    expect(workers).toBeGreaterThanOrEqual(2);
+    expect(checks).toBeGreaterThanOrEqual(2);
   });
 });
 
@@ -1671,6 +1912,15 @@ const precacheEntry = (path: string): RegExp =>
 
 const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex');
 
+/** The build id carried by the worker and its release marker. */
+function workerVersion(worker: string): string {
+  const version = /"version":"([0-9a-f]{16})"/.exec(worker)?.[1];
+  if (!version) {
+    throw new Error('sw.js has no build id');
+  }
+  return version;
+}
+
 /** The next build's game script, where it has its own (`newScript`). */
 const NEXT_SCRIPT = 'assets/index-next1234.js';
 
@@ -1750,9 +2000,12 @@ async function nextBuild(
  * for the root deploy or the one under `base` (say `other/`).
  */
 function serveBuild(host: TestHost, build: HostBuild, base = ''): void {
+  const version = workerVersion(build.worker);
   host.replace(`/${base}`, build.page);
   host.replace(`/${base}index.html`, build.page);
   host.replace(`/${base}sw.js`, build.worker);
+  host.replace(`/${base}${versionedWorkerFile(version)}`, build.worker);
+  host.replace(`/${base}${VERSION_FILE}`, JSON.stringify({ version }));
   if (build.missing) {
     host.replace(`/${base}${build.missing}`, null);
   }
@@ -2016,19 +2269,37 @@ function installOutcome(page: Page): Promise<string> {
 }
 
 /**
- * Asks the browser to check for a new sw.js now and waits for the outcome:
+ * Starts the advertised release's worker now and waits for the outcome:
  * `activated` (a new worker verified the build and took over), `redundant`
  * (its install failed) or `none` (nothing new). Checks the registration
  * for `scope`, by default the one for the page's own URL.
  */
 function checkForUpdate(page: Page, scope?: string): Promise<string> {
   return page.evaluate(async (target) => {
-    const registration = await navigator.serviceWorker.getRegistration(target);
-    if (!registration) {
+    const current = await navigator.serviceWorker.getRegistration(target);
+    if (!current) {
       return 'no registration';
     }
-    const before = registration.active;
-    await registration.update().catch(() => undefined);
+    const before = current.active;
+    const response = await fetch(new URL('version.json', current.scope), {
+      cache: 'no-store',
+    }).catch(() => null);
+    const marker: unknown = response?.ok ? await response.json() : null;
+    const version: unknown = marker === null ? null : Reflect.get(Object(marker), 'version');
+    let registration = current;
+    if (typeof version === 'string') {
+      const script = new URL(`sw-${version}.js`, current.scope).href;
+      if (before?.scriptURL === script) {
+        await current.update().catch(() => undefined);
+      } else {
+        registration = await navigator.serviceWorker.register(script, {
+          scope: current.scope,
+          updateViaCache: 'none',
+        });
+      }
+    } else {
+      await current.update().catch(() => undefined);
+    }
     const worker = registration.installing ?? registration.waiting;
     if (!worker) {
       return registration.active === before ? 'none' : 'activated';

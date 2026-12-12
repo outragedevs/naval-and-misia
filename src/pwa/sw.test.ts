@@ -10,6 +10,7 @@ import {
   SKIP_WAITING,
   SKIP_WAITING_INSTALL_PAUSE,
   SKIP_WAITING_RETRIES,
+  VERSION_FILE,
 } from './precache';
 
 /**
@@ -78,6 +79,7 @@ class Origin {
   open: Client[] = [];
   controlled = new Set<string>();
   host: Files = {};
+  published: string | null | undefined;
   clock = 1_000;
 
   page(id: string, controlled = true, path = ''): string {
@@ -114,7 +116,7 @@ class Origin {
    * itself (`self.serviceWorker`); without it, the registration has no
    * waiting worker either, so the worker never retries skipWaiting.
    */
-  async start(version: string, files: Files, own?: { state: string }) {
+  async start(version: string, files: Files, own?: { state: string }, scriptFile = 'sw.js') {
     const handlers = new Map<string, (event: unknown) => void>();
     let skipped = 0;
     const list = await Promise.all(
@@ -126,6 +128,7 @@ class Origin {
     vi.resetModules();
     vi.stubGlobal('NAVAL_PRECACHE_MANIFEST', { version, files: list });
     vi.stubGlobal('caches', this.storage);
+    vi.stubGlobal('location', { href: new URL(scriptFile, SCOPE).href });
     vi.stubGlobal('registration', { scope: SCOPE });
     vi.stubGlobal('serviceWorker', own);
     vi.stubGlobal('skipWaiting', async () => {
@@ -144,7 +147,12 @@ class Origin {
       handlers.set(type, handler);
     });
     vi.stubGlobal('fetch', async (input: string | Request) => {
-      const path = urlOf(input).slice(SCOPE.length) || 'index.html';
+      const path = new URL(urlOf(input)).pathname.slice(1) || 'index.html';
+      if (path === VERSION_FILE) {
+        return this.published === null
+          ? new Response(null, { status: 404 })
+          : Response.json({ version: this.published ?? version });
+      }
       const body = this.host[path];
       if (body === undefined) {
         throw new TypeError('offline');
@@ -300,6 +308,34 @@ afterEach(() => {
 });
 
 describe('a new build', () => {
+  it.each([
+    [null, 'sw.js'],
+    ['a', 'sw-b.js'],
+  ] as const)(
+    'rejects a downloaded build whose published release is %s at %s',
+    async (published, script) => {
+      const origin = new Origin();
+      const previous = await deploy(origin, 'a', A);
+      origin.host = B;
+      origin.published = published;
+      // Both URLs must verify their publication, including a browser update
+      // at sw.js whose older files are still available and internally consistent.
+      const candidate = await origin.start('b', B, undefined, script);
+      await expect(candidate.install()).rejects.toThrow('release is not published');
+      expect(origin.names()).toEqual([previous.name]);
+      expect(candidate.skipped()).toBe(0);
+    },
+  );
+
+  it('rejects a versioned script URL carrying a different build before caching it', async () => {
+    const origin = new Origin();
+    origin.host = B;
+    const worker = await origin.start('1111111111111111', B, undefined, 'sw-2222222222222222.js');
+    await expect(worker.install()).rejects.toThrow('release does not match');
+    expect(await origin.storage.keys()).toEqual([]);
+    expect(worker.skipped()).toBe(0);
+  });
+
   it('takes over at once from a worker without any bookkeeping, and breaks no open game', async () => {
     const origin = new Origin();
     const old = await origin.legacy('a', LEGACY_A);

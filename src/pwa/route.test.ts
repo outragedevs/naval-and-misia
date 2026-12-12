@@ -71,6 +71,7 @@ describe('routeRequest', () => {
     expect(route('https://elsewhere.test/naval/', 'navigate')).toBe('pass');
     expect(route('https://example.test/other/', 'navigate')).toBe('pass');
     expect(route('https://example.test/naval/sw.js')).toBe('pass');
+    expect(route('https://example.test/naval/version.json?check=fresh')).toBe('pass');
   });
 });
 

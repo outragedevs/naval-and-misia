@@ -412,6 +412,7 @@ export class GoodNightBeat extends QuietBeat {
   private stage: NightStage = 'free';
   private errand: Errand = 'home';
   private wokeForPlay = false;
+  private doorWake: CatName | undefined;
   /** When the cats' stage, and her errand, go on (Infinity: on a report). */
   private nextStage = Infinity;
   private next = Infinity;
@@ -479,6 +480,7 @@ export class GoodNightBeat extends QuietBeat {
     this.stage = 'free';
     this.errand = 'home';
     this.wokeForPlay = false;
+    this.doorWake = undefined;
     this.nextStage = Infinity;
     this.stretch.begin(now);
     this.next = Infinity;
@@ -568,6 +570,10 @@ export class GoodNightBeat extends QuietBeat {
     }
     if (now >= this.next && this.settled()) {
       effects.push(...this.goOn(now));
+    }
+    if (this.doorWake && this.stage === 'asleep' && this.errand === 'gone') {
+      effects.push(...this.tap({ kind: 'cat', cat: this.doorWake }, now));
+      this.doorWake = undefined;
     }
     return effects;
   }
@@ -739,6 +745,14 @@ export class GoodNightBeat extends QuietBeat {
   }
 
   override report(event: StoryReport, now: number): StoryEffect[] {
+    if (event.kind === 'door-request') {
+      this.doorWake = event.cat;
+      return this.stage === 'asleep' ? this.tap({ kind: 'cat', cat: event.cat }, now) : [];
+    }
+    if (event.kind === 'door-request-ended') {
+      this.doorWake = undefined;
+      return [];
+    }
     if (event.kind === 'helenka-arrived') {
       return this.arrived(now);
     }

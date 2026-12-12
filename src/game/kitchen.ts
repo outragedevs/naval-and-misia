@@ -22,6 +22,9 @@ export { kitchenLayout as KITCHEN_LAYOUT };
 
 export const KITCHEN_DOOR_DEPTH = 3;
 
+/** Kitchen's doorway into the garden, in the same art coordinates as the kitchen. */
+export const KITCHEN_GARDEN_DOOR = { x: 1454, y: 158, width: 181, height: 451 };
+
 /** A finger can use either handle, jamb or threshold. Painted furniture takes its own taps. */
 export function doorHit(point: Point, door: Rect): boolean {
   return (
@@ -43,10 +46,10 @@ export const KITCHEN_CAT_START: Readonly<Record<CatName, Point>> = {
 };
 
 /** The painted worktop sits at y395–410; the tap area includes its apron. */
-export const KITCHEN_COUNTER_HIT: Rect = { x: 767, y: 372, width: 863, height: 126 };
+export const KITCHEN_COUNTER_HIT: Rect = { x: 767, y: 372, width: 668, height: 126 };
 const COUNTER_SEATS = [
-  { x: 1064, y: 405, facing: 1 },
-  { x: 1370, y: 405, facing: -1 },
+  { x: 930, y: 405, facing: 1 },
+  { x: 1275, y: 405, facing: -1 },
 ] as const;
 
 /** Use the clearer seat nearest the tap, leaving any perched companion in place. */

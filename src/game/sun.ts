@@ -1138,6 +1138,9 @@ export class ComfortBeat extends QuietBeat {
   }
 
   override report(event: StoryReport, now: number): StoryEffect[] {
+    if (event.kind === 'door-request' && this.stage === 'waiting') {
+      return this.comfort();
+    }
     const hinted = this.stage === 'waiting' ? this.hints.report(event, now) : undefined;
     if (hinted) {
       return hinted;

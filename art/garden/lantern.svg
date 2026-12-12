@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="166" height="182" viewBox="0 0 166 182">
+  <g id="bracket">
+    <path d="M31 13V36 M32 16Q57 13 61 5H79Q84 7 83 11 M33 29Q51 29 59 12" fill="none" stroke="#756e70" stroke-width="3.8" stroke-linecap="round" stroke-linejoin="round"/>
+    <ellipse cx="32" cy="13" rx="3.1" ry="3.1" fill="#a2856b"/>
+    <ellipse cx="32" cy="35" rx="3.1" ry="3.1" fill="#a2856b"/>
+  </g>
+  <g id="hanging-chain">
+    <path d="M83 8V22" fill="none" stroke="#756e70" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M83 19C69 22 71 36 83 36C94 36 94 23 85 23" fill="none" stroke="#a2856b" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="lantern-case">
+    <path d="M43 76Q82 66 124 76L116 135Q114 146 84 150Q55 146 52 136Z" fill="#859a9a"/>
+    <path d="M48 77L66 74L72 139L56 135Z" fill="#a6b0a3"/>
+    <path d="M72 75Q84 73 97 76L93 141H78Z" fill="#afbab0"/>
+    <path d="M102 77L119 76L111 136L98 140Z" fill="#99aaa7"/>
+    <path d="M57 81L62 107M103 104L106 89" fill="none" stroke="#c6c8b3" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M43 75Q83 68 123 75L121 81Q82 77 45 81Z" fill="#967d6b"/>
+    <path d="M51 137Q82 149 116 136L113 145Q85 162 56 146Z" fill="#a2856b"/>
+    <ellipse cx="84" cy="150" rx="26" ry="5" fill="#967d6b"/>
+    <path d="M66 152Q72 157 76 159H90Q98 158 101 152Z" fill="#756e70"/>
+    <path d="M82 157Q91 160 85 166Q82 170 79 166Q75 162 82 157Z" fill="#a2856b"/>
+  </g>
+  <g id="copper-roof">
+    <path d="M35 72Q44 65 54 62Q65 58 66 49Q67 44 74 42L77 36Q82 31 88 37L91 42Q99 43 101 50Q105 59 114 61Q130 66 133 72L129 77Q81 85 38 77Z" fill="#a2856b"/>
+    <path d="M39 71Q85 77 130 69Q135 73 129 76Q82 85 38 76Z" fill="#967d6b"/>
+    <path d="M54 65Q65 61 74 61 M72 42Q81 39 89 41" fill="none" stroke="#ddbc83" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <g transform="translate(67 55) rotate(-32)">
+      <ellipse cx="0" cy="0" rx="1.9" ry="3.8" fill="#756e70"/>
+    </g>
+    <g transform="translate(78 53) rotate(-16)">
+      <ellipse cx="0" cy="0" rx="1.9" ry="3.8" fill="#756e70"/>
+    </g>
+    <g transform="translate(89 53) rotate(16)">
+      <ellipse cx="0" cy="0" rx="1.9" ry="3.8" fill="#756e70"/>
+    </g>
+    <g transform="translate(101 56) rotate(30)">
+      <ellipse cx="0" cy="0" rx="1.9" ry="3.8" fill="#756e70"/>
+    </g>
+  </g>
+</svg>

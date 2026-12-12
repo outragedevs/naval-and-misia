@@ -1,0 +1,27 @@
+declare module 'virtual:garden-art' {
+  export const background: string;
+  export const top: string;
+  export const bottom: string;
+  export const nightBackground: string;
+  export const nightTop: string;
+  export const nightBottom: string;
+  export const lantern: string;
+  export const lanternGlow: string;
+  export const firefly: string;
+  export const exit: string;
+  export const orchardGate: string;
+  export const orchardGateNight: string;
+  export const bench: string;
+  export const flowerStems: string;
+  export const flowerHeads: string;
+  export const can: string;
+  export const drops: string;
+  export const butterflyLeft: string;
+  export const butterflyRight: string;
+  export const butterflyBody: string;
+  export const bird: string;
+  export const chimeMount: string;
+  export const chimeLow: string;
+  export const chimeMid: string;
+  export const chimeHigh: string;
+}

@@ -150,6 +150,10 @@ export type StoryReport =
   | { readonly kind: 'helenka-arrived' }
   /** A touch during the initial free play, including touches on quiet parts of the room. */
   | { readonly kind: 'free-play-touch' }
+  /** The child asked both cats to walk through the doorway. */
+  | { readonly kind: 'door-request'; readonly cat: CatName }
+  /** The doorway request has ended, at the crossing or after a newer movement tap. */
+  | { readonly kind: 'door-request-ended' }
   /** The other cat has turned its attention to the yarn. */
   | { readonly kind: 'yarn-look-shown' }
   /** Naval has pushed the basket aside: the whole glasses lie in view. */

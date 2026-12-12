@@ -11,6 +11,7 @@
  */
 import { SOUND_INDEX } from 'virtual:sound-index';
 import type { CatName } from '../game/art';
+import type { GardenChime } from '../game/garden';
 import { cueUrls, parseSoundIndex } from './catalog';
 import { RoomAmbience } from './ambience';
 import { SoundEngine, type VoiceState } from './engine';
@@ -320,6 +321,10 @@ export const gameSound = {
   /** Scene 5: a paw pats the sun patch. */
   sunCaught(): void {
     dispatch({ type: 'sun-catch' });
+  },
+
+  gardenChime(note: GardenChime): void {
+    dispatch({ type: 'garden-chime', note });
   },
 
   /** Scene 6: the bowl is set down; nudged a little along the floor. */

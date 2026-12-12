@@ -8,11 +8,17 @@ import {
   exportedCueFiles,
   hideSoundExport,
   recordSoundStarts,
+  SOUND_INDEX_REQUESTS,
   soundStartsOf,
   startedOneOf,
 } from './audio';
-import { captureGame, pauseClock, runUntilWakeUpOver, wakeProgress } from './game';
-import { stepKitchenClock as step, withoutKitchenRendering } from './kitchen-clock';
+import { captureGame, pauseClock } from './game';
+import {
+  finishDoorTravel,
+  stepKitchenClock as step,
+  stepKitchenUntil,
+  withoutKitchenRendering,
+} from './kitchen-clock';
 
 const PORTRAIT = { width: 390, height: 844 };
 const LANDSCAPE = { width: 844, height: 390 };
@@ -27,12 +33,18 @@ interface SceneProbe {
   readonly playClock?: { now(): number };
   readonly story?: { readonly index: number };
   readonly cats?: readonly {
+    readonly name: 'naval' | 'misia';
     readonly activity: string;
+    readonly perch: string;
     readonly position: { readonly x: number; readonly y: number };
   }[];
 }
 
 type KitchenProbe = Omit<SceneProbe, 'cats'> & {
+  readonly events: { on(event: string, callback: () => void): void };
+  readonly children: {
+    getByName(name: string): { x: number; y: number; alpha: number } | undefined;
+  };
   readonly active?: string;
   readonly armed?: string;
   readonly hinted?: string;
@@ -57,6 +69,7 @@ interface GameProbe {
   readonly scene: {
     getScene(name: 'Room'): SceneProbe;
     getScene(name: 'Kitchen'): KitchenProbe;
+    getScene(name: 'Garden'): SceneProbe;
   };
 }
 
@@ -73,7 +86,14 @@ async function state(page: Page) {
       roomSleeping: room?.sys.isSleeping() === true,
       time: room?.playClock?.now() ?? -1,
       beat: room?.story?.index ?? -1,
-      roomCats: room?.cats?.map(({ activity, position: { x, y } }) => ({ activity, x, y })) ?? [],
+      roomCats:
+        room?.cats?.map(({ name, activity, perch, position: { x, y } }) => ({
+          name,
+          activity,
+          perch,
+          x,
+          y,
+        })) ?? [],
       nut: kitchen?.nut ? { x: kitchen.nut.x, y: kitchen.nut.y } : undefined,
       angle: kitchen?.nut?.rotation,
       active: kitchen?.active,
@@ -106,6 +126,50 @@ async function tap(page: Page, { x, y }: { x: number; y: number }): Promise<void
     viewport.width / 2 + (x - 1000) * scale,
     viewport.height / 2 + (y - 500) * scale,
   );
+}
+
+async function tapCat(page: Page, name: 'naval' | 'misia'): Promise<void> {
+  const cat = (await state(page))[name];
+  if (!cat) {
+    throw new Error(`Missing kitchen cat ${name}`);
+  }
+  await tap(page, { x: cat.x, y: cat.y - 80 });
+}
+
+/** Arrange a cat on either side of the chestnut for directional roll scenarios. */
+async function flankChestnut(page: Page): Promise<void> {
+  await tapCat(page, 'misia');
+  await tap(page, { x: 1340, y: 792 });
+  await step(page, 3300);
+  await tapCat(page, 'naval');
+  await tap(page, { x: 835, y: 792 });
+  await step(page, 1300);
+}
+
+/** Toy-audio tests play an export whose room opening has no narrator lines. */
+async function onlyToyNarration(page: Page): Promise<void> {
+  await page.route(SOUND_INDEX_REQUESTS, async (route) => {
+    const response = await route.fetch();
+    if (!(response.headers()['content-type'] ?? '').includes('json')) {
+      await route.fulfill({ response });
+      return;
+    }
+    const index: unknown = await response.json();
+    if (
+      !index ||
+      typeof index !== 'object' ||
+      !('cues' in index) ||
+      !index.cues ||
+      typeof index.cues !== 'object'
+    ) {
+      await route.fulfill({ response });
+      return;
+    }
+    const cues = Object.fromEntries(
+      Object.entries(index.cues).filter(([id]) => id !== 'n-wake' && !id.startsWith('n-pick-')),
+    );
+    await route.fulfill({ response, json: { ...index, cues } });
+  });
 }
 
 /** Toy lines are recorded separately from story narration. */
@@ -169,7 +233,7 @@ for (const viewport of [PORTRAIT, LANDSCAPE]) {
     return errors;
   }
 
-  test(`visits the kitchen before and after the cats wake at ${viewport.width}×${viewport.height}`, async ({
+  test(`wakes both cats and walks through the door at ${viewport.width}×${viewport.height}`, async ({
     page,
   }) => {
     await hideSoundExport(page);
@@ -179,33 +243,37 @@ for (const viewport of [PORTRAIT, LANDSCAPE]) {
     const morning = await state(page);
     expect(morning.beat).toBe(0);
     await tap(page, ROOM_DOOR);
-    await step(page, 90);
+    await tap(page, ROOM_DOOR);
+    await step(page, 300);
+    expect(await state(page)).toMatchObject({ living: true, kitchen: false });
+    await finishDoorTravel(page, 'Kitchen');
     const entered = await state(page);
     expect(entered).toMatchObject({ living: false, kitchen: true, roomSleeping: true });
     expect(entered.nut).toBeDefined();
 
-    // The usual wake-up still works when the child returns to the living room.
+    // Both cats have left their morning resting places. Returning brings them
+    // through the living room's threshold without repeating wake-up.
     await tap(page, KITCHEN_DOOR);
-    await step(page, 30);
-    expect(await state(page)).toMatchObject({
-      living: true,
-      kitchen: false,
-      beat: morning.beat,
-      roomCats: morning.roomCats,
-    });
-    await tap(page, { x: 680, y: 720 });
-    expect(await wakeProgress(page)).toMatchObject({ stage: 'waking', held: false });
-    await withoutKitchenRendering(page, () => runUntilWakeUpOver(page));
-    await page.clock.runFor(20);
+    await tap(page, KITCHEN_DOOR);
+    await finishDoorTravel(page, 'Room');
+    const returned = await state(page);
+    expect(returned).toMatchObject({ living: true, kitchen: false, beat: 1 });
+    expect(returned.roomCats).not.toEqual(morning.roomCats);
+    expect(
+      returned.roomCats.every(
+        ({ perch, activity, x, y }) =>
+          perch === 'floor' && activity !== 'sleeping' && x < 930 && y >= 728,
+      ),
+    ).toBe(true);
     await tap(page, { x: 1110, y: 870 });
     await step(page, 2700);
     const before = await state(page);
     expect(before.beat).toBeGreaterThan(0);
 
     await tap(page, ROOM_DOOR);
-    await step(page, 80);
+    await finishDoorTravel(page, 'Kitchen');
     const frozen = await state(page);
-    expect(frozen.roomCats).toEqual(before.roomCats);
+    expect(frozen.roomCats).not.toEqual(before.roomCats);
     expect(frozen.kitchen).toBe(true);
     expect(errors).toEqual([]);
   });
@@ -214,19 +282,19 @@ for (const viewport of [PORTRAIT, LANDSCAPE]) {
     page,
   }) => {
     const errors = await openLivingRoom(page);
-    const before = await state(page);
     await tap(page, ROOM_DOOR);
-    await step(page, 80);
-    const frozen = await state(page);
-    const start = frozen.nut;
+    await finishDoorTravel(page, 'Kitchen');
+    const start = (await state(page)).nut;
     if (!start) {
       throw new Error('missing chestnut');
     }
     await tap(page, start);
     await step(page, 450);
     expect(await state(page)).toMatchObject({ nut: start, active: undefined, rolling: false });
+    await flankChestnut(page);
+    const frozen = await state(page);
 
-    await tap(page, { x: 835, y: 712 });
+    await tapCat(page, 'naval');
     expect(await state(page)).toMatchObject({ active: 'naval', armed: 'naval' });
     await tap(page, { x: 444, y: 876 });
     await step(page, 1900);
@@ -240,14 +308,15 @@ for (const viewport of [PORTRAIT, LANDSCAPE]) {
     if (!sent.nut) {
       throw new Error('missing chestnut after the first roll');
     }
+    const sentX = sent.nut.x;
     expect(sent.nut.x).toBeGreaterThan(start.x + 85);
     expect(sent.nut.y).toBeLessThan(start.y - 20);
     expect(sent).toMatchObject({
       armed: undefined,
       rolling: false,
       time: frozen.time,
-      beat: before.beat,
-      roomCats: before.roomCats,
+      beat: frozen.beat,
+      roomCats: frozen.roomCats,
     });
     if (viewport === PORTRAIT) {
       expect(sent.angle).toBe(frozen.angle);
@@ -257,34 +326,43 @@ for (const viewport of [PORTRAIT, LANDSCAPE]) {
     expect((await state(page)).nut).toEqual(sent.nut);
 
     // Misia walks too and the next roll only begins once she is selected and the nut is tapped.
-    await tap(page, { x: 1340, y: 712 });
+    await tapCat(page, 'misia');
     expect(await state(page)).toMatchObject({ active: 'misia', armed: 'misia' });
     await tap(page, { x: 1538, y: 642 });
-    await step(page, 1450);
+    await step(page, 3300);
     const farRight = await state(page);
     expect(farRight.misia?.x).toBeGreaterThan(1490);
     expect(farRight.misia?.y).toBeLessThan(665);
     expect(farRight.naval).toEqual(sent.naval);
     await tap(page, sent.nut);
-    await step(page, 1280);
+    expect(
+      await stepKitchenUntil(
+        page,
+        async () => {
+          const current = await state(page);
+          return current.rolling && (current.nut?.x ?? sentX) < sentX - 15;
+        },
+        4500,
+        60,
+      ),
+    ).toBe(true);
     const interrupted = await state(page);
     expect(interrupted.rolling).toBe(true);
     expect(interrupted.nut?.x).toBeLessThan(sent.nut.x);
     await tap(page, KITCHEN_DOOR);
-    await step(page, 60);
+    await finishDoorTravel(page, 'Room');
     const returned = await state(page);
     expect(returned).toMatchObject({
       living: true,
       kitchen: false,
-      beat: before.beat,
-      nut: interrupted.nut,
+      beat: frozen.beat,
+      rolling: false,
     });
     expect(returned.time).toBeGreaterThan(frozen.time);
-    expect(returned.roomCats.map(({ x, y }) => ({ x, y }))).toEqual(
-      before.roomCats.map(({ x, y }) => ({ x, y })),
-    );
+    expect(returned.nut?.x).toBeLessThan(interrupted.nut?.x ?? 0);
+    expect(returned.roomCats.every(({ perch }) => perch === 'floor')).toBe(true);
     await tap(page, ROOM_DOOR);
-    await step(page, 2_000);
+    await finishDoorTravel(page, 'Kitchen');
     const resumed = await state(page);
     expect(resumed).toMatchObject({
       living: false,
@@ -336,7 +414,7 @@ test.describe('kitchen visits with exported narration', () => {
       });
       expect(requests).toBe(1);
       await tap(page, ROOM_DOOR);
-      await step(page, 90);
+      await finishDoorTravel(page, 'Kitchen');
       expect(await state(page)).toMatchObject({ living: false, kitchen: true });
     } finally {
       releaseWakeFile?.();
@@ -346,7 +424,8 @@ test.describe('kitchen visits with exported narration', () => {
     await step(page, 550);
     expect(await startedOneOf(page, wake)).toBe(false);
     await tap(page, KITCHEN_DOOR);
-    await step(page, 600);
+    await finishDoorTravel(page, 'Room');
+    await step(page, 550);
     await expect.poll(() => startedOneOf(page, wake)).toBe(true);
     const [greeting] = await soundStartsOf(page, wake);
     if (!greeting) {
@@ -355,11 +434,11 @@ test.describe('kitchen visits with exported narration', () => {
     expect(await audioClock(page)).toBeLessThan(greeting.at + greeting.duration);
 
     await tap(page, ROOM_DOOR);
-    await step(page, 60);
-    await tap(page, { x: 835, y: 712 });
-    await tap(page, { x: 1340, y: 712 });
+    await finishDoorTravel(page, 'Kitchen');
+    await tapCat(page, 'naval');
+    await tapCat(page, 'misia');
     await tap(page, KITCHEN_DOOR);
-    await step(page, 600);
+    await finishDoorTravel(page, 'Room');
     await expect
       .poll(() => audioClock(page))
       .toBeGreaterThanOrEqual(greeting.at + greeting.duration);
@@ -371,6 +450,7 @@ test.describe('kitchen visits with exported narration', () => {
     page,
   }) => {
     await page.setViewportSize(PORTRAIT);
+    await onlyToyNarration(page);
     await captureGame(page);
     await recordPlayback(page);
     await page.clock.install();
@@ -384,9 +464,9 @@ test.describe('kitchen visits with exported narration', () => {
     }
     const lengths = await decodedLengths(page, files);
     await tap(page, ROOM_DOOR);
-    await step(page, 600);
+    await finishDoorTravel(page, 'Kitchen');
     await expect.poll(() => audioClock(page)).toBeGreaterThan(0.1);
-    await tap(page, { x: 835, y: 712 });
+    await tapCat(page, 'naval');
     await step(page, 100);
     await expect.poll(() => startedOneOf(page, lengths)).toBe(true);
     const [first] = await soundStartsOf(page, lengths);
@@ -397,7 +477,7 @@ test.describe('kitchen visits with exported narration', () => {
     expect(await stoppedOneOf(page, lengths)).toBe(false);
     expect(await state(page)).toMatchObject({ active: 'naval', armed: 'naval', rolling: false });
 
-    await tap(page, { x: 835, y: 712 });
+    await tapCat(page, 'naval');
     await step(page, 250);
     expect(await invitations(page)).toEqual(['chestnut-invite']);
     expect(await soundStartsOf(page, lengths)).toHaveLength(1);
@@ -407,6 +487,7 @@ test.describe('kitchen visits with exported narration', () => {
     page,
   }) => {
     await page.setViewportSize(PORTRAIT);
+    await onlyToyNarration(page);
     await captureGame(page);
     await recordSoundStarts(page);
     let releaseFirst: (() => void) | undefined;
@@ -430,9 +511,9 @@ test.describe('kitchen visits with exported narration', () => {
 
     try {
       await tap(page, ROOM_DOOR);
-      await step(page, 600);
+      await finishDoorTravel(page, 'Kitchen');
       await expect.poll(() => audioClock(page)).toBeGreaterThan(0.1);
-      await tap(page, { x: 835, y: 712 });
+      await tapCat(page, 'naval');
       await step(page, 100);
       expect(await invitations(page)).toEqual(['chestnut-invite']);
       await tap(page, { x: 978, y: 771 });
@@ -444,12 +525,22 @@ test.describe('kitchen visits with exported narration', () => {
       decodedLengths(page, first),
       decodedLengths(page, turn),
     ]);
-    await step(page, 950);
+    expect(
+      await stepKitchenUntil(
+        page,
+        async () => {
+          const current = await state(page);
+          return current.chestnutTurn === 'done' && !current.rolling;
+        },
+        3500,
+        100,
+      ),
+    ).toBe(true);
     expect(await state(page)).toMatchObject({ rolling: false, misiaReacting: true });
     await expect.poll(() => startedOneOf(page, turnLengths)).toBe(true);
     expect(await startedOneOf(page, firstLengths)).toBe(false);
 
-    await tap(page, { x: 1340, y: 712 });
+    await tapCat(page, 'misia');
     const { nut } = await state(page);
     if (!nut) {
       throw new Error('missing chestnut');
@@ -470,13 +561,13 @@ test('a replaced swat leaves the other-cat invitation for the first real roll', 
   await expect.poll(async () => (await state(page)).roomCats.length, { timeout: 30_000 }).toBe(2);
   await pauseClock(page);
   await tap(page, ROOM_DOOR);
-  await step(page, 550);
+  await finishDoorTravel(page, 'Kitchen');
 
   const nut = { x: 978, y: 771 };
-  await tap(page, { x: 835, y: 712 });
+  await tapCat(page, 'naval');
   await tap(page, { x: 444, y: 876 });
   await step(page, 80);
-  await tap(page, { x: 1340, y: 712 });
+  await tapCat(page, 'misia');
   await tap(page, nut);
   expect(await state(page)).toMatchObject({ queued: 'misia', chestnutTurn: undefined });
   await tap(page, { x: 1490, y: 855 });
@@ -503,9 +594,7 @@ test('a replaced swat leaves the other-cat invitation for the first real roll', 
   expect(firstRoll).toMatchObject({ rolling: true, chestnutTurn: 'misia' });
 });
 
-test('keeps one explicitly requested swat for the other cat while the chestnut rolls', async ({
-  page,
-}) => {
+test('a newer swat replaces a kitchen exit queued during a chestnut roll', async ({ page }) => {
   await page.setViewportSize(PORTRAIT);
   await captureGame(page);
   await page.clock.install();
@@ -513,11 +602,22 @@ test('keeps one explicitly requested swat for the other cat while the chestnut r
   await expect.poll(async () => (await state(page)).roomCats.length, { timeout: 30_000 }).toBe(2);
   await pauseClock(page);
   await tap(page, ROOM_DOOR);
-  await step(page, 550);
+  await finishDoorTravel(page, 'Kitchen');
 
-  await tap(page, { x: 835, y: 712 });
+  await flankChestnut(page);
+  await tapCat(page, 'naval');
   await tap(page, { x: 978, y: 771 });
-  await step(page, 410);
+  expect(
+    await stepKitchenUntil(
+      page,
+      async () => {
+        const current = await state(page);
+        return current.rolling && (current.nut?.x ?? 0) > 1030;
+      },
+      4000,
+      60,
+    ),
+  ).toBe(true);
   const first = await state(page);
   expect(first.rolling).toBe(true);
   if (!first.nut) {
@@ -525,7 +625,8 @@ test('keeps one explicitly requested swat for the other cat while the chestnut r
   }
   expect(first.nut.x).toBeGreaterThan(1_030);
   expect(first.chestnutTurn).toBe('misia');
-  await tap(page, { x: 1340, y: 712 });
+  await tap(page, KITCHEN_DOOR);
+  await tapCat(page, 'misia');
   await tap(page, first.nut);
   expect(await state(page)).toMatchObject({
     active: 'misia',
@@ -533,9 +634,10 @@ test('keeps one explicitly requested swat for the other cat while the chestnut r
     queued: 'misia',
     chestnutTurn: 'done',
   });
-  await step(page, 2_500);
+  await step(page, 3_900);
   const end = await state(page);
   expect(end).toMatchObject({
+    kitchen: true,
     active: 'misia',
     armed: undefined,
     queued: undefined,
@@ -556,21 +658,165 @@ test('keeps one explicitly requested swat for the other cat while the chestnut r
   expect(walked.nut).toEqual(end.nut);
 });
 
-async function enterKitchen(page: Page, settleMs = 570): Promise<void> {
+async function enterKitchen(page: Page): Promise<void> {
   await captureGame(page);
   await page.clock.install();
   await page.goto(`${KITCHEN_PATH}?${TEST_HOOK_PARAM}`);
   await expect.poll(async () => (await state(page)).roomCats.length, { timeout: 30_000 }).toBe(2);
   await pauseClock(page);
   await tap(page, ROOM_DOOR);
-  await step(page, settleMs);
+  await finishDoorTravel(page, 'Kitchen');
+}
+
+test('carries the chosen living room cat into the kitchen without arming a swat', async ({
+  page,
+}) => {
+  await page.setViewportSize(PORTRAIT);
+  await hideSoundExport(page);
+  await captureGame(page);
+  await page.clock.install();
+  await page.goto(`${KITCHEN_PATH}?${TEST_HOOK_PARAM}`);
+  await expect.poll(async () => (await state(page)).roomCats.length, { timeout: 30_000 }).toBe(2);
+  await pauseClock(page);
+  const misia = (await state(page)).roomCats.find(({ name }) => name === 'misia');
+  if (!misia) {
+    throw new Error('Missing sleeping Misia');
+  }
+  await tap(page, { x: misia.x, y: misia.y - 30 });
+  await tap(page, ROOM_DOOR);
+  await finishDoorTravel(page, 'Kitchen');
+  const entered = await state(page);
+  expect(entered).toMatchObject({ active: 'misia', armed: undefined });
+  const floor = { x: 1180, y: 845 };
+  await tap(page, floor);
+  await step(page, 2600);
+  const ready = await state(page);
+  expect(ready.misia?.x).toBeCloseTo(floor.x, -1);
+  expect(ready.misia?.y).toBeCloseTo(floor.y, -1);
+  expect(ready).toMatchObject({ naval: entered.naval, nut: entered.nut, armed: undefined });
+});
+
+test('makes room before crossing when both cats crowd the kitchen garden door', async ({
+  page,
+}) => {
+  await page.setViewportSize(PORTRAIT);
+  await hideSoundExport(page);
+  await enterKitchen(page);
+  await tapCat(page, 'naval');
+  await tap(page, { x: 1450, y: 640 });
+  await step(page, 5100);
+  await tapCat(page, 'misia');
+  await tap(page, { x: 1400, y: 725 });
+  await step(page, 3300);
+  await tapCat(page, 'naval');
+  const ready = await state(page);
+  expect(ready.naval?.x).toBeCloseTo(1450, -1);
+  expect(ready.naval?.y).toBeCloseTo(640, -1);
+  expect(ready.misia?.x).toBeCloseTo(1400, -1);
+  expect(ready.misia?.y).toBeCloseTo(725, -1);
+  await page.evaluate(() => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Read the real scenes with the E2E capture hook.
+    const game = Reflect.get(window, 'capturedGame') as GameProbe | undefined;
+    const kitchen = game?.scene.getScene('Kitchen');
+    const naval = kitchen?.children.getByName('rig:naval');
+    const misia = kitchen?.children.getByName('rig:misia');
+    if (!kitchen || !naval || !misia) {
+      throw new Error('Missing both kitchen rigs');
+    }
+    let gap = Infinity;
+    kitchen.events.on('postupdate', () => {
+      if (naval.alpha > 0.5 && misia.alpha > 0.5) {
+        gap = Math.min(gap, Math.hypot(naval.x - misia.x, naval.y - misia.y));
+      }
+      Reflect.set(window, 'e2eDoorGap', gap);
+    });
+  });
+  await tap(page, { x: 1552, y: 425 });
+  expect(
+    await stepKitchenUntil(
+      page,
+      () =>
+        page.evaluate(() => {
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Read the real scenes with the E2E capture hook.
+          const game = Reflect.get(window, 'capturedGame') as GameProbe | undefined;
+          return game?.scene.getScene('Garden').sys.isActive() === true;
+        }),
+      16000,
+      120,
+    ),
+  ).toBe(true);
+  expect(await page.evaluate((): unknown => Reflect.get(window, 'e2eDoorGap'))).toBeGreaterThan(70);
+});
+
+for (const { perch, name, target } of [
+  { perch: 'shelf', name: 'naval', target: { x: 603, y: 346 } },
+  { perch: 'sill', name: 'misia', target: { x: 995, y: 485 } },
+  { perch: 'box-top', name: 'naval', target: { x: 510, y: 485 } },
+] as const) {
+  test(`walks both cats back to the doorway after leaving the living room ${perch}`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(PORTRAIT);
+    await hideSoundExport(page);
+    await enterKitchen(page);
+    await tap(page, KITCHEN_DOOR);
+    await finishDoorTravel(page, 'Room');
+    const landed = (await state(page)).roomCats;
+    const cat = landed.find((candidate) => candidate.name === name);
+    if (!cat) {
+      throw new Error(`Missing living room cat ${name}`);
+    }
+    await tap(page, { x: cat.x, y: cat.y - 80 });
+    if (perch === 'shelf') {
+      await tap(page, { x: 510, y: 485 });
+      expect(
+        await stepKitchenUntil(
+          page,
+          async () =>
+            (await state(page)).roomCats.some(
+              (actor) =>
+                actor.name === name && actor.perch === 'box-top' && actor.activity !== 'jumping',
+            ),
+          7500,
+          100,
+        ),
+      ).toBe(true);
+    }
+    await tap(page, target);
+    expect(
+      await stepKitchenUntil(
+        page,
+        async () =>
+          (await state(page)).roomCats.some(
+            (actor) => actor.name === name && actor.perch === perch && actor.activity !== 'jumping',
+          ),
+        7500,
+        100,
+      ),
+    ).toBe(true);
+    await tap(page, ROOM_DOOR);
+    await finishDoorTravel(page, 'Kitchen');
+    expect(await state(page)).toMatchObject({ active: name, armed: undefined });
+    await tap(page, KITCHEN_DOOR);
+    await finishDoorTravel(page, 'Room');
+    const returned = (await state(page)).roomCats;
+    const positions = (actors: typeof landed) =>
+      actors.map((actor) => ({ name: actor.name, x: actor.x, y: actor.y, perch: actor.perch }));
+    expect(positions(returned)).toEqual(positions(landed));
+    await step(page, 1000);
+    expect(
+      (await state(page)).roomCats.every(
+        (actor) => actor.perch === 'floor' && actor.activity !== 'jumping',
+      ),
+    ).toBe(true);
+  });
 }
 
 test('the chestnut hints at one cat at a time, and cat padding takes the next selection', async ({
   page,
 }) => {
   await page.setViewportSize(PORTRAIT);
-  await enterKitchen(page, 20);
+  await enterKitchen(page);
   const { nut } = await state(page);
   if (!nut) {
     throw new Error('missing chestnut');
@@ -582,21 +828,10 @@ test('the chestnut hints at one cat at a time, and cat padding takes the next se
     active: undefined,
     armed: undefined,
     hint: 'naval',
-    navalCheering: true,
     navalReacting: true,
     misiaCheering: false,
   });
-  await step(page, 1100);
-  await tap(page, besideShell);
-  expect(await state(page)).toMatchObject({
-    active: undefined,
-    armed: undefined,
-    hint: 'naval',
-    navalCheering: false,
-    navalReacting: true,
-    misiaReacting: false,
-  });
-  await step(page, 2050);
+  await step(page, 3100);
   await tap(page, nut);
   expect(await state(page)).toMatchObject({
     nut,
@@ -607,9 +842,13 @@ test('the chestnut hints at one cat at a time, and cat padding takes the next se
     misiaReacting: true,
     rolling: false,
   });
-  await tap(page, { x: 1340, y: 712 });
+  await tapCat(page, 'misia');
   expect((await state(page)).armed).toBe('misia');
-  await tap(page, { x: 963, y: 698 });
+  const { naval } = await state(page);
+  if (!naval) {
+    throw new Error('Missing Naval at the edge of his tap target');
+  }
+  await tap(page, { x: naval.x + 113, y: naval.y - 94 });
   await step(page, 1600);
   expect(await state(page)).toMatchObject({ nut, armed: 'naval', active: 'naval', rolling: false });
 });
@@ -633,6 +872,7 @@ async function swatAs(page: Page, cat: 'naval' | 'misia'): Promise<void> {
 async function crowdChestnut(page: Page) {
   await page.setViewportSize(PORTRAIT);
   await enterKitchen(page);
+  await flankChestnut(page);
   await swatAs(page, 'misia');
   await swatAs(page, 'naval');
   await swatAs(page, 'naval');
@@ -657,7 +897,7 @@ test('makes room for the chosen cat when both cats crowd the chestnut at the far
   page,
 }) => {
   const crowded = await crowdChestnut(page);
-  await step(page, 2400);
+  await step(page, 4200);
   const cleared = await state(page);
   expect(cleared.naval).not.toEqual(crowded.naval);
   expect(cleared.nut?.x).toBeLessThan(crowded.nut.x - 80);
@@ -672,7 +912,7 @@ test('honors a new floor tap for the cat that is still making room', async ({ pa
   const floor = { x: 990, y: 835 };
   await tap(page, floor);
   expect(await state(page)).toMatchObject({ active: 'naval', clearing: true, queued: 'naval' });
-  await step(page, 2500);
+  await step(page, 4200);
   const after = await state(page);
   expect(after.naval?.x).toBeCloseTo(floor.x, -1);
   expect(after.naval?.y).toBeCloseTo(floor.y, -1);
@@ -686,6 +926,7 @@ for (const offset of [16, 35]) {
     await page.setViewportSize(PORTRAIT);
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await enterKitchen(page);
+    await flankChestnut(page);
     await swatAs(page, 'naval');
     await swatAs(page, 'naval');
     // Keep the cats on the same side so Naval can keep sending the shell left.
@@ -695,10 +936,10 @@ for (const offset of [16, 35]) {
     }
     await tap(page, { x: position.misia.x, y: position.misia.y - 80 });
     await tap(page, { x: 1490, y: 855 });
-    await step(page, 1800);
+    await step(page, 3800);
     await tap(page, { x: position.naval.x, y: position.naval.y - 80 });
     await tap(page, { x: 1185, y: 855 });
-    await step(page, 2500);
+    await step(page, 3600);
     await swatAs(page, 'naval');
     await swatAs(page, 'naval');
     const before = await state(page);
@@ -718,7 +959,7 @@ for (const offset of [16, 35]) {
     expect(after).toMatchObject({ kitchen: true, armed: undefined });
     expect(after.nut).not.toEqual(before.nut);
     await tap(page, KITCHEN_DOOR);
-    await step(page, 60);
+    await finishDoorTravel(page, 'Room');
     expect((await state(page)).living).toBe(true);
   });
 }

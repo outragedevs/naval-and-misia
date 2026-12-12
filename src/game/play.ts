@@ -222,7 +222,7 @@ function clearUntil(from: Point, to: Point, obstacle: Point): number {
 }
 
 /** Whether a straight walk keeps the clearance of every obstacle. */
-function clearWalk(from: Point, to: Point, obstacles: readonly Point[]): boolean {
+export function clearWalk(from: Point, to: Point, obstacles: readonly Point[]): boolean {
   return obstacles.every((obstacle) => clearUntil(from, to, obstacle) === 1);
 }
 

@@ -1,0 +1,113 @@
+{
+  "canvas": [2000, 1000],
+  "safeArea": {
+    "x": 360,
+    "y": 100,
+    "width": 1280,
+    "height": 800
+  },
+  "background": {
+    "file": "orchard-bg.svg",
+    "sideMargin": 16,
+    "top": "#c4dfdf",
+    "bottom": "#b6c397"
+  },
+  "extensions": {
+    "top": {
+      "file": "orchard-top.svg",
+      "x": 0,
+      "y": -1000
+    },
+    "bottom": {
+      "file": "orchard-bottom.svg",
+      "x": 0,
+      "y": 1000
+    }
+  },
+  "gardenGate": {
+    "day": "gate-to-orchard.svg",
+    "night": "gate-to-orchard-night.svg",
+    "x": 1480,
+    "y": 303,
+    "width": 168,
+    "height": 312,
+    "threshold": [1570, 604],
+    "hit": {
+      "x": 1503,
+      "y": 318,
+      "width": 135,
+      "height": 297
+    }
+  },
+  "returnDoor": {
+    "file": "door-to-garden.svg",
+    "x": 399,
+    "y": 219,
+    "width": 195,
+    "height": 403,
+    "threshold": [490, 608]
+  },
+  "log": {
+    "file": "log.svg",
+    "x": 680,
+    "y": 552,
+    "width": 302,
+    "height": 123,
+    "perches": [
+      [753, 580],
+      [901, 580]
+    ]
+  },
+  "boat": {
+    "file": "boat.svg",
+    "x": 758,
+    "y": 414,
+    "width": 140,
+    "height": 72
+  },
+  "frog": {
+    "file": "frog.svg",
+    "x": 1048,
+    "y": 407,
+    "width": 90,
+    "height": 78,
+    "feet": [1095, 480]
+  },
+  "lily": {
+    "file": "lily.svg",
+    "x": 1022,
+    "y": 460,
+    "width": 142,
+    "height": 48
+  },
+  "ripple": {
+    "file": "ripple.svg",
+    "width": 160,
+    "height": 44
+  },
+  "pear": {
+    "file": "pear.svg",
+    "x": 1388,
+    "y": 223,
+    "width": 81,
+    "height": 105,
+    "stem": [1432, 226]
+  },
+  "basket": {
+    "back": "basket.svg",
+    "front": "basket-front.svg",
+    "x": 1339,
+    "y": 530,
+    "width": 182,
+    "height": 124,
+    "fruitCenter": [1428, 595]
+  },
+  "night": {
+    "background": "orchard-night-bg.svg",
+    "topExtension": "orchard-night-top.svg",
+    "bottomExtension": "orchard-night-bottom.svg",
+    "returnDoor": "door-to-garden-night.svg",
+    "top": "#595a75",
+    "bottom": "#81918a"
+  }
+}

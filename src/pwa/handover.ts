@@ -92,8 +92,7 @@ export function setReloadMark(storage: () => MarkStorage): boolean {
 /** What the page knows when its controlling worker changes. */
 export interface HandoverState {
   /**
-   * The page was controlled by this deploy's own worker (same script URL)
-   * before this change, so a newer build took over from an older one.
+   * This deploy's worker took over from another worker of this deploy.
    * `false` when this deploy's first worker takes control
    * (`clients.claim()`), also of a page that another deploy's worker
    * controlled because its scope covers this one: that is the build the page
@@ -112,7 +111,7 @@ export interface HandoverState {
  * Whether the page reloads into the new build now: only a page of an older
  * build that has not been touched yet, and at most once per load the user
  * started, so no host can drive it into a reload loop (for example one that
- * serves a different sw.js on every request).
+ * reports a different build on each check).
  */
 export function reloadsForNewBuild(state: HandoverState): boolean {
   return state.replacedController && !state.playBegun && !state.autoReloaded && !state.reloading;
