@@ -219,31 +219,35 @@ for (const part of ['key', 'tail'] as const) {
   });
 }
 
-test('opens the day while one mouse SVG is unavailable and uses the other pose', async ({
-  page,
-}) => {
-  await page.setViewportSize(PORTRAIT);
-  let release: (() => void) | undefined;
-  const pending = new Promise<void>((resolve) => {
-    release = resolve;
+test.describe('mouse artwork on demand', () => {
+  test.use({ serviceWorkers: 'block' });
+
+  test('opens the day while one mouse SVG is unavailable and uses the other pose', async ({
+    page,
+  }) => {
+    await page.setViewportSize(PORTRAIT);
+    let release: (() => void) | undefined;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let requested = false;
+    await page.route('**/assets/rolling-*.svg', async (route) => {
+      requested = true;
+      await pending;
+      await route.abort();
+    });
+    try {
+      await awake(page);
+      await expect.poll(() => requested, { timeout: 30_000 }).toBe(true);
+      const first = await peek(page, 'Room');
+      await tap(page, { x: first.x, y: first.y - 36 });
+      await step(page, 1600);
+      const second = await peek(page, 'Room');
+      expect(Math.hypot(first.x - second.x, first.y - second.y)).toBeGreaterThan(50);
+    } finally {
+      release?.();
+    }
   });
-  let requested = false;
-  await page.route('**/assets/rolling-*.svg', async (route) => {
-    requested = true;
-    await pending;
-    await route.abort();
-  });
-  try {
-    await awake(page);
-    const first = await peek(page, 'Room');
-    expect(requested).toBe(true);
-    await tap(page, { x: first.x, y: first.y - 36 });
-    await step(page, 1600);
-    const second = await peek(page, 'Room');
-    expect(Math.hypot(first.x - second.x, first.y - second.y)).toBeGreaterThan(50);
-  } finally {
-    release?.();
-  }
 });
 
 test('the mouse waits out bedtime and peeks again during evening play', async ({ page }) => {
