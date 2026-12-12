@@ -17,6 +17,7 @@ import {
   propRect,
   shelfSpot,
   sillSpot,
+  yarnCentre,
   yarnContact,
   yarnRoll,
   yarnSpot,
@@ -36,6 +37,7 @@ import { gameSound } from '../sound/sound';
 const Timing = {
   rollSpeed: 380,
   rollMin: 360,
+  yarnBat: 310,
   cupFall: 520,
   cupRollAway: 700,
   cupNudge: 460,
@@ -91,6 +93,7 @@ export class RoomProps {
   /** Top-left corner of the yarn drawing, and how far it has turned (radians). */
   private yarnAt: Point;
   private yarnTurn = 0;
+  private yarnDestination: Point | undefined;
   /** Top-left corner of the cup's drawing: upright on the shelf, else fallen. */
   private cupAt: Point;
   private cupPlace: CupPlace = 'shelf';
@@ -249,6 +252,28 @@ export class RoomProps {
       .setDepth(floorDepth(this.layout, yarnContact(at).y, this.fronts));
   }
 
+  /** The centre where the ball is headed (its current centre when it stays in place). */
+  yarnTarget(): Point {
+    return yarnCentre(this.yarnDestination ?? this.yarnAt);
+  }
+
+  isYarnMoving(): boolean {
+    return this.yarnTween !== undefined;
+  }
+
+  /** A paw sends the ball a little further, without counting another tap. */
+  batYarn(target: Point): void {
+    const to = { x: target.x - YARN_BALL.x, y: target.y - YARN_BALL.y };
+    const dx = to.x - this.yarnAt.x;
+    const travel = Math.hypot(dx, to.y - this.yarnAt.y);
+    if (travel < 1) {
+      this.rockYarn(this.reducedMotion ? 0.1 : 0.3);
+    } else {
+      this.animateYarnRoll(to, (dx < 0 ? -1 : 1) * (travel / YARN_BALL.radius), Timing.yarnBat);
+    }
+    gameSound.yarnRolled();
+  }
+
   /** A lull in free play: the yarn rocks in place, ready to roll at a tap. */
   inviteYarn(): void {
     if (!this.yarnTween) {
@@ -259,6 +284,7 @@ export class RoomProps {
   private rockYarn(amplitude: number): void {
     const from = this.yarnAt;
     const startTurn = this.yarnTurn;
+    this.yarnDestination = undefined;
     this.yarnTween = this.counter(
       Timing.rollMin,
       'Sine.easeInOut',
@@ -275,26 +301,32 @@ export class RoomProps {
   /** Rolls the yarn ball away from the finger, from wherever it is now. */
   private rollYarn(tap: Point): void {
     this.yarnTween?.stop();
-    const from = this.yarnAt;
-    const startTurn = this.yarnTurn;
-    const roll = yarnRoll(this.layout, from, tap);
+    const roll = yarnRoll(this.layout, this.yarnAt, tap);
     if (roll.travel < 1) {
       // Nowhere to roll: it rocks where it lies, so the tap still shows.
       this.rockYarn(0.3);
       return;
     }
     const duration = Math.max(Timing.rollMin, (roll.travel / Timing.rollSpeed) * 1000 * 1.6);
+    this.animateYarnRoll(roll.to, roll.turn, duration);
+  }
+
+  private animateYarnRoll(to: Point, turn: number, duration: number): void {
+    const from = this.yarnAt;
+    const startTurn = this.yarnTurn;
+    this.yarnDestination = to;
     this.yarnTween = this.counter(
       duration,
       'Quad.easeOut',
       (t) => {
         this.placeYarn(
-          { x: lerp(from.x, roll.to.x, t), y: lerp(from.y, roll.to.y, t) },
-          startTurn + roll.turn * t,
+          { x: lerp(from.x, to.x, t), y: lerp(from.y, to.y, t) },
+          startTurn + turn * t,
         );
       },
       () => {
         this.yarnTween = undefined;
+        this.yarnDestination = undefined;
         this.over('yarn');
       },
     );

@@ -1,3 +1,5 @@
+import type Phaser from 'phaser';
+
 /**
  * A small loader for a picture the room needs only later in the session (the
  * evening light, see LATE_LIGHTS in RoomScene.ts). Unlike Phaser's loader, it
@@ -306,4 +308,32 @@ export async function loadSvgImage(
     },
     async () => decode(await Promise.race([fetchAccepted(url, signal, parseSvg), aborted])),
   );
+}
+
+/** Load room artwork outside Phaser's queue. A failed drawing neither holds the batch nor enters the texture cache. */
+export async function loadSvgTextures(
+  textures: Phaser.Textures.TextureManager,
+  assets: readonly (readonly [key: string, url: string | undefined])[],
+  scale: number,
+  controller: AbortController,
+  added?: () => void,
+): Promise<void> {
+  const { signal } = controller;
+  const timer = window.setTimeout(() => controller.abort(), LATE_LOAD_TIMEOUT);
+  try {
+    await Promise.allSettled(
+      assets.map(async ([key, url]) => {
+        if (!url || textures.exists(key)) {
+          return;
+        }
+        const image = await loadSvgImage(url, scale, signal);
+        if (!signal.aborted && !textures.exists(key)) {
+          textures.addImage(key, image);
+          added?.();
+        }
+      }),
+    );
+  } finally {
+    window.clearTimeout(timer);
+  }
 }

@@ -1,0 +1,114 @@
+{
+  "canvas": [2000, 1000],
+  "safeArea": {
+    "x": 360,
+    "y": 100,
+    "width": 1280,
+    "height": 800
+  },
+  "sideMargin": 16,
+  "background": {
+    "file": "garden-bg.svg",
+    "top": "#e8dfbf",
+    "bottom": "#e1bf9c"
+  },
+  "extensions": {
+    "top": {
+      "x": 0,
+      "y": -1000,
+      "width": 2000,
+      "height": 1000
+    },
+    "bottom": {
+      "x": 0,
+      "y": 1000,
+      "width": 2000,
+      "height": 1000
+    }
+  },
+  "gardenDoor": {
+    "x": 402,
+    "y": 179,
+    "width": 191,
+    "height": 430,
+    "threshold": [494, 601]
+  },
+  "kitchenDoor": {
+    "x": 1454,
+    "y": 158,
+    "width": 181,
+    "height": 451,
+    "threshold": [1552, 602]
+  },
+  "bench": {
+    "x": 779,
+    "y": 491,
+    "width": 365,
+    "height": 165,
+    "perch": [963, 515]
+  },
+  "flowers": {
+    "x": 1226,
+    "y": 370,
+    "width": 153,
+    "height": 247
+  },
+  "butterfly": {
+    "x": 1033,
+    "y": 249,
+    "width": 84,
+    "height": 68,
+    "wingPivot": [42, 43]
+  },
+  "bird": {
+    "x": 1377,
+    "y": 265,
+    "width": 71,
+    "height": 60,
+    "perch": [1419, 320]
+  },
+  "wateringCan": {
+    "x": 1398,
+    "y": 539,
+    "width": 156,
+    "height": 107,
+    "spout": [13, 32]
+  },
+  "chimes": {
+    "x": 661,
+    "y": 109,
+    "width": 375,
+    "height": 220,
+    "pivots": [
+      [63, 42],
+      [187, 42],
+      [311, 42]
+    ]
+  },
+  "faucetStream": {
+    "x": 1120,
+    "y": 350,
+    "width": 19,
+    "height": 46
+  },
+  "night": {
+    "background": "garden-night-bg.svg",
+    "upperExtension": "garden-night-top.svg",
+    "lowerExtension": "garden-night-bottom.svg",
+    "top": "#595a75",
+    "bottom": "#aa9496",
+    "moon": [1160, 158],
+    "lantern": {
+      "x": 1451,
+      "y": 104,
+      "width": 166,
+      "height": 182,
+      "light": [1534, 221]
+    },
+    "firefly": {
+      "width": 96,
+      "height": 80,
+      "anchor": [48, 40]
+    }
+  }
+}

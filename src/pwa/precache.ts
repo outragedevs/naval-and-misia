@@ -7,6 +7,9 @@
 /** File name of the service worker in the build output, next to index.html. */
 export const SERVICE_WORKER_FILE = 'sw.js';
 
+/** Network-only marker for the release currently served by the host. */
+export const VERSION_FILE = 'version.json';
+
 /** File name of the page, the deploy's entry point. */
 export const PAGE_FILE = 'index.html';
 
@@ -39,11 +42,16 @@ export interface BuiltFile {
 
 /**
  * Whether a built file (path relative to the build output, `/`-separated) is
- * precached: everything except the service worker itself, source maps and
- * dotfiles.
+ * precached: everything except the worker scripts, release marker, source
+ * maps and dotfiles.
  */
 export function isPrecached(path: string): boolean {
-  if (path === SERVICE_WORKER_FILE || path.endsWith('.map')) {
+  if (
+    path === SERVICE_WORKER_FILE ||
+    path === VERSION_FILE ||
+    /^sw-[0-9a-f]{16}\.js$/.test(path) ||
+    path.endsWith('.map')
+  ) {
     return false;
   }
   return !path.split('/').some((segment) => segment.startsWith('.') || segment === '');
@@ -217,11 +225,12 @@ export function deletableCaches(
 export const BUILD_QUESTION = 'naval-i-misia:build?';
 
 /**
- * A worker's answer to `BUILD_QUESTION`: the older cache the asking page's
- * record names (`null`: this build's, or no usable record).
+ * A worker's answer to `BUILD_QUESTION`: its version and the older cache the
+ * asking page's record names (`null`: this build's, or no usable record).
  */
 export interface BuildAnswer {
   readonly older: string | null;
+  readonly version: string;
 }
 
 /**

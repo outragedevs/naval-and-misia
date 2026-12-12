@@ -40,6 +40,7 @@ sun and gust, comforting, the sun patch, one bowl and good night, are playable:
   next to the other cat leads to a head bump and a purr.
 - The yarn ball rolls away from the finger on every tap. During a pause in
   the first play session, an untouched ball rocks to invite the child to try it.
+  In the full game the selected cat can follow the yarn and bat it back.
 - The cup falls off the shelf with a clink and rolls away; it never breaks.
   Tapped on the floor, it rolls a little again.
 - A tap on the windowsill sends the active cat below the window and up onto
@@ -99,24 +100,48 @@ cat or a prop; transparent parts of a drawing never count. Only off all art do
 the generous margins around cats, then props, apply, and then the floor. Taps
 during a reaction are kept or pass softly; nothing can get stuck.
 
-## Kitchen
+## Exploring the flat and orchard
 
 The [full game](https://i.shr.al/) and the
 [kitchen preview](https://i.shr.al/kuchnia/) open in the living room.
-Tap the open doorway to visit the kitchen.
+Tap the open doorway to visit the kitchen. Both cats climb down and walk
+through the doorway. On the other side they start on the floor, even if they
+were last seen on a shelf, the worktop or the windowsill.
 Tap Naval or Misia, then tap a spot on the floor to walk there.
 Tap the kitchen worktop to jump up with the selected cat, then tap the floor
 to jump down. There is room for both cats on the worktop.
 To roll the chestnut, tap a cat and then the chestnut. Choose the other cat
 and tap the chestnut again to keep playing.
-Use the kitchen doorway to resume the living room where you left it.
+Tap the faucet for bubbles. Tap each bubble to pop it or try the faucet again.
+The left door leads back to the living room. The right door opens into
+the conservatory. Tap the watering can and then the potted flower. When
+the flowers open, a butterfly comes to visit. Choose a cat and tap the
+butterfly to follow it around the room. Try the bench and the little bird
+on the branch. Tap each wind chime to play a different note. The flowers
+stay open when the cats return during this visit.
+Tap the sun or the lantern to see the garden by moonlight. Lead the
+fireflies to the lantern with a tap on each one. Tap the lantern to let
+them out, or the moon to bring back daylight.
+
+The little gate on the right leads to the orchard. Tap the paper boat,
+the frog on the lily pad or the pear on the tree. When the pear lands
+in the basket, tap the basket to play again. Both cats can use the log.
+
+Look for a pink wind-up mouse in the living room during free play. Tap
+it to move it to its next hiding place. If it disappears through a door,
+follow it into the next room. Its route leads through the kitchen and
+the conservatory and back again.
+
 The narrator finishes the current line over taps and sound effects.
 
 Run `npm run build:full` to build the full game for the origin root. It
-includes the kitchen and uses the existing local keepsake from the living room.
+includes the kitchen, conservatory and orchard and uses the existing local
+keepsake from the living room.
 Run `BASE_PATH=/kuchnia/ npm run dev` and open `/kuchnia/` locally, or build
 for that path with `BASE_PATH=/kuchnia/ npm run build`. The preview remembers
-the keepsake only until the page closes or reloads.
+the keepsake only until the page closes or reloads. The same build is
+available under `BASE_PATH=/ogrod/` for the
+[conservatory preview](https://i.shr.al/ogrod/).
 
 ## Target devices
 
@@ -133,13 +158,17 @@ code.
 
 ## Installable app and offline play
 
-The production build is an installable web app: Chrome on Android offers to
-install it, and Safari on iOS can add it to the home screen. After the first
-visit it starts without a network. Every new deploy takes over by itself as
-soon as it is completely downloaded, without closing a tab: a page whose
-game has not begun reloads once into it, a game in play keeps its build until the
-next reload or start. The dev server has no service worker. Details:
-[`docs/pwa.md`](docs/pwa.md).
+The production build can be installed from Chrome on Android or added to
+the home screen from Safari on iOS. Each online start or reload checks
+`version.json` for this installation. A changed release has a new worker
+URL. The worker verifies every file before the game switches versions.
+One manual refresh is enough for a complete update on a working connection.
+An open game stays on its current build until the next start or reload.
+
+If the connection drops, the update takes too long or a release is incomplete,
+the last verified copy remains playable. The first successful installation
+needs a connection. The dev server has no service worker.
+See [installation and updates](docs/pwa.md) for deployment details.
 
 ## Requirements
 

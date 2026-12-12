@@ -54,7 +54,15 @@ describe('isPrecached', () => {
   });
 
   it('skips the worker itself, source maps and dotfiles', () => {
-    const paths = ['sw.js', 'assets/a.js.map', '.hidden', 'audio/.DS_Store', '.well-known/x'];
+    const paths = [
+      'sw.js',
+      'sw-0123456789abcdef.js',
+      'version.json',
+      'assets/a.js.map',
+      '.hidden',
+      'audio/.DS_Store',
+      '.well-known/x',
+    ];
     expect(paths.filter((path) => isPrecached(path))).toEqual([]);
   });
 });

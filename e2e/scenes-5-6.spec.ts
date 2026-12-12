@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { KITCHEN_PATH } from '../playwright.config';
 import { BOWL_ROW, BOWL_X, longestBowlWait, SEAT, TREATS } from '../src/game/bowl';
 import { CATCHES, longestPatchWait, PatchTiming } from '../src/game/patch';
 import {
@@ -193,6 +194,22 @@ test.describe('scene 5: the sun patch', () => {
     expect(game.problems).toEqual([]);
   });
 
+  test('a newer windowsill tap replaces a kitchen visit queued during the chase', async ({
+    page,
+  }) => {
+    const game = await openAt(page, 'sun-patch', { path: KITCHEN_PATH });
+    const ready = await until(page, waiting, CHASE_MAX);
+    await game.tap(ready.patch);
+    await until(page, (state) => state.turn, 3_000, 40);
+    await game.tap({ x: 732, y: 420 });
+    await game.tap({ x: 995, y: 480 });
+    expect(await roomState(page)).toMatchObject({ turn: true, kept: ['naval'] });
+
+    await until(page, (state) => !state.turn && catIn(state, 'naval').perch === 'sill', CHASE_MAX);
+    expect(await page.evaluate(() => window.e2eRoom?.scene.isActive('Kitchen'))).toBe(false);
+    expect(game.problems).toEqual([]);
+  });
+
   test('a cat in mid-jump, and cats tapped all the time, never hold the chase', async ({
     page,
   }) => {
@@ -257,6 +274,20 @@ test.describe('scene 5: the sun patch', () => {
 });
 
 test.describe('scene 6: one bowl', () => {
+  test('a floor tap replaces a queued kitchen visit while the bowl is being served', async ({
+    page,
+  }) => {
+    const game = await openAt(page, 'one-bowl', { path: KITCHEN_PATH });
+    await until(page, (state) => state.stage === 'serving' && state.turn && !!state.seated, SERVED);
+    await game.tap({ x: 732, y: 420 });
+    await game.tap({ x: 560, y: 860 });
+    expect(await roomState(page)).toMatchObject({ turn: true, kept: ['naval'] });
+
+    await until(page, (state) => waiting(state) && catIn(state, 'naval').at.x === 560, SERVED);
+    expect(await types(page)).not.toContain('eat-two');
+    expect(await page.evaluate(() => window.e2eRoom?.scene.isActive('Kitchen'))).toBe(false);
+    expect(game.problems).toEqual([]);
+  });
   test('is served, and shared at once with a tap on the companion (the child plays Naval)', async ({
     page,
   }) => {

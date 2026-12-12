@@ -3,4 +3,6 @@ export const SceneKey = {
   Boot: 'Boot',
   Room: 'Room',
   Kitchen: 'Kitchen',
+  Garden: 'Garden',
+  Orchard: 'Orchard',
 } as const;

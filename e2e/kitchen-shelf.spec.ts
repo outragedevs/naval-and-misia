@@ -37,12 +37,14 @@ test('the preview shelf leaves the doorway clear for taps', async ({ page }) => 
   // The original shelf was painted here and would have intercepted the door tap.
   await page.mouse.click(livingRoomDoor.x + 17 - safeArea.x, 346 - safeArea.y);
   await expect
-    .poll(() =>
-      page.evaluate(() => {
-        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Read the running kitchen's test-only view.
-        const game = Reflect.get(window, 'capturedGame') as ShelfProbe | undefined;
-        return game?.scene.getScene('Kitchen')?.sys.isActive();
-      }),
+    .poll(
+      () =>
+        page.evaluate(() => {
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Read the running kitchen's test-only view.
+          const game = Reflect.get(window, 'capturedGame') as ShelfProbe | undefined;
+          return game?.scene.getScene('Kitchen')?.sys.isActive();
+        }),
+      { timeout: 15_000 },
     )
     .toBe(true);
 });

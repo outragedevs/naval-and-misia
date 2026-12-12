@@ -35,6 +35,24 @@ function stops(actions: SoundAction[]): string[] {
 }
 
 describe('actionsFor', () => {
+  it('maps each chime to its own pitch using the same two compatible takes', () => {
+    for (const [note, pitch] of [
+      ['low', 2 ** (-4 / 12)],
+      ['mid', 1],
+      ['high', 2 ** (3 / 12)],
+    ] as const) {
+      expect(plays(actionsFor({ type: 'garden-chime', note }, always))).toMatchObject([
+        {
+          channel: `chime:${note}`,
+          pool: ['obj-sun-catch'],
+          variantNames: ['obj-sun-catch-1', 'obj-sun-catch-2'],
+          playbackRate: pitch,
+        },
+      ]);
+    }
+    expect(plays(actionsFor({ type: 'sun-catch' }, never))[0]?.variantNames).toBeUndefined();
+  });
+
   it('starts the room ambience once, quietly fading in, on the first tap', () => {
     const [morning] = actionsFor({ type: 'unlock', ambience: 'morning' }, never);
     expect(morning).toMatchObject({ channel: 'ambience', pool: ['amb-morning'], level: 0.5 });
@@ -505,6 +523,9 @@ describe('actionsFor', () => {
         'window',
         'gust',
         'patch',
+        'chime:low',
+        'chime:mid',
+        'chime:high',
         'bowl',
         'eat-two',
         'treat',

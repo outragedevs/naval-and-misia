@@ -20,6 +20,7 @@ import { TEST_HOOK_PARAM } from '../src/test-hook';
 import { colorDistance, rgb, samplePixels, type Rgb } from './pixels';
 import { BASKET_ASIDE_X } from './late-scenes';
 import { captureGame, pauseClock, pickSleepingCat, runUntilWakeUpOver, wakeProgress } from './game';
+import { finishDoorTravel } from './kitchen-clock';
 import {
   audioClock,
   decodedLengths,
@@ -2191,9 +2192,14 @@ async function openAtGlasses(
     await expect
       .poll(async () => {
         await page.clock.runFor(30);
-        return (await wakeState(page)).naval;
+        const [naval] = await colorsAt(page, canvas, view, [Probe.navalAsleep]);
+        return (
+          naval &&
+          colorDistance(naval, Color.navalFur) < NEAR &&
+          (await wakeState(page)).naval === 'sleeping'
+        );
       }, FIRST_RENDER)
-      .toBe('sleeping');
+      .toBe(true);
     await pickSleepingCat(page, async () => tapArt(page, canvas, view, Probe.navalAsleep));
     await runUntilWakeUpOver(page);
   } else {
@@ -5041,7 +5047,7 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
     expect(problems).toEqual([]);
   });
 
-  test('the comforting purr continues on the same source after a kitchen visit', async ({
+  test('finishes comforting before visiting the kitchen and returns both cats to the floor', async ({
     page,
   }) => {
     const problems = watchErrors(page);
@@ -5069,17 +5075,30 @@ test.describe('scenes 3 and 4: sun and gust, comforting', () => {
     await page.clock.runFor(80);
     expect(
       await page.evaluate(() => window.capturedGame?.scene.getScene('Kitchen')?.scene.isActive()),
-    ).toBe(true);
-    const away = await audioClock(page);
-    await expect.poll(() => audioClock(page)).toBeGreaterThanOrEqual(away + 0.4);
+    ).toBe(false);
     expect(await soundEndOf(page, purr)).toBeNull();
+    await finishDoorTravel(page, 'Kitchen');
     await tapArt(page, canvas, view, { x: 545, y: 420 });
-    await page.clock.runFor(80);
-    expect((await sunState(page)).stage).toBe('comforting');
-    expect(await soundStartsOf(page, lengths)).toHaveLength(prior + 1);
+    await finishDoorTravel(page, 'Room');
+    expect(await sunState(page)).toMatchObject({ beat: 'sun-patch', hiding: null });
+    expect(
+      (await soundEvents(page))
+        .filter(({ type }) => type === 'comfort-purr' || type === 'comfort-purr-end')
+        .map(({ type }) => type),
+    ).toEqual(['comfort-purr', 'comfort-purr-end']);
 
     await advanceUntil(page, freePlayAgain, COMFORT_MAX);
     await expect.poll(() => soundEndOf(page, purr)).not.toBeNull();
+
+    // The box is now a toy. A second visit while a cat is playing inside
+    // brings it back through the doorway without restoring the box occupant.
+    await tapArt(page, canvas, view, SunProbe.boxOpeningTap);
+    await advanceUntil(page, (state) => navalIn(state)?.perch === 'box', WALK_DONE);
+    await tapArt(page, canvas, view, { x: 732, y: 420 });
+    await finishDoorTravel(page, 'Kitchen');
+    await tapArt(page, canvas, view, { x: 545, y: 420 });
+    await finishDoorTravel(page, 'Room');
+    expect((await sunState(page)).cats.every(({ perch }) => perch === 'floor')).toBe(true);
     expect(problems).toEqual([]);
   });
 

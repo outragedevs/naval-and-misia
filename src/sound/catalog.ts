@@ -117,12 +117,25 @@ export interface PoolEntry {
 }
 
 /**
- * Every available file of the cues in `pool`, in pool order. Cues missing from
- * the catalog contribute nothing.
+ * Available files of the cues in `pool`, in pool order. A take name stays the
+ * same when its encoding hash changes or another take is absent.
  */
-export function poolEntries(catalog: SoundCatalog, pool: readonly string[]): PoolEntry[] {
+export function poolEntries(
+  catalog: SoundCatalog,
+  pool: readonly string[],
+  names?: readonly string[],
+): PoolEntry[] {
   return pool.flatMap((cue) =>
-    (catalog.get(cue)?.variants ?? []).map((variant) => ({ cue, variant })),
+    (catalog.get(cue)?.variants ?? []).flatMap((variant) => {
+      if (names) {
+        const file = variant.url.slice(variant.url.lastIndexOf('/') + 1);
+        const name = file.slice(0, file.indexOf('.'));
+        if (!names.includes(name)) {
+          return [];
+        }
+      }
+      return [{ cue, variant }];
+    }),
   );
 }
 

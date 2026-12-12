@@ -46,11 +46,28 @@
         /* Every touch on the game goes to the game, never to a browser gesture. */
         touch-action: none;
       }
+
+      #game-loading:not([hidden]) {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        background: #f1dfbd;
+        pointer-events: none;
+      }
+
+      #game-loading img {
+        width: clamp(88px, 18vmin, 144px);
+        height: auto;
+        border-radius: 20%;
+      }
     </style>
   </head>
   <body>
     <div id="game"></div>
+    <div id="game-loading" aria-hidden="true" hidden>
+      <img src="/art/icon/export/apple-touch-icon.png" alt="" width="180" height="180" />
+    </div>
     <script type="module" src="/src/main.ts"></script>
-    <script type="module" src="/src/pwa/register.ts"></script>
   </body>
 </html>

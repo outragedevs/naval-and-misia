@@ -38,6 +38,7 @@ import {
   walkArea,
   afterWalk,
   walkRoute,
+  walkTarget,
   drawDepth,
   otherCat as otherName,
   type BumpingCat,
@@ -219,7 +220,14 @@ import {
   warmUp,
 } from './late-svg';
 import { CatActor } from './CatActor';
+import {
+  arriveThroughDoor,
+  leaveThroughDoor,
+  type DoorArrival,
+  type DoorwayPath,
+} from './door-travel';
 import { RoomProps, TREMBLE_TIME } from './RoomProps';
+import { yarnCatch, YARN_PAW_POSE, type YarnCatch } from '../game/yarn';
 import { HelenkaActor } from './HelenkaActor';
 import { freezeWhileHidden } from './freeze';
 import { DresserView } from './DresserView';
@@ -235,10 +243,25 @@ import { paintedAt } from '../game/shape';
 import { readPartMasks, readTextureMasks } from './masks';
 import { atlasKey, viewOf, partTextureKey } from './RigView';
 import { SceneKey } from './keys';
-import { kitchenArtReady, kitchenKey, loadKitchenArt, removeKitchenArt } from './kitchen-art';
+import {
+  kitchenArtReady,
+  kitchenKey,
+  loadKitchenArt,
+  prepareKitchenDecorations,
+  removeKitchenArt,
+} from './kitchen-art';
+import { WindupMouse } from './WindupMouse';
 import { gameSound } from '../sound/sound';
 
 const LAYOUT_EVENT = `changedata-${LAYOUT_KEY}`;
+
+const TO_KITCHEN: DoorwayPath = {
+  threshold: {
+    x: KITCHEN_LAYOUT.livingRoomDoor.threshold[0] ?? 708,
+    y: KITCHEN_LAYOUT.livingRoomDoor.threshold[1] ?? 608,
+  },
+  floor: { naval: { x: 703, y: 741 }, misia: { x: 905, y: 824 } },
+};
 
 /** Every rigged character the room loads: the cats and Mrs Helenka. */
 const CHARACTERS: readonly CharacterName[] = [...CAT_NAMES, 'helenka'];
@@ -362,6 +385,12 @@ const BOWL_HELD_DEPTH = 5e-7;
 
 /** How often a cat sent on a step of the story checks whether its way is clear, in ms. */
 const STEP_RETRY = 150;
+
+interface YarnPlay {
+  readonly cat: CatActor;
+  readonly plan: YarnCatch;
+  phase: 'approaching' | 'ready' | 'batting' | 'settling';
+}
 
 /** The cat a planned tap moves or answers with, if any. */
 function actionCat(action: TapAction): CatName | undefined {
@@ -611,6 +640,13 @@ export class RoomScene extends Phaser.Scene {
   /** Texture pixels per art unit the room SVGs are rasterised at. */
   private textureScale = WANTED_TEXTURE_SCALE;
   private kitchenDoorReady = false;
+  private windupMouse: WindupMouse | undefined;
+  /** A story turn or a jump may still own the cats when the child asks to travel. */
+  private doorRequested = false;
+  private doorAskedBeat: string | undefined;
+  private crossingDoor = false;
+  private doorCatSelected = false;
+  private yarnPlay: YarnPlay | undefined;
   /** The prototype can finish a day without changing the main game's keepsake. */
   private prototypeKeepsake = false;
 
@@ -960,6 +996,27 @@ export class RoomScene extends Phaser.Scene {
       reducedMotion,
       KITCHEN_PREVIEW ? this.prototypeKeepsake : hasKeepsake(() => window.localStorage),
     );
+    this.windupMouse = this.kitchenDoorReady
+      ? new WindupMouse(this, SceneKey.Room, {
+          cats: () => this.cats,
+          props: () => {
+            const bowl = this.bowl?.drawn();
+            const basket = this.dresser?.staging().basket;
+            return [
+              ...(this.props?.spots().map(({ bounds }) => bounds) ?? []),
+              propRect(ROOM_LAYOUT, 'dresser-front'),
+              { ...propRect(ROOM_LAYOUT, 'basket'), ...basket },
+              ...(bowl ? [bowl] : []),
+            ];
+          },
+          active: () => this.actor(this.active),
+          reducedMotion,
+          fronts,
+        })
+      : undefined;
+    if (this.kitchenDoorReady) {
+      prepareKitchenDecorations(this, this.textureScale);
+    }
     this.seated = undefined;
     this.scripted = new Set();
     this.carrier = undefined;
@@ -981,6 +1038,10 @@ export class RoomScene extends Phaser.Scene {
 
     // The scene object outlives a restart, so the play state starts afresh here.
     this.active = FIRST_ACTIVE_CAT;
+    this.yarnPlay = undefined;
+    this.doorRequested = this.crossingDoor = false;
+    this.doorAskedBeat = undefined;
+    this.doorCatSelected = false;
     this.waiting.clear();
     this.walkTaps.clear();
     this.claimed.clear();
@@ -1124,11 +1185,12 @@ export class RoomScene extends Phaser.Scene {
     }
     this.registry.events.on(LAYOUT_EVENT, this.onLayoutChange);
     if (KITCHEN_ENABLED) {
-      this.events.on(Phaser.Scenes.Events.WAKE, this.resumeWalkSounds);
+      this.events.on(Phaser.Scenes.Events.WAKE, this.reenter);
     }
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, () => {
+      this.yarnPlay = undefined;
       this.registry.events.off(LAYOUT_EVENT, this.onLayoutChange);
-      this.events.off(Phaser.Scenes.Events.WAKE, this.resumeWalkSounds);
+      this.events.off(Phaser.Scenes.Events.WAKE, this.reenter);
       this.events.off(Phaser.Scenes.Events.RENDER, this.onRender);
       this.input.off(Phaser.Input.Events.POINTER_DOWN, this.onTap);
       this.input.off(Phaser.Input.Events.POINTER_UP, this.onRelease);
@@ -1246,6 +1308,8 @@ export class RoomScene extends Phaser.Scene {
   private readonly releaseTextures = (): void => {
     if (KITCHEN_ENABLED) {
       this.scene.stop(SceneKey.Kitchen);
+      this.scene.stop(SceneKey.Garden);
+      this.scene.stop(SceneKey.Orchard);
       removeKitchenArt(this.textures);
     }
     for (const key of roomTextureKeys()) {
@@ -1341,13 +1405,27 @@ export class RoomScene extends Phaser.Scene {
    * does not run at all (freeze.ts).
    */
   override update(_time: number, delta: number): void {
-    const now = this.playClock.tick(delta);
-    this.apply(this.story.update(now));
+    const now = this.crossingDoor ? undefined : this.playClock.tick(delta);
+    if (now !== undefined) {
+      this.apply(this.story.update(now));
+      this.updateYarnPlay();
+    }
     // The held glasses follow their holder's anchor as it is drawn now.
     this.dresser?.follow();
     this.bowl?.follow();
     this.keepsake?.follow();
-    this.reportGlassesClear();
+    if (now !== undefined) {
+      this.reportGlassesClear();
+      if (this.doorRequested) {
+        this.tryDoor(now);
+      }
+    }
+    const beat = this.story.current().id;
+    this.windupMouse?.sync(
+      !this.crossingDoor &&
+        !this.doorRequested &&
+        (beat === 'free-play' || beat === 'evening-play'),
+    );
   }
 
   /**
@@ -1384,6 +1462,9 @@ export class RoomScene extends Phaser.Scene {
 
   /** Carries out what the story asks for. */
   private apply(effects: readonly StoryEffect[]): void {
+    if (this.yarnPlay && this.story.current().id !== 'free-play') {
+      this.cancelYarnPlay();
+    }
     const helenka = this.helenka;
     for (const effect of effects) {
       switch (effect.kind) {
@@ -1765,17 +1846,89 @@ export class RoomScene extends Phaser.Scene {
     }
   };
 
-  private readonly resumeWalkSounds = (): void => {
-    for (const cat of this.cats) {
-      if (cat.isWalking()) {
-        gameSound.catWalking(cat.name);
-      }
+  private readonly reenter = (_scene: Phaser.Scenes.Systems, arrival?: DoorArrival): void => {
+    if (!arrival || arrival.from !== SceneKey.Kitchen) {
+      return;
     }
+    this.active = arrival.active;
+    this.doorCatSelected = true;
+    this.crossingDoor = true;
+    const cats = { naval: this.actor('naval'), misia: this.actor('misia') };
+    arriveThroughDoor(cats, TO_KITCHEN, arrival.active, () => {
+      this.drawn.frameDrawn();
+      this.crossingDoor = false;
+      this.apply(this.story.report({ kind: 'active-cat', cat: this.active }, this.playClock.now()));
+    });
   };
+
+  private tryDoor(now: number): void {
+    const beat = this.story.current().id;
+    if (beat !== this.doorAskedBeat && (beat !== 'one-bowl' || this.seated !== undefined)) {
+      this.doorAskedBeat = beat;
+      this.apply(this.story.report({ kind: 'door-request', cat: this.active }, now));
+    }
+    if (
+      beat === 'wake-up' ||
+      this.walksWait() ||
+      this.scripted.size > 0 ||
+      this.hiding ||
+      this.seated ||
+      this.cats.some((cat) => cat.isJumping() || cat.isLying())
+    ) {
+      return;
+    }
+
+    this.crossingDoor = true;
+    this.endDoorRequest(now);
+    this.comfortFinger = undefined;
+    this.comfortCalm?.();
+    this.waiting.clear();
+    this.climbing.clear();
+    this.walkTaps.clear();
+    const cats = { naval: this.actor('naval'), misia: this.actor('misia') };
+    const landing = (cat: CatActor, other?: Point): Point => {
+      const perch = cat.getPerch();
+      const from = cat.getPosition();
+      const area = AREAS[cat.name];
+      if (perch === 'box' || perch === 'box-top') {
+        return boxLanding(from, BOX_LAUNCH[cat.name].at, other, area) ?? TO_KITCHEN.floor[cat.name];
+      }
+      return (
+        walkTarget(perch === 'sill' ? SILL.floor : SHELF_FLOOR, from, other, area) ??
+        TO_KITCHEN.floor[cat.name]
+      );
+    };
+    leaveThroughDoor(
+      cats,
+      TO_KITCHEN,
+      this.active,
+      (cat) => AREAS[cat],
+      landing,
+      () => {
+        gameSound.roomPaused('kitchen');
+        this.sys.sleep();
+        this.scene.run(SceneKey.Kitchen, {
+          from: SceneKey.Room,
+          active: this.active,
+          selected: this.doorCatSelected,
+          masks: this.masks,
+        } satisfies DoorArrival);
+      },
+    );
+  }
+
+  private endDoorRequest(now: number): void {
+    if (!this.doorRequested) {
+      return;
+    }
+    this.doorRequested = false;
+    this.doorAskedBeat = undefined;
+    this.apply(this.story.report({ kind: 'door-request-ended' }, now));
+  }
 
   private readonly onTap = (pointer: Phaser.Input.Pointer): void => {
     // Only a tap or its primary-click equivalent plays; touch reports button 0.
-    if (pointer.button !== 0 || (KITCHEN_ENABLED && !this.sys.isActive())) {
+    if (pointer.button !== 0 || (KITCHEN_ENABLED && (!this.sys.isActive() || this.crossingDoor))) {
       return;
     }
     const now = this.playClock.now();
@@ -1812,21 +1965,52 @@ export class RoomScene extends Phaser.Scene {
       doorHit(point, KITCHEN_LAYOUT.livingRoomDoor) &&
       (!painted || painted.depth < KITCHEN_DOOR_DEPTH)
     ) {
-      // Leaving the room ends any press on the box. It may be lifted while
-      // our input is asleep, so settle the loop before it can return.
-      this.comfortFinger = undefined;
-      this.comfortCalm?.();
-      gameSound.roomPaused('kitchen');
-      gameSound.doorOpened();
-      this.sys.sleep();
-      this.scene.run(SceneKey.Kitchen, { masks: this.masks });
+      if (!this.doorRequested) {
+        this.cancelYarnPlay();
+        this.doorRequested = true;
+        gameSound.doorOpened();
+        this.tryDoor(now);
+      }
       return;
     }
     const tapped = resolveTap(point, cats, props, others);
+    if (tapped.kind === 'cat') {
+      this.doorCatSelected = true;
+    }
     const result = this.inView(tapped, this.active);
-    const motions = this.motions();
+    // Near the dresser, the box, the sun patch or the bowl the story may own the tap.
+    const { masks } = this.furnitureSource;
+    const boxShift = this.props?.boxShift() ?? 0;
+    const told =
+      this.sceneTap(result, point, painted) ??
+      boxTap(storyTap(result, point, DRESSER_ZONE), point, {
+        ...BOX_ZONE,
+        x: BOX_ZONE.x + boxShift,
+      });
+    const storyTapOwnsPoint = this.story.handlesTap(told);
+    if (
+      this.windupMouse &&
+      !painted &&
+      tapped.kind !== 'cat' &&
+      !storyTapOwnsPoint &&
+      !paintedAt(this.bowl?.parts(masks) ?? [], masks, [point.x, point.y]) &&
+      this.windupMouse.tap(point)
+    ) {
+      return;
+    }
+    let motions = this.motions();
     const box = this.boxRequest(result, point);
-    const { active, action } = this.plan(result, box?.cat ?? this.active, motions, box?.kind);
+    let plan = this.plan(result, box?.cat ?? this.active, motions, box?.kind);
+    if (
+      this.yarnPlay &&
+      (tapped.kind === 'cat' || tapped.kind === 'floor' || movesCat(plan.action))
+    ) {
+      // The child's movement wins now, before the chase could make the plan wait.
+      this.cancelYarnPlay();
+      motions = this.motions();
+      plan = this.plan(result, box?.cat ?? this.active, motions, box?.kind);
+    }
+    const { active, action } = plan;
     const thing = tappedThing(result, this.active, motions, action, AREAS);
     // A floor tap predicted to end in a head bump is not noticed now: its
     // walk records it when, and only if, it starts (BumpWalks).
@@ -1847,19 +2031,20 @@ export class RoomScene extends Phaser.Scene {
     if (thing && !predictsBump) {
       this.notice(thing, true, tap.at);
     }
-    // Near the dresser (scene 2), the box (scene 4, as it is drawn now), the
-    // sun patch (scene 5) or the bowl (scene 6) the story may take the tap.
-    const boxShift = this.props?.boxShift() ?? 0;
-    const told =
-      this.sceneTap(result, point, painted) ??
-      boxTap(storyTap(result, point, DRESSER_ZONE), point, {
-        ...BOX_ZONE,
-        x: BOX_ZONE.x + boxShift,
-      });
-    if (this.story.handlesTap(told)) {
+    if (storyTapOwnsPoint) {
       this.tapping = pointer;
       try {
-        this.apply(this.story.tap(told, tap.at, point));
+        const effects = this.story.tap(told, tap.at, point);
+        if (
+          this.doorRequested &&
+          effects.some(
+            ({ kind }) =>
+              kind === 'tap-kept' || kind === 'chase' || kind === 'bite' || kind === 'share',
+          )
+        ) {
+          this.endDoorRequest(tap.at);
+        }
+        this.apply(effects);
       } finally {
         this.tapping = undefined;
       }
@@ -1878,6 +2063,9 @@ export class RoomScene extends Phaser.Scene {
     }
     const busy = actionCat(action);
     const moves = movesCat(action);
+    if ((moves || result.kind === 'floor') && !this.waiting.isTaken(busy ?? active)) {
+      this.endDoorRequest(tap.at);
+    }
     if (
       busy &&
       ((this.walksWait() && moves) ||
@@ -2117,7 +2305,9 @@ export class RoomScene extends Phaser.Scene {
         });
         if (prop === 'yarn' && this.story.current().id === 'free-play') {
           const cat = this.actor(this.active);
-          if (cat.isIdle()) {
+          if (KITCHEN_ENABLED && this.props && tap.seq === this.tapSeq) {
+            this.startYarnPlay(cat, this.props);
+          } else if (cat.isIdle()) {
             cat.cheer();
           }
         }
@@ -2140,6 +2330,106 @@ export class RoomScene extends Phaser.Scene {
         return false;
     }
     return false;
+  }
+
+  /** One approach to the child's roll. Never keep it as a waiting movement. */
+  private startYarnPlay(cat: CatActor, props: RoomProps): void {
+    const previous = this.yarnPlay;
+    const other = this.actor(otherName(cat.name));
+    if (
+      (!cat.isReadyForToy() && previous?.cat !== cat) ||
+      cat.getPerch() !== 'floor' ||
+      cat.isLying() ||
+      other.isWalking() ||
+      other.isJumping() ||
+      this.doorRequested ||
+      this.walksWait() ||
+      this.scripted.size > 0 ||
+      this.claimed.size > 0 ||
+      this.cats.some(({ name }) => this.waiting.has(name) || this.waiting.isTaken(name))
+    ) {
+      this.cancelYarnPlay();
+      if (cat.isIdle()) {
+        cat.cheer();
+      }
+      return;
+    }
+    const obstacle = other.getPerch() === 'floor' ? other.getPosition() : undefined;
+    const plan = yarnCatch(cat.name, cat.getPosition(), obstacle, props.yarnTarget());
+    if (!plan) {
+      this.cancelYarnPlay();
+      cat.cheer();
+      return;
+    }
+    if (previous?.phase === 'batting') {
+      cat.endStep();
+    }
+    const play: YarnPlay = { cat, plan, phase: 'approaching' };
+    this.yarnPlay = play;
+    this.yarnApproach(play, plan.route);
+  }
+
+  private yarnApproach(play: YarnPlay, [next, ...rest]: readonly Point[]): boolean {
+    if (this.yarnPlay !== play) {
+      return false;
+    }
+    const { cat, plan } = play;
+    if (next) {
+      const { x, y } = cat.getPosition();
+      if (Math.hypot(next.x - x, next.y - y) < 1) {
+        return this.yarnApproach(play, rest);
+      }
+      cat.walkTo(
+        next,
+        () => this.yarnApproach(play, rest),
+        undefined,
+        () => {
+          if (this.yarnPlay === play) {
+            this.yarnPlay = undefined;
+          }
+        },
+      );
+      return true;
+    }
+    cat.stopWalk();
+    cat.face(plan.facing);
+    play.phase = 'ready';
+    return this.updateYarnPlay();
+  }
+
+  private updateYarnPlay(): boolean {
+    const play = this.yarnPlay;
+    const props = this.props;
+    if (play?.phase === 'settling' && play.cat.isIdle()) {
+      this.yarnPlay = undefined;
+    }
+    if (!props || play?.phase !== 'ready' || props.isYarnMoving()) {
+      return false;
+    }
+    const { cat, plan } = play;
+    play.phase = 'batting';
+    cat.hold(
+      YARN_PAW_POSE,
+      90,
+      () => {
+        play.phase = 'settling';
+        cat.endStep();
+      },
+      () => {
+        props.batYarn(plan.end);
+      },
+    );
+    return true;
+  }
+
+  private cancelYarnPlay(): void {
+    const play = this.yarnPlay;
+    this.yarnPlay = undefined;
+    if (play?.phase === 'approaching') {
+      play.cat.stopWalk();
+    } else if (play?.phase === 'batting') {
+      play.cat.endStep();
+    }
   }
 
   /** Plans a remembered tap of `cat` again, now that its turn has come. */
@@ -2196,6 +2486,9 @@ export class RoomScene extends Phaser.Scene {
    * Returns whether the cat goes on with something.
    */
   private landed(cat: CatActor, after?: Tap): boolean {
+    if (this.doorRequested) {
+      return false;
+    }
     // During the story's turn both are kept for when it is over.
     const tap = this.waiting.turn(cat.name, this.walksWait(), after);
     const replayed = tap ? this.replay(cat, tap) : undefined;
@@ -3774,6 +4067,7 @@ export class RoomScene extends Phaser.Scene {
    * replaces it; a way to the windowsill likewise), a jumping cat lands.
    */
   private beginTurn(parts: readonly TurnPart[]): void {
+    this.cancelYarnPlay();
     this.storyTurn = true;
     this.turnLeft = new Set(parts);
     for (const cat of this.cats) {

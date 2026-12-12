@@ -488,6 +488,18 @@ export class WakeBeat extends QuietBeat {
   }
 
   override report(event: StoryReport, now: number): StoryEffect[] {
+    if (event.kind === 'door-request') {
+      if (this.stage === 'asleep') {
+        const sound = this.soundNow();
+        const current = soundAtTouch(this.answer, sound?.availability);
+        if (holdsTouch(this.greeting, current, sound?.startedByTouch === true)) {
+          this.greeting = 'held';
+        }
+        const picked = this.pick(event.cat, now);
+        return [...picked, ...this.wakeOther(now)];
+      }
+      return this.stage === 'waking' ? this.wakeOther(now) : [];
+    }
     if (event.kind === 'cat-answered') {
       if (this.stage === 'asleep' && this.hintStep === 'answer') {
         this.answered(now);

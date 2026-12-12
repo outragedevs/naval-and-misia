@@ -13,6 +13,48 @@ scene structure, hints and pacing.
 - **Roles:** the child plays one cat; the other is the companion and follows.
   Every scene works whichever cat the child picks.
 
+## Visits beyond the living room
+
+In the full game, visits to the kitchen, conservatory and orchard
+are optional.
+The child can try a door even while the cats are asleep. Both wake up,
+come down from any perch and follow each other through the opening.
+The story in the living room waits while the cats explore.
+These visits are free play. They have no countdown and never trigger a
+second bedtime or send the child home. The quiet end of the day's story
+still happens with Mrs Helenka in the living room. Tapping a sleeping cat
+or the door continues play. A return trip
+puts both cats on the floor near the door and leaves the room's toys
+where the child left them.
+While a visit is waiting for a story turn or a jump to finish, a newer
+movement tap can replace it. Once the cats start for the door, they cross together.
+
+In the kitchen the child chooses a cat and taps the chestnut to roll it.
+Either cat can jump onto the counter. Through the second door is a
+conservatory with a bench for two. Tapping the plant first draws attention
+to the watering can. Tap the can and then the plant to water it. The buds
+open and a butterfly arrives. Either cat can follow it with a gentle paw.
+The butterfly always finds another place to land. There is no need to
+hurry and the flowers never wilt.
+
+The three hanging chimes sound different notes. At dusk the bird rests
+and three fireflies appear. Touching a firefly draws it to the lantern.
+The light gets warmer as the visitors gather. Tapping the lantern releases
+them, even if only one has arrived. Tapping the moon restores daylight.
+This change of light is local to the conservatory and leaves the living
+room story alone.
+
+An open gate leads out to the orchard. A paper boat sails between the
+banks, the frog jumps from its lily pad and a ripe pear drops into the
+basket. A tap on the basket puts the pear back in reach. Both cats can
+watch the pond from the log.
+
+During free play a wind-up mouse peeks out. It rolls only when touched.
+After its second stop in a room it rolls through a doorway and waits
+for the child on the other side. Its trail runs from the living room
+through the kitchen to the conservatory and back. The toy has no effect
+on the child's choice of cat or on when Mrs Helenka arrives.
+
 ## 0. Wake-up
 
 Both cats sleep on the rug. The narrator asks who the child wants to be.
@@ -174,6 +216,9 @@ tapped it. The other cat then looks at it, and the narrator can invite the
 child to roll it. A new touch cancels the remaining clues and any voice
 that has yet to start. The yarn can roll while it rocks, and the selected
 cat gives a happy look if it is at rest when the child rolls the yarn.
+In the full game an idle cat on the floor can follow the ball and give it
+one extra push with a paw. The child's next choice takes precedence. The
+cat's extra push never counts as a second choice for the story.
 
 Mrs Helenka enters after three interactions (the yarn, the cup, the box, a
 jump onto the sill or a head bump; a burst of taps on one thing counts once)

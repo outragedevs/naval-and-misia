@@ -66,6 +66,8 @@ describe('parseSoundIndex', () => {
     expect(hashed.get('cat-yawn')?.variants).toEqual([
       { url: '/game/audio/cat-yawn.0123456789ab.mp3', loop: null },
     ]);
+    expect(poolEntries(hashed, ['cat-yawn'], ['cat-yawn'])).toHaveLength(1);
+    expect(poolEntries(hashed, ['cat-yawn'], ['cat-yawn-1'])).toEqual([]);
   });
 
   it.each([

@@ -41,6 +41,13 @@ type Activity = 'idle' | 'fidgeting' | 'walking' | 'jumping' | 'reacting' | 'hol
 /** Pose a cat rests in between actions. */
 type RestPose = 'stand' | 'sit';
 
+interface WalkOptions {
+  readonly facing?: 1 | -1 | undefined;
+  readonly onCancel?: (() => void) | undefined;
+  readonly doorway?: 'in' | 'out';
+  readonly duration?: number;
+}
+
 /** Timing of the cat's motions in milliseconds. */
 const Timing = {
   poseChange: 260,
@@ -92,6 +99,7 @@ export class CatActor {
   private current: PoseState;
   private rest: RestPose = 'stand';
   private activity: Activity = 'idle';
+  private answeringTap = false;
   /** The pose of the last hold, once it is in it (holds). */
   private held: string | undefined;
   private perch: Perch = 'floor';
@@ -242,6 +250,11 @@ export class CatActor {
     return this.activity === 'idle' || this.activity === 'fidgeting';
   }
 
+  /** A direct greeting, like an idle fidget, can give way to a toy tap. */
+  isReadyForToy(): boolean {
+    return this.isIdle() || this.answeringTap;
+  }
+
   /** Showing a pose or happy expression that a second hint would overlap. */
   isReacting(): boolean {
     return this.activity === 'reacting' || this.cheering;
@@ -280,6 +293,7 @@ export class CatActor {
    * stop its footsteps; a walk that goes on (`walkTo`) keeps them running.
    */
   private interrupt(sound = true): void {
+    this.answeringTap = false;
     // A walk leg still going is cut short: whoever owns it is told, once.
     const cancelled = this.walkCancelled;
     this.walkCancelled = undefined;
@@ -321,6 +335,7 @@ export class CatActor {
   private settle(): void {
     this.animateTo(this.pose(this.carrying ? 'carry' : this.rest), Timing.poseChange, () => {
       this.activity = 'idle';
+      this.answeringTap = false;
       // At rest: a head bump waiting to be over is, even one cut short.
       this.pending.rest('rest');
     });
@@ -337,6 +352,7 @@ export class CatActor {
   react(): void {
     this.interrupt();
     this.activity = 'reacting';
+    this.answeringTap = true;
     this.rest = this.perch === 'floor' ? 'stand' : 'sit';
     this.animateTo(this.pose('happy'), Timing.poseChange);
     if (!this.reducedMotion) {
@@ -370,7 +386,7 @@ export class CatActor {
    * walk short (a new walk, a jump, a reaction), never both.
    */
   walkTo(target: Point, onArrive?: () => boolean, facing?: 1 | -1, onCancel?: () => void): void {
-    this.travel(target, 'walk', onArrive, facing, onCancel);
+    this.travel(target, 'walk', onArrive, { facing, onCancel });
   }
 
   /** Runs to `target` (scene 5's chase): faster than a walk and at an even pace. */
@@ -378,12 +394,38 @@ export class CatActor {
     this.travel(target, 'run', onArrive);
   }
 
+  /** Match the companion's pace on a joint approach to a doorway. */
+  runToDoor(target: Point, duration: number, onArrive: () => boolean): void {
+    this.travel(target, 'run', onArrive, { duration });
+  }
+
+  /** Begin an entrance while the cat is still out of sight in the doorway. */
+  readyAtDoor(at: Point): void {
+    this.interrupt();
+    this.stopBreathing();
+    this.pending.clear();
+    this.activity = 'idle';
+    this.perch = 'floor';
+    this.behindRim = false;
+    this.carrying = false;
+    this.blinking = this.cheering = this.drawnLow = false;
+    this.position = at;
+    this.view.setAlpha(0);
+    this.view.place(at, this.depth());
+    this.view.setShadowVisible(true);
+    this.display(this.pose('stand'));
+  }
+
+  /** The last steps through a threshold make the cat disappear, or come into view. */
+  crossDoor(target: Point, entering: boolean, onArrive: () => boolean): void {
+    this.travel(target, 'walk', onArrive, { doorway: entering ? 'in' : 'out', duration: 380 });
+  }
+
   private travel(
     target: Point,
     pace: 'walk' | 'run',
     onArrive?: () => boolean,
-    facing?: 1 | -1,
-    onCancel?: () => void,
+    { facing, onCancel, doorway, duration }: WalkOptions = {},
   ): void {
     const run = pace === 'run';
     const step = run ? Timing.runStep : Timing.step;
@@ -414,7 +456,7 @@ export class CatActor {
     this.moveTween = this.scene.tweens.add({
       targets: travel,
       t: 1,
-      duration: run ? runDuration(start, target) : walkDuration(start, target),
+      duration: duration ?? (run ? runDuration(start, target) : walkDuration(start, target)),
       ease: run ? 'Linear' : 'Sine.easeInOut',
       onUpdate: () => {
         this.position = {
@@ -422,6 +464,11 @@ export class CatActor {
           y: start.y + (target.y - start.y) * travel.t,
         };
         this.view.place(this.position, this.depth());
+        if (doorway) {
+          this.view.setAlpha(
+            doorway === 'in' ? Math.min(1, travel.t * 2) : Math.min(1, (1 - travel.t) * 2),
+          );
+        }
       },
       onComplete: () => {
         // Arrived: this leg is no longer cut short by anything.

@@ -294,7 +294,7 @@ export class SoundEngine {
     if (!context || !this.ready || this.paused(context)) {
       return undefined;
     }
-    const entries = poolEntries(this.catalog, action.pool);
+    const entries = poolEntries(this.catalog, action.pool, action.variantNames);
     if (entries.length === 0) {
       return undefined;
     }
@@ -306,7 +306,7 @@ export class SoundEngine {
       }
       longest = Math.max(longest, length);
     }
-    const heard = Math.max(0, longest - action.offset);
+    const heard = heardSample(longest, action);
     return action.hold === null
       ? heard
       : Math.min(heard, action.fadeIn + action.hold + action.fadeOut);
@@ -327,7 +327,7 @@ export class SoundEngine {
       const now = context?.currentTime ?? 0;
       const over = (voice: Voice): boolean =>
         !voice.source.loop &&
-        now > voice.start + voice.buffer.duration - voice.action.offset + STUCK_MARGIN;
+        now > voice.start + heardSample(voice.buffer.duration, voice.action) + STUCK_MARGIN;
       const voices = [...state.voices];
       return context?.state === 'running' && !voices.every(over) ? 'playing' : 'stuck';
     }
@@ -744,7 +744,7 @@ export class SoundEngine {
    * `queued`: it waited in the pending queue first (a longer limit, `late.ts`).
    */
   private play(context: AudioContext, action: PlayAction, due: number, queued: boolean): void {
-    const entries = poolEntries(this.catalog, action.pool);
+    const entries = poolEntries(this.catalog, action.pool, action.variantNames);
     if (entries.length === 0) {
       return;
     }
@@ -754,7 +754,13 @@ export class SoundEngine {
     }
     // A handover keeps what plays or still loads now until this sound
     // starts (ChannelRequests); anything else replaces it at once.
-    const info = { pool: action.pool.join('+'), tag: action.tag };
+    const pool = action.pool.join('+');
+    // A pitched channel rotates its own approved takes, independently of other notes
+    // and of the unpitched cue from which those recordings came.
+    const key = action.variantNames
+      ? `${action.channel}:${pool}:${action.variantNames.join('+')}`
+      : pool;
+    const info = { pool: key, tag: action.tag };
     if (action.handover && state.requests.now()?.pool === info.pool) {
       // Back to what already plays or loads (a room restart asking for the
       // morning while the day still loads, or after it failed): the change
@@ -778,7 +784,6 @@ export class SoundEngine {
       state.requests.failed(token);
       state.busy = state.voices.size > 0 || state.requests.pending();
     };
-    const key = action.pool.join('+');
 
     // A variant whose file failed is left out, so a pool keeps playing its
     // other variants and gives up only when none is left. `chainAt` is set
@@ -944,7 +949,7 @@ export class SoundEngine {
       return null;
     }
     // A sound that must be over by its `longest` and would not be is not started.
-    const fileHeard = Math.max(0, buffer.duration - action.offset);
+    const fileHeard = heardSample(buffer.duration, action);
     const heard =
       action.hold === null
         ? fileHeard
@@ -992,6 +997,8 @@ export class SoundEngine {
     source.buffer = buffer;
     if (action.channel === Channel.eatTwo && !this.livingRoomAudible) {
       source.playbackRate.value = 0;
+    } else if (action.playbackRate !== undefined) {
+      source.playbackRate.value = action.playbackRate;
     }
     const gain = context.createGain();
     source.connect(gain).connect(mix);
@@ -1033,7 +1040,7 @@ export class SoundEngine {
       // A clip with a quiet lead-in starts at its sound (PlayAction.offset).
       const offset = Math.min(action.offset, buffer.duration);
       source.start(when, offset);
-      end = when + buffer.duration - offset;
+      end = when + heardSample(buffer.duration, action);
     }
     if (action.hold !== null) {
       const fadeStart = when + fadeIn + action.hold;
@@ -1078,6 +1085,10 @@ export class SoundEngine {
     gain.setValueAtTime(EFFECTS_UNDER_NARRATION, end);
     gain.linearRampToValueAtTime(1, end + NARRATION_RELEASE);
   }
+}
+
+function heardSample(duration: number, action: PlayAction): number {
+  return Math.max(0, duration - action.offset) / (action.playbackRate ?? 1);
 }
 
 /** Ramps a voice down to silence from `now` until `end`, then stops it; kept as fading. */

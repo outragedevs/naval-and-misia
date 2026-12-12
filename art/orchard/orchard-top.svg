@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1000" viewBox="0 0 2000 1000">
+  <rect x="0" y="0" width="2000" height="1000" rx="0" fill="#c4dfdf"/>
+  <g transform="translate(350 403) scale(1.25)">
+    <path d="M0 17Q4 7 22 7Q28 -7 50 -6Q65 -24 84 -12Q93 -7 96 1Q120 -5 134 8Q147 8 153 15Q137 21 86 21Q30 24 0 17Z" fill="#e7eada"/>
+  </g>
+  <g transform="translate(755 708) scale(1.64)">
+    <path d="M0 17Q4 7 22 7Q28 -7 50 -6Q65 -24 84 -12Q93 -7 96 1Q120 -5 134 8Q147 8 153 15Q137 21 86 21Q30 24 0 17Z" fill="#e7eada"/>
+  </g>
+  <g transform="translate(1118 475) scale(0.98)">
+    <path d="M0 17Q4 7 22 7Q28 -7 50 -6Q65 -24 84 -12Q93 -7 96 1Q120 -5 134 8Q147 8 153 15Q137 21 86 21Q30 24 0 17Z" fill="#e7eada"/>
+  </g>
+  <g transform="translate(1464 638) scale(1.48)">
+    <path d="M0 17Q4 7 22 7Q28 -7 50 -6Q65 -24 84 -12Q93 -7 96 1Q120 -5 134 8Q147 8 153 15Q137 21 86 21Q30 24 0 17Z" fill="#e7eada"/>
+  </g>
+  <g transform="translate(721 206) scale(0.81)">
+    <path d="M0 17Q4 7 22 7Q28 -7 50 -6Q65 -24 84 -12Q93 -7 96 1Q120 -5 134 8Q147 8 153 15Q137 21 86 21Q30 24 0 17Z" fill="#e7eada"/>
+  </g>
+  <g transform="translate(1690 279) scale(0.9)">
+    <path d="M0 17Q4 7 22 7Q28 -7 50 -6Q65 -24 84 -12Q93 -7 96 1Q120 -5 134 8Q147 8 153 15Q137 21 86 21Q30 24 0 17Z" fill="#e7eada"/>
+  </g>
+  <g transform="translate(1012 600) scale(0.73)">
+    <path d="M0 2Q-8 -14 -26 -12Q-15 -8 -9 3Q-6 7 0 7Q5 7 9 2Q17 -7 31 -6Q16 -15 4 -1Z" fill="#96b3b4"/>
+  </g>
+  <g transform="translate(1060 579) scale(0.49)">
+    <path d="M0 2Q-8 -14 -26 -12Q-15 -8 -9 3Q-6 7 0 7Q5 7 9 2Q17 -7 31 -6Q16 -15 4 -1Z" fill="#96b3b4"/>
+  </g>
+  <g transform="translate(961 611) scale(0.43)">
+    <path d="M0 2Q-8 -14 -26 -12Q-15 -8 -9 3Q-6 7 0 7Q5 7 9 2Q17 -7 31 -6Q16 -15 4 -1Z" fill="#96b3b4"/>
+  </g>
+</svg>

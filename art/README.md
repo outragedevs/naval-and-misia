@@ -50,6 +50,22 @@ on a tap during free play. The export copies it into `props/`. The game
 places it inside the cardboard box, behind the front edge. The room review
 shows it fully extended in `room/out/box-tail.png`.
 
+## Additional locations and toys
+
+The full game uses the same 2000 × 1000 artwork coordinates and centred
+1280 × 800 safe area in each location. The kitchen, conservatory and orchard
+have extra panels above and below the main scene for taller screens.
+
+| Folder                           | Exports                                                                                                                                      |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Kitchen](kitchen/REPORT.md)     | Living-room shelf, two connecting doors, kitchen background and chestnut                                                                     |
+| [Conservatory](garden/REPORT.md) | Kitchen extensions, faucet and bubbles, both sky phases, doors, bench, chimes, watering can, flowers, bird, butterfly, lantern and fireflies |
+| [Orchard](orchard/REPORT.md)     | Day and night gates, sky and grass, return door, log, pond toys, pear and two basket layers                                                  |
+| [Mouse](mouse/REPORT.md)         | Peeking and rolling poses with a shared wheel contact point                                                                                  |
+
+See each location's `layout.json` for placement. The conservatory and
+orchard gate drawings must be checked together in both lighting conditions.
+
 ## App icon — `icon/`
 
 | Path       | Contents                                                                 |
